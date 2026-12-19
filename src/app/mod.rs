@@ -22,7 +22,6 @@ mod storage;
 mod text_helpers;
 mod ui_helpers;
 mod view;
-mod windows;
 
 #[cfg(test)]
 mod benchmarks;
@@ -31,27 +30,40 @@ mod tests;
 
 #[cfg(test)]
 mod feature_tests;
+#[cfg(test)]
+mod editor_core_tests;
+#[cfg(test)]
+mod git_tests;
+#[cfg(test)]
+mod lsp_tests;
+#[cfg(test)]
+mod task_center_tests;
+#[cfg(test)]
+mod workspace_tests;
 
-#[cfg(test)]
-mod v02_tests;
-#[cfg(test)]
-mod v03_tests;
-#[cfg(test)]
-mod v04_tests;
-#[cfg(test)]
-mod v05_tests;
-mod v03;
-mod v04;
-mod v05;
-mod v05_ui;
+mod outline;
+mod tab_actions;
+mod workspace_search;
+mod workspace_ui;
+mod lsp_state;
+mod lsp_tools;
+mod git_workbench;
+mod git_workbench_tabs;
+mod task_actions;
+mod task_runner;
+mod task_ui;
+mod terminal_manager_ui;
+mod terminal_settings_ui;
 
 use self::editing::clamp_document_cursor;
 use self::editing_tools::{ActiveSnippet, SelectionSnapshot};
 use self::lsp_actions::RenamePreview;
+use self::lsp_state::LspToolsState;
+use self::task_runner::TaskCenterState;
 use self::explorer::ExplorerState;
 pub(crate) use self::render_helpers::highlight_color;
 use self::{
-    input_helpers::*, render_helpers::*, storage::*, text_helpers::*, ui_helpers::*, windows::*,
+    input_helpers::*, render_helpers::*, storage::*, text_helpers::*, ui_helpers::*,
 };
 pub(crate) use self::ui_helpers::add_text_edit_context_menu;
 
@@ -60,11 +72,9 @@ use std::{
     collections::HashMap,
     env, fs,
     fs::OpenOptions,
-    io::{self, Write},
+    io,
     ops::{Deref, DerefMut},
-    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
-    ptr::null_mut,
     rc::Rc,
     sync::{
         Arc,
@@ -78,17 +88,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Event, FontId, Key, Pos2, Rect, RichText, Sense, Stroke,
     Vec2,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-};
-use windows_sys::Win32::UI::{
-    Controls::Dialogs::{
-        CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST,
-        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    },
-    WindowsAndMessaging::{MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW},
-};
-
+use crate::platform::windows::*;
 use crate::{language, lsp, markdown, search, settings, syntax, tabs, terminal, workspace};
 
 use lsp::{Diagnostic, LspClient, LspStatus, Position as LspPosition};
@@ -186,6 +186,7 @@ struct FunctionFold {
 }
 
 const LARGE_DOCUMENT_MAX_LINES: usize = 50_000;
+pub(super) const EXTERNAL_DISK_POLL_INTERVAL: Duration = Duration::from_millis(1000);
 const LARGE_DOCUMENT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
@@ -470,7 +471,7 @@ struct EditorApp {
     git_panel: git::GitPanel,
     git_overview: git::GitOverview,
     git_push: git::PushState,
-    git_workbench: v05_ui::GitWorkbench,
+    git_workbench: git_workbench::GitWorkbench,
     commands: commands::CommandPalette,
     rename_open: bool,
     rename_name: String,
@@ -525,8 +526,9 @@ struct EditorApp {
     surround_focus_pending: bool,
     ai_chat: ai::AiChatState,
     lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge,
-    v03: v03::V03State,
-    v04: v04::V04State,
+    workspace_state: workspace_ui::WorkspaceState,
+    lsp_tools: LspToolsState,
+    task_center: TaskCenterState,
 }
 
 impl Deref for EditorApp {
@@ -595,6 +597,7 @@ impl EditorApp {
         config_dir: Option<PathBuf>,
     ) -> Self {
         let palette = palette_with_overrides(config.theme, &config.theme_overrides);
+        let task_state = task_runner::TaskCenterState::new(config_dir.as_deref());
         Self {
             tabs: TabManager::new(Document::new(file, content, status)),
             workspace: Workspace::default(),
@@ -654,7 +657,7 @@ impl EditorApp {
             problems_workspace_scope: true,
             format_on_save_pending: None,
             config: config.clone(),
-            git_workbench: v05_ui::GitWorkbench::new(config_dir.as_deref()),
+            git_workbench: git_workbench::GitWorkbench::new(config_dir.as_deref()),
             config_dir,
             palette,
             last_autosave: Instant::now(),
@@ -726,8 +729,9 @@ impl EditorApp {
             surround_focus_pending: false,
             ai_chat: ai::AiChatState::default(),
             lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge::default(),
-            v03: v03::V03State::default(),
-            v04: v04::V04State::default(),
+            workspace_state: workspace_ui::WorkspaceState::default(),
+            lsp_tools: LspToolsState::default(),
+            task_center: task_state,
         }
     }
 
@@ -962,7 +966,7 @@ impl EditorApp {
     }
 
     pub(super) fn reload_workspace_settings(&mut self) {
-        let mut layered = self.v03.workspace_file_settings.clone();
+        let mut layered = self.workspace_state.workspace_file_settings.clone();
         if let Some(root) = self.workspace.root() {
             match settings::load_workspace_settings(root) {
                 Ok(Some(loaded)) => layered.overlay(&loaded),
@@ -974,6 +978,7 @@ impl EditorApp {
         }
         self.workspace_settings = layered;
         self.apply_effective_config();
+        self.task_refresh_tasks_on_workspace_change();
     }
 
     fn open_search(&mut self) {
@@ -1461,15 +1466,15 @@ pub(crate) fn run() -> eframe::Result {
                         Ok(()) => {
                             app.tabs.hide_active_pristine_untitled();
                             app.reload_workspace_settings();
-                            app.v03.sync_workspace_tab(app.workspace.roots());
+                            app.workspace_state.sync_workspace_tab(app.workspace.roots());
                             if let Err(error) = app.terminal.set_working_directory(&path) {
                                 app.status = format!(
                                     "Workspace opened, but terminal directory failed: {error}"
                                 );
                             }
                             if !app.workspace_trusted() {
-                                app.v03.trust_prompt_root = Some(path.clone());
-                                app.v03.trust_prompt_open = true;
+                                app.workspace_state.trust_prompt_root = Some(path.clone());
+                                app.workspace_state.trust_prompt_open = true;
                             }
                         }
                         Err(error) => {
@@ -1483,11 +1488,11 @@ pub(crate) fn run() -> eframe::Result {
             }
             if app.workspace.root().is_some()
                 && !app.workspace_trusted()
-                && !app.v03.trust_prompt_open
+                && !app.workspace_state.trust_prompt_open
                 && app.recovery_prompt_open == false
             {
-                app.v03.trust_prompt_root = app.workspace.root().map(Path::to_path_buf);
-                app.v03.trust_prompt_open = true;
+                app.workspace_state.trust_prompt_root = app.workspace.root().map(Path::to_path_buf);
+                app.workspace_state.trust_prompt_open = true;
             }
             app.sync_terminal_working_directory();
             app.sync_lsp_document();

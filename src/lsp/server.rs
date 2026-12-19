@@ -1091,30 +1091,6 @@ pub(super) fn run_lsp_worker(
                     &events,
                 );
             }
-            Ok(ClientCommand::QuickFix {
-                token,
-                version,
-                position,
-                diagnostics,
-            }) => {
-                let id = next_id;
-                next_id += 1;
-                let point = json!({"line":position.line,"character":position.character});
-                let diagnostics: Vec<Value> =
-                    diagnostics.iter().map(|item| item.raw.clone()).collect();
-                let params = json!({"textDocument":{"uri":active_uri},"range":{"start":point,"end":point},"context":{"diagnostics":diagnostics,"triggerKind":1}});
-                send_tracked_request(
-                    &mut stdin,
-                    id,
-                    "textDocument/codeAction",
-                    params,
-                    PendingRequest::QuickFix(active_uri.clone(), token, version),
-                    Some("actions"),
-                    &mut pending,
-                    &mut pending_meta,
-                    &events,
-                );
-            }
             Ok(ClientCommand::InlayHints {
                 token,
                 version,
@@ -1218,11 +1194,7 @@ pub(super) fn run_lsp_worker(
                     &events,
                 );
             }
-            Ok(ClientCommand::SemanticTokens {
-                token,
-                version,
-                end_line: _,
-            }) => {
+            Ok(ClientCommand::SemanticTokens { token, version }) => {
                 let id = next_id;
                 next_id += 1;
                 let params = json!({"textDocument": {"uri": active_uri}});

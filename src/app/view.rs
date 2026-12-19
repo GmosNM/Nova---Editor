@@ -10,7 +10,7 @@ impl EditorApp {
             self.mode = Mode::Insert;
         }
         if !self.split_render_inactive {
-            self.refresh_syntax_cache();
+            self.refresh_syntax_cache(Some(ctx));
             self.reveal_folded_cursor();
             self.animate_scroll(ctx);
             if self.config.breadcrumbs {
@@ -323,7 +323,15 @@ impl EditorApp {
         } else {
             pointer_pos.filter(|_| hover_target.is_some())
         };
-        self.update_mouse_hover(hover_target, hover_anchor, ctx.input(|input| input.time));
+        let hover_time = ctx.input(|input| input.time);
+        self.update_mouse_hover(hover_target, hover_anchor, hover_time);
+        if self.mouse_hover_target.is_some()
+            && !self.mouse_hover_requested
+            && let Some(started_at) = self.mouse_hover_started_at
+        {
+            let remaining = (started_at + 0.45 - hover_time).max(0.0);
+            ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+        }
         if cursor_moved || self.cursor_follow_pending {
             self.ensure_cursor_visible(rect);
             self.cursor_follow_pending = false;
@@ -643,7 +651,7 @@ impl EditorApp {
             .unwrap_or_else(|| path.to_path_buf())
     }
 
-    pub(super) fn refresh_syntax_cache(&mut self) {
+    pub(super) fn refresh_syntax_cache(&mut self, ctx: Option<&egui::Context>) {
         if let Some(receiver) = self.syntax_cache_receiver.as_ref() {
             let mut update = None;
             let mut disconnected = false;
@@ -702,6 +710,9 @@ impl EditorApp {
         if let Some(ready) = self.syntax_refresh_ready
             && Instant::now() < ready
         {
+            if let Some(ctx) = ctx {
+                ctx.request_repaint_after(ready.saturating_duration_since(Instant::now()));
+            }
             return;
         }
         self.syntax_refresh_ready = None;
@@ -746,6 +757,7 @@ impl EditorApp {
         self.syntax_cache_in_flight = true;
         self.syntax_stats.in_flight = self.syntax_stats.in_flight.saturating_add(1);
         let cache_workspace = workspace.clone();
+        let repaint_context = ctx.cloned();
         thread::spawn(move || {
             let started = Instant::now();
             let mut highlighter = SyntaxHighlighter::default();
@@ -772,11 +784,14 @@ impl EditorApp {
                 spans,
                 parse_ms,
             });
+            if let Some(ctx) = repaint_context {
+                ctx.request_repaint();
+            }
         });
     }
 
     pub(super) fn paint_editor(&mut self, ui: &egui::Ui, rect: Rect, ctx: &egui::Context) {
-        self.refresh_syntax_cache();
+        self.refresh_syntax_cache(Some(ctx));
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, self.palette.bg);
         let text_left = rect.left() + self.editor_gutter_width();
@@ -1337,9 +1352,19 @@ impl EditorApp {
                 self.cursor_render_pos = Some(target_cursor);
                 target_cursor
             };
+            let blink_time = ctx.input(|input| input.time);
             let blink = !self.config.cursor_blink
                 || self.config.reduced_motion
-                || ((ctx.input(|input| input.time) * 2.0) as u64).is_multiple_of(2);
+                || ((blink_time * 2.0) as u64).is_multiple_of(2);
+            if self.config.cursor_blink
+                && !self.config.reduced_motion
+                && ctx.input(|input| input.viewport().focused != Some(false))
+            {
+                let next_toggle = (blink_time * 2.0).floor() * 0.5 + 0.5;
+                ctx.request_repaint_after(Duration::from_secs_f64(
+                    (next_toggle - blink_time).max(0.01),
+                ));
+            }
             if blink {
                 let draw_cursor = |position: Pos2, row: usize, col: usize, insert: bool| {
                     let color = if insert {

@@ -1,0 +1,1722 @@
+use super::commands::command_definitions;
+use super::editing_tools::surround_pair_from_input;
+use super::files::{bmp_from_dib, history_diff_lines};
+use super::input_helpers::valid_shortcut;
+use super::snippets::{SnippetStop, SnippetTemplate};
+use super::*;
+use similar::ChangeTag;
+use std::sync::atomic::Ordering;
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let directory = env::temp_dir().join(format!(
+        "nova-editor-{tag}-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn default_test_config() -> EditorConfig {
+    let mut config = EditorConfig::default();
+    config.format_on_save = false;
+    config.autosave = false;
+    config.backup_history = false;
+    config.onboarding_complete = true;
+    config
+}
+
+fn editor_with_config(directory: &Path, config: EditorConfig) -> EditorApp {
+    EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        config,
+        Some(directory.to_path_buf()),
+    )
+}
+
+fn pos(row: usize, col: usize) -> CursorPosition {
+    CursorPosition { row, col }
+}
+
+fn force_poll(editor: &mut EditorApp) {
+    editor.last_disk_poll = Instant::now() - Duration::from_secs(2);
+    editor.poll_external_changes();
+}
+
+fn press_key(key: Key, modifiers: egui::Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn collect_shape_text(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::epaint::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+        egui::epaint::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_shape_text(shape, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn painted_texts(output: &egui::FullOutput) -> Vec<String> {
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape_text(&clipped.shape, &mut texts);
+    }
+    texts
+}
+
+fn make_dib_24() -> Vec<u8> {
+    let mut dib = vec![0u8; 44];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+    dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+    dib
+}
+
+fn stop_text(editor: &EditorApp, stop: &SnippetStop) -> String {
+    fn offset(text: &str, row: usize, col: usize) -> usize {
+        let mut current_row = 0;
+        let mut current_col = 0;
+        for (index, ch) in text.chars().enumerate() {
+            if current_row == row && current_col == col {
+                return index;
+            }
+            if ch == '\n' {
+                current_row += 1;
+                current_col = 0;
+            } else {
+                current_col += 1;
+            }
+        }
+        text.chars().count()
+    }
+    let joined = editor.lines.join("\n");
+    let start = offset(&joined, stop.start.row, stop.start.col);
+    let end = offset(&joined, stop.end.row, stop.end.col);
+    joined
+        .chars()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect()
+}
+
+fn assert_editor_invariants(editor: &EditorApp) {
+    assert!(!editor.lines.is_empty(), "lines must never be empty");
+    for line in &editor.lines {
+        assert!(!line.contains('\n'), "line contains newline: {line:?}");
+        assert!(!line.contains('\r'), "line contains carriage return: {line:?}");
+    }
+    let rows = editor.lines.len();
+    let position_ok = |position: CursorPosition| {
+        position.row < rows && position.col <= editor.lines[position.row].chars().count()
+    };
+    assert!(position_ok(editor.cursor_position()));
+    if let Some(anchor) = editor.selection_anchor {
+        assert!(position_ok(anchor), "selection anchor out of bounds: {anchor:?}");
+    }
+    for cursor in &editor.extra_cursors {
+        assert!(position_ok(*cursor), "extra cursor out of bounds: {cursor:?}");
+    }
+    for (start, end) in &editor.extra_selections {
+        assert!(position_ok(*start), "extra selection start out of bounds: {start:?}");
+        assert!(position_ok(*end), "extra selection end out of bounds: {end:?}");
+    }
+    if let Some(selection) = editor.box_selection {
+        assert!(position_ok(selection.anchor), "box anchor out of bounds");
+        assert!(position_ok(selection.cursor), "box cursor out of bounds");
+    }
+}
+
+struct TestRng(u64);
+
+impl TestRng {
+    fn next(&mut self) -> u64 {
+        let mut value = self.0;
+        value ^= value << 13;
+        value ^= value >> 7;
+        value ^= value << 17;
+        self.0 = value;
+        value
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        (self.next() % limit.max(1) as u64) as usize
+    }
+}
+
+#[test]
+fn encodings_roundtrip_and_lossy_latin1_save_status() {
+    let text = "café — 世界\nline two\n";
+    for encoding in [
+        TextEncoding::Utf8,
+        TextEncoding::Utf8Bom,
+        TextEncoding::Utf16Le,
+        TextEncoding::Utf16Be,
+        TextEncoding::Latin1,
+    ] {
+        let encoded = tabs::encode_text(text, encoding);
+        let (decoded, detected) = tabs::decode_bytes(&encoded);
+        assert_eq!(detected, encoding);
+        if encoding == TextEncoding::Latin1 {
+            assert_eq!(decoded, "café ? ??\nline two\n");
+        } else {
+            assert_eq!(decoded, text);
+        }
+    }
+    assert_eq!(&tabs::encode_text("hi", TextEncoding::Utf8Bom)[..3], &[0xEF, 0xBB, 0xBF]);
+    assert_eq!(&tabs::encode_text("hi", TextEncoding::Utf16Le)[..2], &[0xFF, 0xFE]);
+    assert_eq!(&tabs::encode_text("hi", TextEncoding::Utf16Be)[..2], &[0xFE, 0xFF]);
+    assert!(!tabs::latin1_is_lossy("café"));
+    assert!(tabs::latin1_is_lossy("café —"));
+
+    let directory = temp_dir("encoding");
+    let utf16_path = directory.join("utf16.txt");
+    fs::write(&utf16_path, tabs::encode_text("hé\r\n", TextEncoding::Utf16Le)).unwrap();
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.open_path(utf16_path.clone());
+    assert_eq!(editor.encoding, TextEncoding::Utf16Le);
+    assert_eq!(editor.line_ending, LineEnding::CrLf);
+    assert_eq!(editor.lines, ["hé", ""]);
+    editor.mode = Mode::Insert;
+    editor.row = 0;
+    editor.col = 1;
+    editor.insert_text("X");
+    assert!(editor.save_to_path_with_format(utf16_path.clone(), false));
+    assert!(editor.status.contains("(UTF-16 LE)"));
+    assert_eq!(
+        fs::read(&utf16_path).unwrap(),
+        tabs::encode_text("hXé\r\n", TextEncoding::Utf16Le)
+    );
+
+    let bom_path = directory.join("bom.txt");
+    fs::write(&bom_path, tabs::encode_text("bom text", TextEncoding::Utf8Bom)).unwrap();
+    let mut bom_editor = editor_with_config(&directory, default_test_config());
+    bom_editor.open_path(bom_path.clone());
+    assert_eq!(bom_editor.encoding, TextEncoding::Utf8Bom);
+    bom_editor.mode = Mode::Insert;
+    bom_editor.insert_text("!");
+    assert!(bom_editor.save_to_path_with_format(bom_path.clone(), false));
+    assert!(bom_editor.status.contains("(UTF-8 BOM)"));
+    let saved = fs::read(&bom_path).unwrap();
+    assert_eq!(&saved[..3], &[0xEF, 0xBB, 0xBF]);
+    assert_eq!(&saved[3..], b"!bom text");
+
+    let latin_path = directory.join("latin.txt");
+    let mut latin = editor_with_config(&directory, default_test_config());
+    latin.lines = vec!["café —".to_owned()];
+    latin.mode = Mode::Insert;
+    latin.set_encoding(TextEncoding::Latin1);
+    assert_eq!(
+        latin.status,
+        "Converted encoding to ISO-8859-1; characters outside Latin-1 will be saved as ?"
+    );
+    latin.set_encoding(TextEncoding::Latin1);
+    assert_eq!(latin.status, "File encoding is already ISO-8859-1");
+    assert!(latin.save_to_path_with_format(latin_path.clone(), false));
+    assert!(latin.status.contains("unsupported characters written as ?"));
+    assert_eq!(fs::read(&latin_path).unwrap(), b"caf\xE9 ?");
+
+    let mut plain = EditorApp::new(None, "hello".to_owned(), String::new());
+    plain.set_encoding(TextEncoding::Utf16Le);
+    assert_eq!(plain.status, "Converted encoding to UTF-16 LE");
+    assert!(plain.modified);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn line_endings_detect_preserve_and_convert() {
+    assert_eq!(tabs::detect_line_ending("a\nb\n"), (LineEnding::Lf, false));
+    assert_eq!(tabs::detect_line_ending("a\r\nb"), (LineEnding::CrLf, false));
+    assert_eq!(tabs::detect_line_ending("a\rb"), (LineEnding::Cr, false));
+    assert_eq!(tabs::detect_line_ending("a\r\nb\n"), (LineEnding::CrLf, true));
+    assert_eq!(tabs::detect_line_ending("a\nb\r\n"), (LineEnding::Lf, true));
+    assert_eq!(tabs::detect_line_ending(""), (LineEnding::Lf, false));
+
+    let directory = temp_dir("line-endings");
+    let crlf_path = directory.join("crlf.txt");
+    fs::write(&crlf_path, b"one\r\ntwo\r\n").unwrap();
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.open_path(crlf_path.clone());
+    assert_eq!(editor.line_ending, LineEnding::CrLf);
+    assert!(!editor.mixed_line_endings);
+    assert_eq!(editor.lines, ["one", "two", ""]);
+    editor.mode = Mode::Insert;
+    editor.row = 0;
+    editor.col = 0;
+    editor.insert_text("X");
+    assert!(editor.save_to_path_with_format(crlf_path.clone(), false));
+    assert_eq!(fs::read(&crlf_path).unwrap(), b"Xone\r\ntwo\r\n");
+
+    let cr_path = directory.join("cr.txt");
+    fs::write(&cr_path, b"a\rb\r").unwrap();
+    let mut cr_editor = editor_with_config(&directory, default_test_config());
+    cr_editor.open_path(cr_path.clone());
+    assert_eq!(cr_editor.line_ending, LineEnding::Cr);
+    assert_eq!(cr_editor.lines, ["a", "b", ""]);
+    cr_editor.mode = Mode::Insert;
+    cr_editor.row = 0;
+    cr_editor.col = 1;
+    cr_editor.insert_text("X");
+    assert!(cr_editor.save_to_path_with_format(cr_path.clone(), false));
+    assert_eq!(fs::read(&cr_path).unwrap(), b"aX\rb\r");
+
+    let mixed_path = directory.join("mixed.txt");
+    fs::write(&mixed_path, b"a\r\nb\n").unwrap();
+    let mut mixed = editor_with_config(&directory, default_test_config());
+    mixed.open_path(mixed_path);
+    assert_eq!(mixed.line_ending, LineEnding::CrLf);
+    assert!(mixed.mixed_line_endings);
+    mixed.set_line_ending(LineEnding::CrLf);
+    assert_eq!(mixed.status, "Normalized mixed line endings to CRLF");
+    assert!(!mixed.mixed_line_endings);
+    mixed.set_line_ending(LineEnding::CrLf);
+    assert_eq!(mixed.status, "Line endings are already CRLF");
+    mixed.set_line_ending(LineEnding::Cr);
+    assert_eq!(mixed.status, "Converted line endings to CR");
+    assert_eq!(mixed.line_ending, LineEnding::Cr);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn read_only_files_block_save_and_autosave_but_keep_recovery_draft() {
+    let directory = temp_dir("readonly");
+    let path = directory.join("readonly.txt");
+    fs::write(&path, "locked content").unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
+
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.open_path(path.clone());
+    let canonical = editor.file.clone().unwrap();
+    assert!(editor.read_only);
+    editor.mode = Mode::Insert;
+    editor.insert_text("X");
+    let saved = editor.save_to_path_with_format(path.clone(), false);
+    let save_status = editor.status.clone();
+    let scratch_path = directory.join(&editor.recovery_name);
+    let autosave_result = editor.autosave_all().unwrap();
+    let autosave_error = autosave_result.map(|error| error.to_string());
+    let scratch_exists = scratch_path.is_file();
+    let still_modified = editor.modified;
+    let disk_unchanged = fs::read_to_string(&path).unwrap();
+
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(&path, permissions).unwrap();
+
+    assert!(!saved);
+    assert_eq!(
+        save_status,
+        format!("Save failed: {} is read-only", canonical.display())
+    );
+    assert_eq!(
+        autosave_error.as_deref(),
+        Some(format!("Autosave skipped: {} is read-only; recovery draft saved", canonical.display()).as_str())
+    );
+    assert!(scratch_exists);
+    assert_eq!(fs::read_to_string(&scratch_path).unwrap(), "Xlocked content");
+    assert!(still_modified);
+    assert_eq!(disk_unchanged, "locked content");
+    assert!(editor.read_only);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn external_watcher_reloads_prompts_keeps_and_handles_deletion() {
+    let directory = temp_dir("watcher");
+    let path = directory.join("watch.txt");
+    fs::write(&path, "disk original").unwrap();
+    let config = default_test_config();
+    let mut editor = editor_with_config(&directory, config.clone());
+    editor.open_path(path.clone());
+
+    fs::write(&path, "disk changed once").unwrap();
+    force_poll(&mut editor);
+    assert_eq!(editor.lines, ["disk changed once"]);
+    assert!(!editor.modified);
+    assert!(editor.external_prompt.is_none());
+    assert!(editor.status.contains("Reloaded"));
+    assert!(editor.status.ends_with("from disk"));
+
+    editor.mode = Mode::Insert;
+    editor.lines[0] = "local edit".to_owned();
+    editor.modified = true;
+    fs::write(&path, "disk changed twice").unwrap();
+    force_poll(&mut editor);
+    let prompt = editor.external_prompt.as_ref().expect("dirty prompt");
+    assert_eq!(prompt.disk_text.as_deref(), Some("disk changed twice"));
+    assert_eq!(editor.lines, ["local edit"]);
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            events: vec![press_key(Key::Escape, egui::Modifiers::NONE)],
+            ..Default::default()
+        },
+        |ui| editor.show_external_change_dialog(ui.ctx()),
+    );
+    output.textures_delta.clear();
+    assert!(editor.external_prompt.is_none());
+    assert_eq!(editor.lines, ["local edit"]);
+    assert!(editor.modified);
+
+    fs::write(&path, "disk changed third").unwrap();
+    force_poll(&mut editor);
+    assert!(editor.external_prompt.is_some());
+    editor.resolve_external_change(true);
+    assert!(editor.external_prompt.is_none());
+    assert_eq!(editor.lines, ["disk changed third"]);
+    assert!(!editor.modified);
+    assert!(editor.status.contains("Reloaded"));
+
+    fs::remove_file(&path).unwrap();
+    force_poll(&mut editor);
+    assert!(editor.externally_deleted);
+    assert!(editor.disk_stamp.is_none());
+    let deletion_prompt = editor.external_prompt.as_ref().expect("deletion prompt");
+    assert!(deletion_prompt.disk_text.is_none());
+    editor.resolve_external_change(false);
+    assert!(editor.external_prompt.is_none());
+    assert_eq!(editor.lines, ["disk changed third"]);
+    assert!(editor.externally_deleted);
+
+    let manual_path = directory.join("manual.txt");
+    fs::write(&manual_path, "manual old").unwrap();
+    let mut manual = editor_with_config(&directory, config.clone());
+    manual.open_path(manual_path.clone());
+    manual.mode = Mode::Insert;
+    manual.lines[0] = "manual edits".to_owned();
+    manual.modified = true;
+    fs::write(&manual_path, "manual disk").unwrap();
+    manual.reload_active_from_disk();
+    assert_eq!(manual.lines, ["manual disk"]);
+    assert!(!manual.modified);
+    assert!(manual.status.contains("discarded unsaved edits"));
+
+    let prompt_path = directory.join("prompt.txt");
+    fs::write(&prompt_path, "prompt old").unwrap();
+    let mut prompt_editor = editor_with_config(
+        &directory,
+        EditorConfig {
+            auto_reload_external: false,
+            ..config.clone()
+        },
+    );
+    prompt_editor.open_path(prompt_path.clone());
+    fs::write(&prompt_path, "prompt disk").unwrap();
+    force_poll(&mut prompt_editor);
+    assert!(prompt_editor.external_prompt.is_some());
+    assert_eq!(prompt_editor.lines, ["prompt old"]);
+    assert!(!prompt_editor.modified);
+    prompt_editor.resolve_external_change(false);
+    assert_eq!(prompt_editor.lines, ["prompt old"]);
+
+    let disabled_path = directory.join("disabled.txt");
+    fs::write(&disabled_path, "disabled old").unwrap();
+    let mut disabled = editor_with_config(
+        &directory,
+        EditorConfig {
+            watch_external_files: false,
+            ..config
+        },
+    );
+    disabled.open_path(disabled_path.clone());
+    fs::write(&disabled_path, "disabled disk").unwrap();
+    force_poll(&mut disabled);
+    assert_eq!(disabled.lines, ["disabled old"]);
+    assert!(disabled.external_prompt.is_none());
+    assert!(!disabled.externally_deleted);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn local_history_backups_restore_diff_and_limit() {
+    let directory = temp_dir("history");
+    let path = directory.join("doc.txt");
+    fs::write(&path, "one\r\ntwo\r\n").unwrap();
+    let config = EditorConfig {
+        backup_history: true,
+        backup_limit: 2,
+        ..default_test_config()
+    };
+    let mut editor = editor_with_config(&directory, config);
+    editor.open_path(path.clone());
+    assert_eq!(editor.line_ending, LineEnding::CrLf);
+    editor.mode = Mode::Insert;
+    editor.lines = vec!["alpha".to_owned(), "beta".to_owned()];
+    editor.changed();
+    assert!(editor.save_to_path_with_format(path.clone(), false));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\r\nbeta");
+    let mut entries = editor.list_history_entries(&path);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].content, "one\r\ntwo\r\n");
+    assert!(entries[0].label.contains("bytes"));
+
+    editor.lines = vec!["second".to_owned()];
+    editor.changed();
+    assert!(editor.save_to_path_with_format(path.clone(), false));
+    editor.lines = vec!["third".to_owned()];
+    editor.changed();
+    assert!(editor.save_to_path_with_format(path.clone(), false));
+    entries = editor.list_history_entries(&path);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].content, "second");
+    assert_eq!(entries[1].content, "alpha\r\nbeta");
+
+    editor.open_local_history();
+    assert!(editor.history_open);
+    assert_eq!(editor.history_entries.len(), 2);
+    assert!(editor.status.contains("2 backup(s)"));
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            ..Default::default()
+        },
+        |ui| editor.show_local_history(ui.ctx()),
+    );
+    output.textures_delta.clear();
+    assert!(editor.history_open);
+
+    editor.restore_history_entry(0);
+    assert_eq!(editor.lines, ["second"]);
+    assert!(editor.modified);
+    assert!(!editor.history_open);
+    assert!(editor.status.starts_with("Restored version "));
+    editor.undo();
+    assert_eq!(editor.lines, ["third"]);
+
+    editor.history_entries = editor.list_history_entries(&path);
+    editor.restore_history_entry(1);
+    assert_eq!(let_join(&editor.lines), "alpha\nbeta");
+    assert_eq!(editor.line_ending, LineEnding::CrLf);
+    assert_eq!(editor.to_text(), "alpha\r\nbeta");
+
+    let diff = history_diff_lines("one\ntwo\n", "one\nthree\n");
+    assert!(diff.contains(&(ChangeTag::Delete, "two\n")));
+    assert!(diff.contains(&(ChangeTag::Insert, "three\n")));
+    assert!(diff.contains(&(ChangeTag::Equal, "one\n")));
+
+    let no_backup_dir = temp_dir("history-off");
+    let no_backup_path = no_backup_dir.join("plain.txt");
+    fs::write(&no_backup_path, "old").unwrap();
+    let mut no_backup = editor_with_config(&no_backup_dir, default_test_config());
+    no_backup.open_path(no_backup_path.clone());
+    no_backup.lines = vec!["new".to_owned()];
+    no_backup.changed();
+    assert!(no_backup.save_to_path_with_format(no_backup_path.clone(), false));
+    assert!(no_backup.list_history_entries(&no_backup_path).is_empty());
+
+    let mut untitled = EditorApp::new(None, "draft".to_owned(), String::new());
+    untitled.open_local_history();
+    assert!(!untitled.history_open);
+    assert_eq!(
+        untitled.status,
+        "Save the file first to create local history backups"
+    );
+    fs::remove_dir_all(&no_backup_dir).unwrap();
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+fn let_join(lines: &[String]) -> String {
+    lines.join("\n")
+}
+
+#[test]
+fn crash_recovery_journal_restores_and_resolves_drafts() {
+    let directory = temp_dir("recovery");
+    let path = directory.join("saved.txt");
+    fs::write(&path, "disk original").unwrap();
+    let config = default_test_config();
+    let mut editor = editor_with_config(&directory, config.clone());
+    editor.open_path(path.clone());
+    editor.mode = Mode::Insert;
+    editor.lines[0] = "unsaved draft".to_owned();
+    editor.modified = true;
+    editor.row = 0;
+    editor.col = 5;
+    editor.persist_session().unwrap();
+    assert!(directory.join("session.lock").is_file());
+    let session: SessionState =
+        serde_json::from_slice(&fs::read(directory.join("session.json")).unwrap()).unwrap();
+    let scratch = session.documents[0].scratch.clone().expect("scratch path");
+    assert!(scratch.is_file());
+    assert_eq!(fs::read_to_string(&scratch).unwrap(), "unsaved draft");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "disk original");
+
+    let mut restored = editor_with_config(&directory, config.clone());
+    restored.restore_session();
+    assert_eq!(restored.lines, ["unsaved draft"]);
+    assert!(restored.modified);
+    assert!(restored.disk_content.is_none());
+    assert_eq!((restored.row, restored.col), (0, 5));
+    restored.detect_crash_recovery();
+    assert!(restored.recovery_prompt_open);
+    assert_eq!(
+        restored.status,
+        "Recovered unsaved drafts after an interrupted session"
+    );
+    restored.resolve_recovery_prompt(false);
+    assert!(!restored.recovery_prompt_open);
+    assert!(!directory.join("session.lock").exists());
+    assert_eq!(restored.lines, ["unsaved draft"]);
+    assert!(restored.modified);
+
+    let mut discard = editor_with_config(&directory, config.clone());
+    discard.restore_session();
+    assert_eq!(discard.lines, ["unsaved draft"]);
+    discard.resolve_recovery_prompt(true);
+    assert_eq!(discard.lines, ["disk original"]);
+    assert!(!discard.modified);
+    assert_eq!(discard.status, "Discarded recovered drafts");
+    assert!(!directory.join("session.lock").exists());
+
+    let missing_dir = temp_dir("recovery-missing");
+    let missing_path = missing_dir.join("gone.txt");
+    fs::write(&missing_path, "was here").unwrap();
+    let mut missing = editor_with_config(&missing_dir, config.clone());
+    missing.open_path(missing_path.clone());
+    missing.lines[0] = "draft survives".to_owned();
+    missing.modified = true;
+    missing.persist_session().unwrap();
+    fs::remove_file(&missing_path).unwrap();
+    let mut missing_restored = editor_with_config(&missing_dir, config.clone());
+    missing_restored.restore_session();
+    assert_eq!(missing_restored.lines, ["draft survives"]);
+    assert!(missing_restored.modified);
+    missing_restored.resolve_recovery_prompt(true);
+    assert_eq!(missing_restored.lines, [""]);
+    assert!(!missing_restored.modified);
+    assert!(missing_restored.disk_content.is_none());
+
+    let untitled_dir = temp_dir("recovery-untitled");
+    let mut untitled = editor_with_config(&untitled_dir, config.clone());
+    untitled.lines = vec!["untitled draft".to_owned()];
+    untitled.modified = true;
+    untitled.persist_session().unwrap();
+    let mut untitled_restored = editor_with_config(&untitled_dir, config.clone());
+    untitled_restored.restore_session();
+    assert_eq!(untitled_restored.lines, ["untitled draft"]);
+    assert!(untitled_restored.modified);
+    untitled_restored.resolve_recovery_prompt(true);
+    assert_eq!(untitled_restored.lines, [""]);
+    assert!(!untitled_restored.modified);
+    assert_eq!((untitled_restored.row, untitled_restored.col), (0, 0));
+    assert!(untitled_restored.selection_anchor.is_none());
+    assert!(!untitled_dir.join("session.lock").exists());
+
+    let prompt_dir = temp_dir("recovery-escape");
+    let mut prompt_editor = editor_with_config(&prompt_dir, config);
+    prompt_editor.lines = vec!["kept draft".to_owned()];
+    prompt_editor.modified = true;
+    prompt_editor.persist_session().unwrap();
+    let mut prompt_restored = editor_with_config(&prompt_dir, default_test_config());
+    prompt_restored.restore_session();
+    prompt_restored.detect_crash_recovery();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            events: vec![press_key(Key::Escape, egui::Modifiers::NONE)],
+            ..Default::default()
+        },
+        |ui| prompt_restored.show_recovery_prompt(ui.ctx()),
+    );
+    output.textures_delta.clear();
+    assert!(!prompt_restored.recovery_prompt_open);
+    assert!(!prompt_dir.join("session.lock").exists());
+    assert_eq!(prompt_restored.lines, ["kept draft"]);
+
+    fs::remove_dir_all(&prompt_dir).unwrap();
+    fs::remove_dir_all(&untitled_dir).unwrap();
+    fs::remove_dir_all(&missing_dir).unwrap();
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn session_restores_split_cursors_scroll_and_terminal_metadata() {
+    let directory = temp_dir("session");
+    let config = default_test_config();
+    let file_a = directory.join("a.txt");
+    let file_b = directory.join("b.txt");
+    fs::write(&file_a, "alpha").unwrap();
+    fs::write(&file_b, "beta").unwrap();
+    let mut editor = editor_with_config(&directory, config.clone());
+    editor.open_path(file_a.clone());
+    let left_id = editor.recovery_name.clone();
+    editor.open_path(file_b.clone());
+    let right_id = editor.recovery_name.clone();
+    assert_eq!(editor.tabs.len(), 2);
+    editor.row = 0;
+    editor.col = 3;
+    editor.scroll_row = 2;
+    editor.scroll_col = 1;
+    editor.split = Some(split::SplitState {
+        left: left_id,
+        right: right_id,
+        active_left: false,
+        vertical: false,
+        minimized_left: false,
+        minimized_right: false,
+        maximized_left: false,
+        maximized_right: false,
+    });
+    editor.terminal.open = true;
+    editor.terminal.set_panel_height(321.0);
+    let working = directory.join("work");
+    fs::create_dir_all(&working).unwrap();
+    editor.terminal.set_working_directory(&working).unwrap();
+    let expected_working = editor.terminal.working_directory().unwrap();
+    let terminal_config = settings::TerminalConfig {
+        shell: settings::TerminalShell::Cmd,
+        ..editor.config.terminal.clone()
+    };
+    editor.base_config.terminal = terminal_config.clone();
+    editor.config.terminal = terminal_config.clone();
+    editor.terminal.set_shell_config(terminal_config);
+    editor.persist_session().unwrap();
+
+    let saved: SessionState =
+        serde_json::from_slice(&fs::read(directory.join("session.json")).unwrap()).unwrap();
+    let saved_split = saved.split.expect("saved split");
+    assert_eq!(
+        (
+            saved_split.left_document,
+            saved_split.right_document,
+            saved_split.active_left
+        ),
+        (Some(0), Some(1), false)
+    );
+    assert_eq!(saved.active_index, 1);
+    assert!(saved.terminal_open);
+    assert_eq!(saved.terminal_shell, Some(settings::TerminalShell::Cmd));
+    assert_eq!(saved.terminal_height, Some(321.0));
+    assert_eq!(saved.terminal_cwd.as_deref(), Some(expected_working.as_path()));
+    let saved_active = &saved.documents[saved.active_index];
+    assert_eq!(
+        (
+            saved_active.row,
+            saved_active.col,
+            saved_active.scroll_row,
+            saved_active.scroll_col
+        ),
+        (0, 3, 2, 1)
+    );
+
+    let mut restored = editor_with_config(&directory, default_test_config());
+    restored.terminal.open = true;
+    restored.restore_session();
+    assert_eq!(restored.tabs.len(), 2);
+    let restored_split = restored.split.as_ref().expect("split restored");
+    assert!(!restored_split.active_left);
+    let left_index = restored
+        .tabs
+        .iter()
+        .find(|(_, document)| document.recovery_name == restored_split.left)
+        .map(|(index, _)| index);
+    let right_index = restored
+        .tabs
+        .iter()
+        .find(|(_, document)| document.recovery_name == restored_split.right)
+        .map(|(index, _)| index);
+    assert_eq!(left_index, Some(0));
+    assert_eq!(right_index, Some(1));
+    assert_eq!(restored.tabs.active_index(), 1);
+    assert_eq!(
+        (
+            restored.row,
+            restored.col,
+            restored.scroll_row,
+            restored.scroll_col
+        ),
+        (0, 3, 2, 1)
+    );
+    assert_eq!(restored.terminal.panel_height(), Some(321.0));
+    assert_eq!(restored.terminal.working_directory().as_deref(), Some(expected_working.as_path()));
+    assert_eq!(restored.config.terminal.shell, settings::TerminalShell::Cmd);
+    assert_eq!(restored.base_config.terminal.shell, settings::TerminalShell::Cmd);
+    assert_eq!((restored.row, restored.col), (0, 3));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn drag_drop_opens_files_and_folders() {
+    let directory = temp_dir("drop");
+    let file = directory.join("drop.txt");
+    fs::write(&file, "dropped file").unwrap();
+    let folder = directory.join("dropped-folder");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("inner.txt"), "inner").unwrap();
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.handle_dropped_paths(vec![file.clone()]);
+    assert_eq!(editor.file, Some(fs::canonicalize(&file).unwrap()));
+    assert_eq!(editor.lines, ["dropped file"]);
+    editor.handle_dropped_paths(vec![folder.clone()]);
+    let canonical_folder = fs::canonicalize(&folder).unwrap();
+    assert_eq!(editor.workspace.root(), Some(canonical_folder.as_path()));
+    assert!(editor.status.starts_with("Workspace:"));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn paste_image_converts_dib_and_inserts_markdown_or_plain_name() {
+    let dib = make_dib_24();
+    let bmp = bmp_from_dib(&dib).expect("valid DIB");
+    assert_eq!(&bmp[..2], b"BM");
+    assert_eq!(u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize, bmp.len());
+    assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
+    assert_eq!(&bmp[14..], &dib[..]);
+    assert_eq!(bmp_from_dib(&[]), None);
+    assert_eq!(bmp_from_dib(&[0u8; 12]), None);
+    assert_eq!(bmp_from_dib(&[12u8; 40]), None);
+    assert_eq!(bmp_from_dib(&[0u8; 40]), None);
+    let mut truncated = make_dib_24();
+    truncated.truncate(20);
+    assert_eq!(bmp_from_dib(&truncated), None);
+    let mut bad_header_size = make_dib_24();
+    bad_header_size[0..4].copy_from_slice(&108u32.to_le_bytes());
+    assert_eq!(bmp_from_dib(&bad_header_size), None);
+    let mut bitfields = vec![0u8; 40 + 12];
+    bitfields[0..4].copy_from_slice(&40u32.to_le_bytes());
+    bitfields[14..16].copy_from_slice(&32u16.to_le_bytes());
+    bitfields[16..20].copy_from_slice(&3u32.to_le_bytes());
+    let bmp = bmp_from_dib(&bitfields).expect("bitfields DIB");
+    assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 14 + 40 + 12);
+    let mut paletted = vec![0u8; 40 + 8];
+    paletted[0..4].copy_from_slice(&40u32.to_le_bytes());
+    paletted[14..16].copy_from_slice(&8u16.to_le_bytes());
+    paletted[32..36].copy_from_slice(&2u32.to_le_bytes());
+    let bmp = bmp_from_dib(&paletted).expect("paletted DIB");
+    assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 14 + 40 + 8);
+
+    let directory = temp_dir("paste-image");
+    let markdown_path = directory.join("note.md");
+    let mut markdown = EditorApp::new_with_config(
+        Some(markdown_path),
+        String::new(),
+        String::new(),
+        default_test_config(),
+        Some(directory.clone()),
+    );
+    markdown.mode = Mode::Insert;
+    assert!(markdown.save_pasted_image_bytes(&dib));
+    assert!(markdown.status.starts_with("Saved pasted image to "));
+    let line = markdown.lines[0].clone();
+    assert!(line.starts_with("![]("));
+    let file_name = line
+        .trim_start_matches("![](")
+        .trim_end_matches(')')
+        .to_owned();
+    assert!(file_name.starts_with("pasted-image-"));
+    assert!(file_name.ends_with(".bmp"));
+    let saved = fs::read(directory.join(&file_name)).unwrap();
+    assert_eq!(saved, bmp_from_dib(&dib).unwrap());
+
+    let text_path = directory.join("note.txt");
+    let mut plain = EditorApp::new_with_config(
+        Some(text_path),
+        String::new(),
+        String::new(),
+        default_test_config(),
+        Some(directory.clone()),
+    );
+    plain.mode = Mode::Insert;
+    assert!(plain.save_pasted_image_bytes(&dib));
+    assert!(plain.lines[0].starts_with("pasted-image-"));
+    assert!(plain.lines[0].ends_with(".bmp"));
+    assert!(!plain.lines[0].contains("![]("));
+
+    let insert_count = markdown.lines[0].chars().count();
+    assert!(!markdown.save_pasted_image_bytes(&[]));
+    assert_eq!(markdown.status, "Clipboard image format is not supported");
+    assert_eq!(markdown.lines[0].chars().count(), insert_count);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn selection_aware_undo_redo_groups_typing_and_restores_selection_metadata() {
+    let mut editor = EditorApp::new(None, "hello".to_owned(), String::new());
+    editor.mode = Mode::Insert;
+    editor.insert_text("a");
+    editor.insert_text("b");
+    assert_eq!(editor.lines, ["abhello"]);
+    assert_eq!((editor.row, editor.col), (0, 2));
+    editor.undo();
+    assert_eq!(editor.lines, ["hello"]);
+    assert_eq!((editor.row, editor.col), (0, 0));
+    editor.redo();
+    assert_eq!(editor.lines, ["abhello"]);
+    assert_eq!((editor.row, editor.col), (0, 2));
+
+    let mut selected = EditorApp::new(None, "alpha beta\ngamma delta".to_owned(), String::new());
+    selected.mode = Mode::Insert;
+    selected.selection_anchor = Some(pos(0, 0));
+    selected.row = 0;
+    selected.col = 5;
+    selected.insert_text("X");
+    assert_eq!(selected.lines, ["X beta", "gamma delta"]);
+    assert_eq!(selected.selection_range(), None);
+    assert_eq!((selected.row, selected.col), (0, 1));
+    selected.undo();
+    assert_eq!(selected.lines, ["alpha beta", "gamma delta"]);
+    assert_eq!(selected.selection_range(), Some((pos(0, 0), pos(0, 5))));
+    assert_eq!((selected.row, selected.col), (0, 5));
+    selected.redo();
+    assert_eq!(selected.lines, ["X beta", "gamma delta"]);
+    assert_eq!(selected.selection_range(), None);
+
+    let mut multi = EditorApp::new(None, "abcd\nefgh".to_owned(), String::new());
+    multi.mode = Mode::Insert;
+    multi.selection_anchor = Some(pos(0, 1));
+    multi.row = 1;
+    multi.col = 2;
+    multi.extra_selections.push((pos(0, 3), pos(0, 4)));
+    multi.extra_cursors.push(pos(1, 4));
+    multi.box_selection = Some(BoxSelection {
+        anchor: pos(0, 1),
+        cursor: pos(1, 2),
+        anchor_visual: 1,
+        cursor_visual: 2,
+    });
+    multi.insert_text("Z");
+    multi.undo();
+    assert_eq!(multi.lines, ["abcd", "efgh"]);
+    assert_eq!(multi.selection_range(), Some((pos(0, 1), pos(1, 2))));
+    assert_eq!(multi.extra_selections, vec![(pos(0, 3), pos(0, 4))]);
+    assert_eq!(multi.extra_cursors, vec![pos(1, 4)]);
+    let box_selection = multi.box_selection.expect("box selection restored");
+    assert_eq!(box_selection.anchor, pos(0, 1));
+    assert_eq!(box_selection.cursor, pos(1, 2));
+    assert_eq!(box_selection.anchor_visual, 1);
+    assert_eq!(box_selection.cursor_visual, 2);
+}
+
+#[test]
+fn surround_pair_parsing_and_selection_variants() {
+    assert_eq!(surround_pair_from_input("("), Some(("(".to_owned(), ")".to_owned())));
+    assert_eq!(surround_pair_from_input("( )"), Some(("(".to_owned(), ")".to_owned())));
+    assert_eq!(surround_pair_from_input("(]"), Some(("(".to_owned(), "]".to_owned())));
+    assert_eq!(surround_pair_from_input("["), Some(("[".to_owned(), "]".to_owned())));
+    assert_eq!(surround_pair_from_input("{"), Some(("{".to_owned(), "}".to_owned())));
+    assert_eq!(surround_pair_from_input("<"), Some(("<".to_owned(), ">".to_owned())));
+    assert_eq!(surround_pair_from_input("\""), Some(("\"".to_owned(), "\"".to_owned())));
+    assert_eq!(surround_pair_from_input("'"), Some(("'".to_owned(), "'".to_owned())));
+    assert_eq!(surround_pair_from_input("`"), Some(("`".to_owned(), "`".to_owned())));
+    assert_eq!(surround_pair_from_input("ab"), Some(("a".to_owned(), "b".to_owned())));
+    assert_eq!(surround_pair_from_input("@"), Some(("@".to_owned(), "@".to_owned())));
+    assert_eq!(surround_pair_from_input("   "), None);
+
+    let mut editor = EditorApp::new(None, "a + b".to_owned(), String::new());
+    editor.mode = Mode::Insert;
+    editor.selection_anchor = Some(pos(0, 0));
+    editor.row = 0;
+    editor.col = 5;
+    assert!(editor.surround_selection_with("[", "]"));
+    assert_eq!(editor.lines, ["[a + b]"]);
+    assert_eq!(editor.selected_text().as_deref(), Some("a + b"));
+    assert_eq!(editor.status, "Surrounded 1 selection with [...]");
+    editor.undo();
+    assert_eq!(editor.lines, ["a + b"]);
+    assert_eq!(editor.selected_text().as_deref(), Some("a + b"));
+
+    let mut multiline = EditorApp::new(None, "first\nsecond".to_owned(), String::new());
+    multiline.mode = Mode::Insert;
+    multiline.selection_anchor = Some(pos(0, 0));
+    multiline.row = 1;
+    multiline.col = 6;
+    assert!(multiline.surround_selection_with("(", ")"));
+    assert_eq!(multiline.lines, ["(first", "second)"]);
+    assert_eq!(multiline.selected_text().as_deref(), Some("first\nsecond"));
+    multiline.undo();
+    assert_eq!(multiline.lines, ["first", "second"]);
+    assert_eq!(multiline.selection_range(), Some((pos(0, 0), pos(1, 6))));
+
+    let mut multiple = EditorApp::new(None, "one two six".to_owned(), String::new());
+    multiple.mode = Mode::Insert;
+    multiple.selection_anchor = Some(pos(0, 0));
+    multiple.row = 0;
+    multiple.col = 3;
+    multiple.extra_selections.push((pos(0, 8), pos(0, 11)));
+    assert!(multiple.surround_selection_with("(", ")"));
+    assert_eq!(multiple.lines, ["(one) two (six)"]);
+    assert_eq!(multiple.selection_range(), Some((pos(0, 1), pos(0, 4))));
+    assert_eq!(multiple.extra_selections, vec![(pos(0, 11), pos(0, 14))]);
+    assert_eq!(multiple.status, "Surrounded 2 selections with (...)");
+    multiple.undo();
+    assert_eq!(multiple.lines, ["one two six"]);
+    assert_eq!(multiple.selection_range(), Some((pos(0, 0), pos(0, 3))));
+    assert_eq!(multiple.extra_selections, vec![(pos(0, 8), pos(0, 11))]);
+
+    let mut boxed = EditorApp::new(None, "abcd\nefgh".to_owned(), String::new());
+    boxed.mode = Mode::Insert;
+    boxed.box_selection = Some(BoxSelection {
+        anchor: pos(0, 1),
+        cursor: pos(1, 2),
+        anchor_visual: 1,
+        cursor_visual: 2,
+    });
+    assert!(boxed.surround_selection_with("(", ")"));
+    assert_eq!(boxed.lines, ["a(b)cd", "e(f)gh"]);
+    assert_eq!(boxed.selection_range(), Some((pos(0, 2), pos(0, 3))));
+    assert_eq!(boxed.extra_selections, vec![(pos(1, 2), pos(1, 3))]);
+    assert!(boxed.box_selection.is_none());
+    boxed.undo();
+    assert_eq!(boxed.lines, ["abcd", "efgh"]);
+    assert_eq!(boxed.box_selection.expect("box restored").cursor_visual, 2);
+
+    let mut empty = EditorApp::new(None, String::new(), String::new());
+    empty.mode = Mode::Insert;
+    assert!(!empty.surround_selection_with("(", ")"));
+    assert_eq!(empty.status, "Select text to surround");
+    assert!(!empty.surround_selection_with("", ""));
+    assert_eq!(empty.status, "Surround needs an opening character");
+}
+
+#[test]
+fn bracket_jump_and_enclosing_scope() {
+    let source = "fn f() {\n    call(1, [2, 3]);\n}";
+    let mut editor = EditorApp::new(None, source.to_owned(), String::new());
+    editor.mode = Mode::Insert;
+    editor.row = 0;
+    editor.col = 7;
+    assert!(editor.jump_to_matching_bracket());
+    assert_eq!((editor.row, editor.col), (2, 0));
+    assert_eq!(editor.status, "Jumped to matching bracket at 3:1");
+    assert!(editor.jump_to_matching_bracket());
+    assert_eq!((editor.row, editor.col), (0, 7));
+    editor.row = 1;
+    editor.col = 18;
+    assert_eq!(editor.lines[1].chars().nth(18), Some(')'));
+    assert!(editor.jump_to_matching_bracket());
+    assert_eq!((editor.row, editor.col), (1, 8));
+    assert_eq!(editor.status, "Jumped to matching bracket at 2:9");
+    editor.row = 1;
+    editor.col = 0;
+    assert!(!editor.jump_to_matching_bracket());
+    assert_eq!(editor.status, "No matching bracket at the cursor");
+
+    let lines: Vec<String> = source.split('\n').map(str::to_owned).collect();
+    assert_eq!(
+        super::editing_tools::enclosing_scope(&lines, pos(1, 0)),
+        Some((pos(0, 7), pos(2, 0)))
+    );
+    assert_eq!(
+        super::editing_tools::enclosing_scope(&lines, pos(0, 0)),
+        None
+    );
+    assert_eq!(
+        super::editing_tools::enclosing_scope(&lines, pos(1, 17)),
+        Some((pos(1, 12), pos(1, 17)))
+    );
+    let nested = vec![
+        "fn f() {".to_owned(),
+        "    if x {".to_owned(),
+        "        call(1);".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ];
+    assert_eq!(
+        super::editing_tools::enclosing_scope(&nested, pos(0, 0)),
+        None
+    );
+    assert_eq!(
+        super::editing_tools::enclosing_scope(&nested, pos(0, 9)),
+        Some((pos(0, 7), pos(4, 0)))
+    );
+    assert_eq!(
+        super::editing_tools::enclosing_scope(&nested, pos(3, 5)),
+        Some((pos(0, 7), pos(4, 0)))
+    );
+    let quoted = vec![
+        "fn f() {".to_owned(),
+        "    let s = \"(\";".to_owned(),
+        "}".to_owned(),
+    ];
+    assert_eq!(
+        super::editing_tools::enclosing_scope(&quoted, pos(2, 0)),
+        Some((pos(0, 7), pos(2, 0)))
+    );
+    assert_eq!(
+        super::editing_tools::enclosing_scope(&["plain text".to_owned()], pos(0, 5)),
+        None
+    );
+}
+
+#[test]
+fn rainbow_brackets_bidi_safety_whitespace_and_line_markers() {
+    let dark = palette_for(ThemeChoice::Dark);
+    let light = palette_for(ThemeChoice::Light);
+    assert_eq!(rainbow_bracket_color(0, &dark), Color32::from_rgb(255, 121, 121));
+    assert_ne!(rainbow_bracket_color(0, &dark), rainbow_bracket_color(0, &light));
+    assert_eq!(
+        rainbow_bracket_color(6, &dark),
+        rainbow_bracket_color(0, &dark)
+    );
+    let lines = vec!["f(a, [b, {c}])".to_owned(), "\"(\"".to_owned()];
+    let map = bracket_color_map(&lines, 0, 1, &dark);
+    let row0 = map.get(&0).unwrap();
+    assert_eq!(row0[1], Some(rainbow_bracket_color(0, &dark)));
+    assert_eq!(row0[5], Some(rainbow_bracket_color(1, &dark)));
+    assert_eq!(row0[9], Some(rainbow_bracket_color(2, &dark)));
+    assert_eq!(row0[11], row0[9]);
+    assert_eq!(row0[13], row0[1]);
+    assert_eq!(row0[12], row0[5]);
+    assert!(map.get(&1).unwrap().iter().all(Option::is_none));
+
+    assert_eq!(bidi_safe_char('\u{202A}'), '‹');
+    assert_eq!(bidi_safe_char('\u{202B}'), '›');
+    assert_eq!(bidi_safe_char('\u{202C}'), '×');
+    assert_eq!(bidi_safe_char('\u{202D}'), '⟪');
+    assert_eq!(bidi_safe_char('\u{202E}'), '⟫');
+    assert_eq!(bidi_safe_char('\u{2066}'), '⟨');
+    assert_eq!(bidi_safe_char('\u{2067}'), '⟩');
+    assert_eq!(bidi_safe_char('\u{2068}'), '⦃');
+    assert_eq!(bidi_safe_char('\u{2069}'), '⦄');
+    assert_eq!(bidi_safe_char('\u{200E}'), '·');
+    assert_eq!(bidi_safe_char('\u{200F}'), '•');
+    assert_eq!(bidi_safe_char('\u{061C}'), '∙');
+    assert!(line_has_bidi_controls("a\u{202E}b"));
+    assert!(!line_has_bidi_controls("plain"));
+
+    let font = FontId::monospace(14.0);
+    let render = |line: &str,
+                  whitespace: settings::RenderWhitespace,
+                  selection: &[(usize, usize)],
+                  marker: Option<LineEnding>| {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                paint_code_line(
+                    ui.painter(),
+                    line,
+                    Pos2::new(20.0, 20.0),
+                    &font,
+                    0,
+                    &[],
+                    &[],
+                    &dark,
+                    CHAR_WIDTH,
+                    whitespace,
+                    selection,
+                    None,
+                    marker,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        painted_texts(&output).concat()
+    };
+    assert_eq!(
+        render("a b\tc", settings::RenderWhitespace::All, &[], None),
+        "a·b→c"
+    );
+    assert_eq!(
+        render("a b\tc", settings::RenderWhitespace::None, &[], None),
+        "a b\tc"
+    );
+    assert_eq!(
+        render("a b", settings::RenderWhitespace::Selection, &[(1, 2)], None),
+        "a·b"
+    );
+    assert_eq!(
+        render("a b", settings::RenderWhitespace::Selection, &[], None),
+        "a b"
+    );
+    let bidi_rendered = render("x\u{202E}y", settings::RenderWhitespace::None, &[], None);
+    assert_eq!(bidi_rendered, "x⟫y");
+    assert!(!bidi_rendered.contains('\u{202E}'));
+    assert_eq!(
+        render("abc", settings::RenderWhitespace::None, &[], Some(LineEnding::Lf)),
+        "abc↵"
+    );
+    assert_eq!(
+        render("abc", settings::RenderWhitespace::None, &[], Some(LineEnding::CrLf)),
+        "abc␍␊"
+    );
+    assert_eq!(
+        render("abc", settings::RenderWhitespace::None, &[], Some(LineEnding::Cr)),
+        "abc␍"
+    );
+}
+
+#[test]
+fn snippet_mirroring_maps_stops_and_wider_language_templates() {
+    let mut editor = EditorApp::new(None, String::new(), String::new());
+    editor.mode = Mode::Insert;
+    assert!(editor.insert_snippet("let ${1:name} = ${1:name} + ${2:value};"));
+    assert_eq!(editor.lines, ["let name = name + value;"]);
+    assert_eq!(editor.selected_text().as_deref(), Some("name
+name"));
+    assert_eq!(editor.extra_selections.len(), 1);
+    editor.insert_text("count");
+    assert_eq!(editor.lines, ["let count = count + value;"]);
+    let stop_texts: Vec<String> = editor
+        .active_snippet
+        .as_ref()
+        .unwrap()
+        .stops
+        .iter()
+        .map(|stop| stop_text(&editor, stop))
+        .collect();
+    assert_eq!(stop_texts, ["count", "count", "value", ""]);
+    assert!(editor.jump_snippet_stop(true));
+    assert_eq!(editor.selected_text().as_deref(), Some("value"));
+    editor.insert_text("42");
+    assert_eq!(editor.lines, ["let count = count + 42;"]);
+    assert!(editor.jump_snippet_stop(true));
+    assert!(editor.active_snippet.is_some());
+    assert!(editor.jump_snippet_stop(true));
+    assert!(editor.active_snippet.is_none());
+    assert_eq!(editor.status, "Snippet finished");
+    assert!(!editor.jump_snippet_stop(true));
+
+    let mut tabbed = EditorApp::new(None, String::new(), String::new());
+    tabbed.mode = Mode::Insert;
+    assert!(tabbed.insert_snippet("${1:first} ${1:first} ${2:second}"));
+    tabbed.insert_text("aa");
+    assert_eq!(tabbed.lines, ["aa aa second"]);
+    assert!(tabbed.jump_snippet_stop(true));
+    assert_eq!(tabbed.selected_text().as_deref(), Some("second"));
+    tabbed.insert_text("bb");
+    assert_eq!(tabbed.lines, ["aa aa bb"]);
+    assert!(tabbed.jump_snippet_stop(false));
+    assert_eq!(tabbed.selected_text().as_deref(), Some("aa\naa"));
+    assert_eq!(tabbed.extra_selections, vec![(pos(0, 0), pos(0, 2))]);
+
+    assert!(SnippetTemplate::Function.body(Some("go")).starts_with("func "));
+    assert!(SnippetTemplate::Function.body(Some("java")).starts_with("${3:void}"));
+    assert!(SnippetTemplate::Function.body(Some("cs")).contains("${1:Name}"));
+    assert!(SnippetTemplate::Function.body(Some("rb")).ends_with("end"));
+    assert!(SnippetTemplate::ForLoop.body(Some("rb")).contains(".each do"));
+    assert!(SnippetTemplate::Match.body(Some("go")).starts_with("switch "));
+    assert!(SnippetTemplate::Match.body(Some("rb")).starts_with("case "));
+    assert!(SnippetTemplate::Class.body(Some("cs")).starts_with("class "));
+    assert!(SnippetTemplate::Class.body(Some("go")).starts_with("type "));
+    assert!(SnippetTemplate::TryCatch.body(Some("py")).starts_with("try:\n"));
+    assert!(SnippetTemplate::TryCatch.body(Some("rb")).starts_with("begin\n"));
+    assert!(SnippetTemplate::Log.body(Some("cs")).starts_with("Console.WriteLine"));
+    assert!(SnippetTemplate::Log.body(Some("go")).starts_with("fmt.Println"));
+    assert!(SnippetTemplate::Test.body(Some("go")).contains("Test${1:Name}"));
+    assert!(SnippetTemplate::ALL.iter().all(|template| {
+        ["rs", "py", "js", "go", "java", "cs", "rb", ""]
+            .into_iter()
+            .all(|extension| !template.body(Some(extension)).is_empty())
+    }));
+}
+
+#[test]
+fn settings_migration_keybindings_validation_and_conflicts() {
+    let defaults = EditorConfig::default();
+    let mut config = EditorConfig {
+        settings_version: 0,
+        line_height: 0.0,
+        backup_limit: 0,
+        chord_timeout_ms: 0,
+        font_fallbacks: String::new(),
+        ..EditorConfig::default()
+    };
+    assert!(config.migrate());
+    assert_eq!(config.settings_version, settings::CURRENT_SETTINGS_VERSION);
+    assert_eq!(config.line_height, defaults.line_height);
+    assert_eq!(config.backup_limit, defaults.backup_limit);
+    assert_eq!(config.chord_timeout_ms, defaults.chord_timeout_ms);
+    assert_eq!(config.font_fallbacks, defaults.font_fallbacks);
+    assert!(!config.migrate());
+
+    assert_eq!(settings::normalize_binding("ctrl+shift+p"), "ctrl+shift+p");
+    assert_eq!(settings::normalize_binding("Shift+Control+P"), "ctrl+shift+p");
+    assert_eq!(
+        settings::normalize_binding("Ctrl+K Ctrl+Shift+S"),
+        "ctrl+k ctrl+shift+s"
+    );
+    assert_eq!(
+        settings::normalize_binding("  control+alt+delete  "),
+        "alt+ctrl+delete"
+    );
+    assert_eq!(settings::normalize_binding("cmd+x"), "cmd+x");
+    assert_eq!(settings::normalize_binding("   "), "");
+
+    assert!(valid_shortcut("Ctrl+S"));
+    assert!(valid_shortcut("Ctrl+K Ctrl+S"));
+    assert!(valid_shortcut("Ctrl+K Ctrl+Shift+S"));
+    assert!(valid_shortcut("Ctrl+\\"));
+    assert!(valid_shortcut("F12"));
+    assert!(!valid_shortcut(""));
+    assert!(!valid_shortcut("Ctrl+"));
+    assert!(!valid_shortcut("Ctrl+Shift"));
+    assert!(!valid_shortcut("Ctrl+S Ctrl+O Ctrl+P Ctrl+F"));
+    assert!(!valid_shortcut("Ctrl+NotAKey"));
+
+    let defs = command_definitions();
+    let ids: std::collections::HashSet<&str> =
+        defs.iter().map(|definition| definition.id).collect();
+    assert_eq!(ids.len(), defs.len());
+    assert!(defs.len() > 20);
+    assert!(defs.iter().any(|definition| definition.id == "surround_selection"));
+    assert!(defs.iter().any(|definition| definition.id == "jump_matching_bracket"));
+    assert!(defs.iter().any(|definition| definition.id == "toggle_rainbow_brackets"));
+    assert!(defs.iter().any(|definition| definition.id == "toggle_line_ending_markers"));
+    assert!(defs.iter().any(|definition| definition.id == "toggle_current_scope"));
+    assert!(defs.iter().any(|definition| definition.id == "cycle_whitespace_rendering"));
+    assert_eq!(
+        defs.iter()
+            .filter(|definition| definition.id == "toggle_comment")
+            .count(),
+        1
+    );
+    let pairs: Vec<(&str, &str)> = defs
+        .iter()
+        .map(|definition| (definition.id, definition.default_shortcut))
+        .collect();
+    let defaults = settings::Keybindings::default();
+    assert!(defaults.conflicts(&pairs).is_empty());
+
+    let mut keys = defaults.clone();
+    keys.set_binding("surround_selection", "Alt+S");
+    assert_eq!(keys.custom.get("surround_selection").map(String::as_str), Some("Alt+S"));
+    assert_eq!(keys.binding_for("surround_selection").as_deref(), Some("Alt+S"));
+    keys.reset_binding("surround_selection");
+    assert!(!keys.custom.contains_key("surround_selection"));
+    assert_eq!(keys.binding_for("surround_selection"), None);
+    keys.set_binding("save", "Ctrl+Alt+S");
+    assert_eq!(keys.save, "Ctrl+Alt+S");
+    keys.reset_binding("save");
+    assert_eq!(keys.save, defaults.save);
+    keys.set_binding("open_file", "");
+    assert_eq!(keys.binding_for("open_file").as_deref(), Some(""));
+    keys.reset_binding("open_file");
+    keys.set_binding("save", "Ctrl+O");
+    let conflicts = keys.conflicts(&pairs);
+    let conflict = conflicts
+        .iter()
+        .find(|(binding, _)| binding == "ctrl+o")
+        .expect("open_file/save conflict");
+    assert!(conflict.1.contains(&"open_file".to_owned()));
+    assert!(conflict.1.contains(&"save".to_owned()));
+    keys.reset_all();
+    assert_eq!(keys.save, defaults.save);
+    assert!(keys.custom.is_empty());
+    assert_eq!(settings::CommandScope::default(), settings::CommandScope::Global);
+    assert_eq!(settings::CommandScope::Editor.label(), "Editor focused");
+    assert_eq!(settings::CommandScope::TextInput.label(), "Text field focused");
+
+    let mut draft = EditorConfig::default();
+    let mut workspace = settings::WorkspaceSettings::default();
+    assert_eq!(super::dialogs::validate_settings_draft(&draft, &workspace), None);
+    draft.keys.set_binding("surround_selection", "Ctrl+");
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&draft, &workspace),
+        Some("Invalid shortcut in settings")
+    );
+    draft = EditorConfig::default();
+    draft.rulers = "0, 80".to_owned();
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&draft, &workspace),
+        Some("Rulers must be comma-separated column numbers (1-2000)")
+    );
+    draft.rulers = "80, 120, 2000".to_owned();
+    assert_eq!(super::dialogs::validate_settings_draft(&draft, &workspace), None);
+    draft.rulers = "80, 2001".to_owned();
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&draft, &workspace),
+        Some("Rulers must be comma-separated column numbers (1-2000)")
+    );
+    draft = EditorConfig::default();
+    draft.theme_overrides.background = Some("#12345".to_owned());
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&draft, &workspace),
+        Some("Invalid theme color override (use #RRGGBB)")
+    );
+    draft.theme_overrides.background = Some("#11223344".to_owned());
+    assert_eq!(super::dialogs::validate_settings_draft(&draft, &workspace), None);
+    draft = EditorConfig::default();
+    draft.language_font_sizes.insert("rs".to_owned(), 100.0);
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&draft, &workspace),
+        Some("Language font size must be between 6 and 96")
+    );
+    draft.language_font_sizes.insert("rs".to_owned(), 96.0);
+    assert_eq!(super::dialogs::validate_settings_draft(&draft, &workspace), None);
+    draft = EditorConfig::default();
+    draft.lsp.server_settings = "not json".to_owned();
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&draft, &workspace),
+        Some("Invalid language server settings JSON")
+    );
+    draft.lsp.server_settings = "{}".to_owned();
+    assert_eq!(super::dialogs::validate_settings_draft(&draft, &workspace), None);
+    workspace.lsp_server_settings = Some("[]".to_owned());
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&draft, &workspace),
+        Some("Invalid workspace language server settings JSON")
+    );
+    workspace.lsp_server_settings = Some("{\"pyright\":{}}".to_owned());
+    assert_eq!(super::dialogs::validate_settings_draft(&draft, &workspace), None);
+}
+
+#[test]
+fn three_step_chords_and_command_scopes_dispatch() {
+    let mut editor = EditorApp::new(None, String::new(), String::new());
+    editor.config.keys.set_binding(
+        "toggle_rainbow_brackets",
+        "Ctrl+Alt+K Ctrl+Alt+Shift+R Ctrl+Alt+X",
+    );
+    let ctx = egui::Context::default();
+    let send = |editor: &mut EditorApp, key: Key, ctrl: bool, alt: bool, shift: bool| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                events: vec![press_key(
+                    key,
+                    egui::Modifiers {
+                        ctrl,
+                        alt,
+                        shift,
+                        ..Default::default()
+                    },
+                )],
+                ..Default::default()
+            },
+            |ui| editor.handle_global_command_shortcuts(ui.ctx()),
+        );
+        output.textures_delta.clear();
+    };
+    send(&mut editor, Key::K, true, true, false);
+    assert_eq!(
+        editor.pending_chord.as_ref().map(|(prefix, _)| prefix.as_str()),
+        Some("alt+ctrl+k")
+    );
+    assert!(!editor.config.rainbow_brackets);
+    send(&mut editor, Key::R, true, true, true);
+    assert_eq!(
+        editor.pending_chord.as_ref().map(|(prefix, _)| prefix.as_str()),
+        Some("alt+ctrl+k alt+ctrl+shift+r")
+    );
+    assert!(!editor.config.rainbow_brackets);
+    send(&mut editor, Key::X, true, true, false);
+    assert!(editor.pending_chord.is_none());
+    assert!(editor.config.rainbow_brackets);
+    assert_eq!(editor.status, "Rainbow brackets on");
+
+    editor
+        .config
+        .keys
+        .set_binding("toggle_rainbow_brackets", "Ctrl+Alt+R");
+    editor
+        .config
+        .keys
+        .scopes
+        .insert("toggle_rainbow_brackets".to_owned(), settings::CommandScope::Editor);
+    send(&mut editor, Key::R, true, true, false);
+    assert!(editor.config.rainbow_brackets);
+    editor.editor_widget_id = Some(egui::Id::unique("test-editor"));
+    send(&mut editor, Key::R, true, true, false);
+    assert!(!editor.config.rainbow_brackets);
+    assert_eq!(editor.status, "Rainbow brackets off");
+
+    editor
+        .config
+        .keys
+        .scopes
+        .insert("toggle_rainbow_brackets".to_owned(), settings::CommandScope::Global);
+    editor
+        .config
+        .keys
+        .set_binding("toggle_rainbow_brackets", "Ctrl+K Ctrl+Alt+R");
+    editor.pending_chord = Some((
+        "ctrl+k".to_owned(),
+        Instant::now() - Duration::from_secs(5),
+    ));
+    send(&mut editor, Key::R, true, true, false);
+    assert!(editor.pending_chord.is_none());
+    assert!(!editor.config.rainbow_brackets);
+}
+
+#[test]
+fn settings_import_export_theme_overrides_and_fonts() {
+    let directory = temp_dir("settings-io");
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.base_config.font_size = 22.0;
+    editor.base_config.rulers = "80, 120".to_owned();
+    editor.base_config.theme = ThemeChoice::HighContrast;
+    editor.base_config.theme_overrides.background = Some("#101010".to_owned());
+    editor
+        .base_config
+        .keys
+        .set_binding("surround_selection", "Alt+S");
+    editor
+        .base_config
+        .language_font_sizes
+        .insert("py".to_owned(), 18.0);
+    let export = directory.join("export.json");
+    assert!(editor.export_settings_to_path(&export));
+    assert!(editor.status.starts_with("Exported settings to"));
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&export).unwrap()).unwrap();
+    assert_eq!(json["font_size"], 22.0);
+    assert_eq!(json["rulers"], "80, 120");
+    assert_eq!(json["keys"]["custom"]["surround_selection"], "Alt+S");
+    assert_eq!(json["theme_overrides"]["background"], "#101010");
+
+    let mut target = editor_with_config(&directory, default_test_config());
+    assert!(target.import_settings_from_path(&export));
+    assert!(target.status.starts_with("Imported settings from"));
+    assert_eq!(target.settings_draft.font_size, 22.0);
+    assert_eq!(target.base_config.font_size, 22.0);
+    assert_eq!(target.config.font_size, 22.0);
+    assert_eq!(target.base_config.theme, ThemeChoice::HighContrast);
+    assert_eq!(
+        target.config.keys.binding_for("surround_selection").as_deref(),
+        Some("Alt+S")
+    );
+    assert_eq!(target.config.language_font_sizes.get("py"), Some(&18.0));
+
+    let legacy = directory.join("legacy.json");
+    fs::write(
+        &legacy,
+        r#"{"settings_version":0,"font_size":15.0,"line_height":0.0,"backup_limit":0,"chord_timeout_ms":0,"font_fallbacks":""}"#,
+    )
+    .unwrap();
+    let mut migrated = editor_with_config(&directory, default_test_config());
+    assert!(migrated.import_settings_from_path(&legacy));
+    assert_eq!(migrated.base_config.settings_version, settings::CURRENT_SETTINGS_VERSION);
+    assert_eq!(migrated.base_config.line_height, defaults_line_height());
+    assert_eq!(migrated.base_config.backup_limit, 20);
+    assert_eq!(migrated.base_config.chord_timeout_ms, 1000);
+    assert!(!migrated.base_config.font_fallbacks.trim().is_empty());
+
+    let invalid = directory.join("bad.json");
+    fs::write(&invalid, "{nope").unwrap();
+    let mut bad = editor_with_config(&directory, default_test_config());
+    assert!(!bad.import_settings_from_path(&invalid));
+    assert!(bad.status.starts_with("Invalid settings JSON:"));
+    assert!(!bad.import_settings_from_path(&directory.join("missing.json")));
+    assert!(bad.status.starts_with("Could not read settings file:"));
+
+    let high_contrast = palette_for(ThemeChoice::HighContrast);
+    assert_eq!(high_contrast.bg, Color32::from_rgb(0, 0, 0));
+    assert_eq!(high_contrast.text, Color32::from_rgb(255, 255, 255));
+    assert_eq!(high_contrast.border, Color32::from_rgb(230, 230, 230));
+    let overrides = settings::ThemeOverrides {
+        background: Some("#102030".to_owned()),
+        keyword: Some("#ff0000".to_owned()),
+        error: Some("00ff00".to_owned()),
+        ..Default::default()
+    };
+    let overridden = palette_with_overrides(ThemeChoice::Dark, &overrides);
+    assert_eq!(overridden.bg, Color32::from_rgb(0x10, 0x20, 0x30));
+    assert_eq!(overridden.keyword, Color32::from_rgb(255, 0, 0));
+    assert_eq!(overridden.error, Color32::from_rgb(0, 255, 0));
+    assert_eq!(
+        settings::parse_hex_color("#ff8000"),
+        Some(Color32::from_rgb(255, 128, 0))
+    );
+    assert_eq!(
+        settings::parse_hex_color("80ff0000"),
+        Some(Color32::from_rgba_unmultiplied(0x80, 0xFF, 0, 0))
+    );
+    assert_eq!(settings::parse_hex_color("#12345"), None);
+    assert_eq!(settings::parse_hex_color("zzzzzz"), None);
+
+    let mut config = default_test_config();
+    config.font_size = 15.0;
+    config.language_font_sizes.insert("py".to_owned(), 19.0);
+    config.language_font_sizes.insert("bad".to_owned(), 200.0);
+    assert_eq!(config.font_size_for_path(Some(Path::new("a.py"))), 19.0);
+    assert_eq!(config.font_size_for_path(Some(Path::new("A.PY"))), 19.0);
+    assert_eq!(config.font_size_for_path(Some(Path::new("a.bad"))), 15.0);
+    assert_eq!(config.font_size_for_path(None), 15.0);
+    config.rulers = "80, 120;200 0 abc".to_owned();
+    assert_eq!(config.ruler_columns(), vec![80, 120, 200]);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+fn defaults_line_height() -> f32 {
+    EditorConfig::default().line_height
+}
+
+#[test]
+fn settings_window_renders_all_sections_and_search_finds_command_labels() {
+    let directory = temp_dir("settings-ui");
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.settings_open = true;
+    let ctx = egui::Context::default();
+    for tab in 0..9 {
+        editor.settings_tab = tab;
+        editor.settings_search.clear();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| editor.show_settings(ui.ctx()),
+        );
+        output.textures_delta.clear();
+        assert!(editor.settings_open);
+    }
+    editor.settings_tab = 0;
+    editor.settings_search = "surround".to_owned();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 900.0))),
+            ..Default::default()
+        },
+        |ui| editor.show_settings(ui.ctx()),
+    );
+    output.textures_delta.clear();
+    let texts = painted_texts(&output);
+    assert!(texts.iter().any(|text| text == "Editor: Surround selection"));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn large_document_threshold_switches_mode() {
+    let mut huge = EditorApp::new(
+        None,
+        (0..50_001)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        String::new(),
+    );
+    assert!(huge.is_large_document());
+    assert!(huge.large_document_mode);
+    huge.lines.truncate(100);
+    assert!(!huge.is_large_document());
+    assert!(!huge.large_document_mode);
+
+    let directory = temp_dir("large-threshold");
+    let mut config = default_test_config();
+    config.large_file_mode_mb = 1;
+    let mut byte_large = EditorApp::new_with_config(
+        None,
+        "x".repeat(1024 * 1024 + 5),
+        String::new(),
+        config,
+        Some(directory.clone()),
+    );
+    assert!(byte_large.is_large_document());
+    assert!(byte_large.large_document_mode);
+    byte_large.lines = vec!["small".to_owned()];
+    assert!(!byte_large.is_large_document());
+    assert!(!byte_large.large_document_mode);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn randomized_editing_preserves_invariants_and_undo_redo_roundtrips() {
+    let initial = "alpha(beta) gamma alpha\ndelta(beta) gamma\nlast line".to_owned();
+    let mut editor = EditorApp::new(None, initial.clone(), String::new());
+    editor.mode = Mode::Insert;
+    let mut rng = TestRng(0x9E37_79B9_7F4A_7C15);
+    let inserts = [
+        "a", "xyz", "(", "[", "{", "\n", "é", "e\u{301}", "😀", " ", "\t", "foo(", "alpha",
+    ];
+    let keys = [
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::Home,
+        Key::End,
+    ];
+    for _ in 0..140 {
+        match rng.below(12) {
+            0..=2 => editor.insert_text(inserts[rng.below(inserts.len())]),
+            3 => editor.insert_newline(),
+            4 => editor.backspace_at_cursors(),
+            5 => editor.delete_char(),
+            6 => {
+                let key = keys[rng.below(keys.len())];
+                let extend = rng.below(3) == 0;
+                editor.move_caret(key, extend);
+            }
+            7 => {
+                editor.selection_anchor = None;
+                editor.extra_cursors.clear();
+                editor.extra_selections.clear();
+                editor.box_selection = None;
+                editor.clamp_cursor();
+                editor.select_all_occurrences();
+            }
+            8 => editor.add_next_occurrence(),
+            9 => {
+                if editor.selection_range().is_none() {
+                    editor.select_word_at_cursor();
+                }
+                let (open, close) = match rng.below(4) {
+                    0 => ("(", ")"),
+                    1 => ("[", "]"),
+                    2 => ("{", "}"),
+                    _ => ("\"", "\""),
+                };
+                editor.surround_selection_with(open, close);
+            }
+            10 => {
+                if rng.below(2) == 0 {
+                    editor.undo();
+                } else {
+                    editor.redo();
+                }
+            }
+            _ => {
+                editor.jump_to_matching_bracket();
+            }
+        }
+        assert_editor_invariants(&editor);
+    }
+    let final_lines = editor.lines.clone();
+    let mut guard = 0;
+    while !editor.undo.is_empty() && guard < 500 {
+        editor.undo();
+        assert_editor_invariants(&editor);
+        guard += 1;
+    }
+    assert_eq!(editor.lines.join("\n"), initial);
+    let mut redo_guard = 0;
+    while !editor.redo.is_empty() && redo_guard < 500 {
+        editor.redo();
+        assert_editor_invariants(&editor);
+        redo_guard += 1;
+    }
+    assert_eq!(editor.lines, final_lines);
+
+    let directory = temp_dir("fuzz-save");
+    let path = directory.join("roundtrip.txt");
+    let mut saved = EditorApp::new_with_config(
+        Some(path.clone()),
+        "héllo 😀\nsecond line".to_owned(),
+        String::new(),
+        default_test_config(),
+        Some(directory.clone()),
+    );
+    saved.mode = Mode::Insert;
+    saved.set_encoding(TextEncoding::Utf16Le);
+    saved.set_line_ending(LineEnding::CrLf);
+    assert!(saved.save_to_path_with_format(path.clone(), false));
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(&bytes[..2], &[0xFF, 0xFE]);
+    let mut reopened = editor_with_config(&directory, default_test_config());
+    reopened.open_path(path);
+    assert_eq!(reopened.encoding, TextEncoding::Utf16Le);
+    assert_eq!(reopened.line_ending, LineEnding::CrLf);
+    assert_eq!(reopened.lines, ["héllo 😀", "second line"]);
+    assert_eq!(reopened.to_text(), "héllo 😀\r\nsecond line");
+    fs::remove_dir_all(&directory).unwrap();
+}

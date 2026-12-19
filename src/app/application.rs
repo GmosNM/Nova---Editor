@@ -6,7 +6,7 @@ impl EditorApp {
         result: Result<Vec<lsp::DocumentEdit>, String>,
     ) {
         let pending_save = self.format_on_save_pending.take();
-        let purpose = std::mem::take(&mut self.v04.format_purpose);
+        let purpose = std::mem::take(&mut self.lsp_tools.format_purpose);
         let outcome = result.and_then(|edits| self.apply_editor_action(edits));
         match outcome {
             Ok(0) => {
@@ -14,13 +14,13 @@ impl EditorApp {
                     "Saved (already formatted)".to_owned()
                 } else {
                     match purpose {
-                        v04::FormatPurpose::OnType => "No on-type edits".to_owned(),
-                        v04::FormatPurpose::OnPaste => "Pasted text already formatted".to_owned(),
-                        v04::FormatPurpose::Selection => {
+                        lsp_state::FormatPurpose::OnType => "No on-type edits".to_owned(),
+                        lsp_state::FormatPurpose::OnPaste => "Pasted text already formatted".to_owned(),
+                        lsp_state::FormatPurpose::Selection => {
                             "Selection is already formatted".to_owned()
                         }
-                        v04::FormatPurpose::Save => "Saved (already formatted)".to_owned(),
-                        v04::FormatPurpose::Document => "Document is already formatted".to_owned(),
+                        lsp_state::FormatPurpose::Save => "Saved (already formatted)".to_owned(),
+                        lsp_state::FormatPurpose::Document => "Document is already formatted".to_owned(),
                     }
                 };
             }
@@ -56,10 +56,10 @@ impl EditorApp {
                 }
                 None => {
                     self.status = match purpose {
-                        v04::FormatPurpose::OnType => "Formatted after typing".to_owned(),
-                        v04::FormatPurpose::OnPaste => "Formatted pasted text".to_owned(),
-                        v04::FormatPurpose::Selection => "Formatted selection".to_owned(),
-                        v04::FormatPurpose::Save | v04::FormatPurpose::Document => {
+                        lsp_state::FormatPurpose::OnType => "Formatted after typing".to_owned(),
+                        lsp_state::FormatPurpose::OnPaste => "Formatted pasted text".to_owned(),
+                        lsp_state::FormatPurpose::Selection => "Formatted selection".to_owned(),
+                        lsp_state::FormatPurpose::Save | lsp_state::FormatPurpose::Document => {
                             "Document formatted".to_owned()
                         }
                     }
@@ -74,24 +74,68 @@ impl EditorApp {
             }
         }
         self.action_snapshot = None;
-        self.v04.format_purpose = if matches!(
+        self.lsp_tools.format_purpose = if matches!(
             purpose,
-            v04::FormatPurpose::OnType | v04::FormatPurpose::OnPaste
+            lsp_state::FormatPurpose::OnType | lsp_state::FormatPurpose::OnPaste
         ) {
             purpose
         } else {
-            v04::FormatPurpose::Document
+            lsp_state::FormatPurpose::Document
         };
     }
 }
 
-impl eframe::App for EditorApp {
-    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = root_ui.ctx().clone();
+impl EditorApp {
+    fn schedule_pending_work(&self, ctx: &egui::Context, now: Instant) {
+        if self.config.autosave {
+            let interval = Duration::from_secs(self.config.autosave_interval_secs.max(1));
+            let elapsed = now.saturating_duration_since(self.last_autosave);
+            ctx.request_repaint_after(interval.saturating_sub(elapsed));
+        }
+        if self.config.watch_external_files
+            && self.tabs.iter().any(|(_, document)| document.file.is_some())
+        {
+            let elapsed = now.saturating_duration_since(self.last_disk_poll);
+            ctx.request_repaint_after(EXTERNAL_DISK_POLL_INTERVAL.saturating_sub(elapsed));
+        }
+        if self.ai_chat.pending
+            || self.ai_chat.login.pending()
+            || self.ai_chat.qoder.loading()
+            || self.ai_chat.validation.result.is_some()
+            || self.ai_chat.run.result.is_some()
+        {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        if self.quick_open_job.is_some()
+            || self.find_files_job.is_some()
+            || self.replace_files_job.is_some()
+            || self.workspace_state.index_job.is_some()
+            || self.workspace_state.symbol_job.is_some()
+            || self.workspace_state.search_editor_job.is_some()
+        {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        if self
+            .task_center
+            .runner
+            .runs
+            .iter()
+            .any(|run| run.status.is_running())
+        {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        self.schedule_git_overview(ctx);
+    }
+}
+
+impl EditorApp {
+    pub(super) fn show_ui(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
+        let ctx = ctx.clone();
         self.flush_lsp_document_sync();
         self.poll_ai_chat();
         self.poll_ai_validation();
         self.poll_ai_run();
+        self.poll_task_runs(&ctx);
         self.ai_chat.login.poll();
         self.ai_chat.qoder.poll();
         if let Some(command) = self.ai_chat.login.take_qoder_success() {
@@ -103,7 +147,7 @@ impl eframe::App for EditorApp {
         let previous_lsp_diagnostics = self.lsp.diagnostic_revision();
         self.lsp.poll();
         self.sync_document_features();
-        self.poll_v04_lsp_results();
+        self.poll_lsp_tools();
         if (self.lsp.state != previous_lsp_state
             || self.lsp.diagnostic_revision() != previous_lsp_diagnostics)
             && self.config.inlay_hints
@@ -211,7 +255,7 @@ impl eframe::App for EditorApp {
                         }
                         None => {
                             self.action_snapshot = None;
-                            self.v04.pending_action_title = None;
+                            self.lsp_tools.pending_action_title = None;
                             self.status =
                                 "No organize imports action is available for this file".to_owned();
                         }
@@ -219,7 +263,7 @@ impl eframe::App for EditorApp {
                 }
                 Err(error) => {
                     self.action_snapshot = None;
-                    self.v04.pending_action_title = None;
+                    self.lsp_tools.pending_action_title = None;
                     self.status = format!("Organize imports failed: {error}");
                 }
             }
@@ -228,7 +272,7 @@ impl eframe::App for EditorApp {
             match result {
                 Ok(actions) => {
                     self.quick_fixes = actions;
-                    if self.v04.pending_action_title.is_some() && self.quick_fixes.len() == 1 {
+                    if self.lsp_tools.pending_action_title.is_some() && self.quick_fixes.len() == 1 {
                         let action = self.quick_fixes[0].clone();
                         self.quick_fixes_open = false;
                         self.resolve_or_preview_action(&action);
@@ -237,7 +281,7 @@ impl eframe::App for EditorApp {
                     }
                 }
                 Err(error) => {
-                    self.v04.pending_action_title = None;
+                    self.lsp_tools.pending_action_title = None;
                     self.status = format!("Code actions failed: {error}");
                     self.action_snapshot = None;
                 }
@@ -245,7 +289,7 @@ impl eframe::App for EditorApp {
         }
         if let Some(result) = self.lsp.take_code_action_resolved() {
             let title = self
-                .v04
+                .lsp_tools
                 .pending_action_title
                 .take()
                 .unwrap_or_else(|| "Code action".to_owned());
@@ -273,6 +317,7 @@ impl eframe::App for EditorApp {
                     }
                 }
                 Err(error) => {
+                    self.workspace_state.outline_lsp_requested = false;
                     if !self.symbols_workspace {
                         self.symbols_open = false;
                         self.status = format!("Document symbols failed: {error}");
@@ -295,7 +340,6 @@ impl eframe::App for EditorApp {
                 }
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(450));
         let modal_open = self.commands.open
             || self.close_tab_pending.is_some()
             || self.welcome_open
@@ -320,16 +364,17 @@ impl eframe::App for EditorApp {
             || self.history_open
             || self.external_prompt.is_some()
             || self.recovery_prompt_open
-            || self.v03.trust_prompt_open
-            || self.v03.workspace_file_open
-            || self.v03.workspace_switcher_open
-            || self.v03.health_open
-            || self.v03.templates_open
-            || self.v03.bookmark_panel_open
-            || self.v03.search_editor.open
-            || self.v04.edit_preview.is_some()
-            || self.v04.hierarchy.open
-            || self.v04.language_status_open;
+            || self.workspace_state.trust_prompt_open
+            || self.workspace_state.workspace_file_open
+            || self.workspace_state.workspace_switcher_open
+            || self.workspace_state.health_open
+            || self.workspace_state.templates_open
+            || self.workspace_state.bookmark_panel_open
+            || self.workspace_state.search_editor.open
+            || self.lsp_tools.edit_preview.is_some()
+            || self.lsp_tools.hierarchy.open
+            || self.lsp_tools.language_status_open
+            || self.task_center.modal_open();
         if !modal_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
             if self.explorer.has_keyboard_focus(&ctx) {
                 if let Some(id) = self.editor_widget_id {
@@ -864,7 +909,7 @@ impl eframe::App for EditorApp {
                             if topbar_action_button(
                                 ui,
                                 "Outline",
-                                self.v03.outline_open,
+                                self.workspace_state.outline_open,
                                 &self.palette,
                             )
                             .on_hover_text("Toggle outline panel")
@@ -941,6 +986,7 @@ impl eframe::App for EditorApp {
         } else {
             self.terminal.input_focused = false;
             self.terminal.search_focused = false;
+            self.terminal.set_repaint_context(None);
         }
         if terminal_was_open && !self.terminal.open {
             self.focus_initialized = false;
@@ -1042,7 +1088,7 @@ impl eframe::App for EditorApp {
                         )
                         .clicked()
                     {
-                        self.v04.language_status_open = true;
+                        self.lsp_tools.language_status_open = true;
                     }
                     if self.lsp.state == LspStatus::Error && status_window_width >= 900.0 {
                         let error_label = self
@@ -1127,6 +1173,7 @@ impl eframe::App for EditorApp {
                             }
                         }
                         self.show_git_status_buttons(ui, &ctx);
+                        self.show_task_status_buttons(ui, &ctx);
                         if status_window_width >= 720.0 {
                             ui.label(
                                 RichText::new(format!("Ln {}, Col {}", self.row + 1, self.col + 1))
@@ -1279,39 +1326,51 @@ impl eframe::App for EditorApp {
         if self.external_prompt.is_some() {
             self.show_external_change_dialog(&ctx);
         }
-        if self.v03.trust_prompt_open {
+        if self.workspace_state.trust_prompt_open {
             self.show_trust_prompt(&ctx);
         }
-        if self.v03.workspace_file_open {
+        if self.workspace_state.workspace_file_open {
             self.show_workspace_file_dialog(&ctx);
         }
-        if self.v03.workspace_switcher_open {
+        if self.workspace_state.workspace_switcher_open {
             self.show_workspace_switcher(&ctx);
         }
-        if self.v03.health_open {
+        if self.workspace_state.health_open {
             self.show_workspace_health(&ctx);
         }
-        if self.v03.templates_open {
+        if self.workspace_state.templates_open {
             self.show_templates_dialog(&ctx);
         }
-        if self.v03.bookmark_panel_open {
+        if self.workspace_state.bookmark_panel_open {
             self.show_bookmarks_panel(&ctx);
         }
-        if self.v03.search_editor.open {
+        if self.workspace_state.search_editor.open {
             self.show_search_editor(&ctx);
         }
         if self.lsp_setup_open {
             self.show_lsp_setup(&ctx);
         }
-        if self.v04.language_status_open {
+        if self.lsp_tools.language_status_open {
             self.show_language_status(&ctx);
         }
-        if self.v04.edit_preview.is_some() {
+        if self.lsp_tools.edit_preview.is_some() {
             self.show_edit_preview(&ctx);
         }
-        if self.v04.hierarchy.open {
+        if self.lsp_tools.hierarchy.open {
             self.show_hierarchy(&ctx);
         }
+        self.show_task_ui(&ctx);
+        self.schedule_pending_work(&ctx, Instant::now());
+        if ctx.input(|input| !input.events.is_empty()) {
+            ctx.request_repaint();
+        }
+    }
+}
+
+impl eframe::App for EditorApp {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root_ui.ctx().clone();
+        self.show_ui(root_ui, &ctx);
     }
 }
 

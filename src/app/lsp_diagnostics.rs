@@ -257,13 +257,13 @@ impl EditorApp {
             .collect();
         format!(
             "{}|{}|{}|{}|{}",
-            self.v04.show_ignored_diagnostics,
+            self.lsp_tools.show_ignored_diagnostics,
             severities,
-            self.v04
+            self.lsp_tools
                 .diagnostic_source_filter
                 .trim()
                 .to_ascii_lowercase(),
-            self.v04
+            self.lsp_tools
                 .diagnostic_text_filter
                 .trim()
                 .to_ascii_lowercase(),
@@ -291,7 +291,7 @@ impl EditorApp {
                     let bucket = (diagnostic.severity.clamp(1, 4) - 1) as usize;
                     self.problems_filters[bucket]
                         && self.diagnostic_passes_filters(diagnostic)
-                        && (self.v04.show_ignored_diagnostics
+                        && (self.lsp_tools.show_ignored_diagnostics
                             || !self.diagnostic_is_ignored(diagnostic))
                 })
                 .collect();

@@ -502,3 +502,244 @@ fn hundred_mb_large_file_typing_budget() {
     assert!(editor.large_document_mode);
     assert!(editor.lines[0].starts_with('w') || editor.lines[0].starts_with('x'));
 }
+
+fn process_cpu_seconds() -> f64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut creation: FILETIME = unsafe { std::mem::zeroed() };
+    let mut exit: FILETIME = unsafe { std::mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    let mut user: FILETIME = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if ok == 0 {
+        return 0.0;
+    }
+    let ticks = |time: FILETIME| {
+        (((time.dwHighDateTime as u64) << 32) | time.dwLowDateTime as u64) as f64 / 10_000_000.0
+    };
+    ticks(kernel) + ticks(user)
+}
+
+fn process_memory_kb() -> (usize, usize, usize) {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+    };
+    if ok == 0 {
+        return (0, 0, 0);
+    }
+    (
+        counters.WorkingSetSize / 1024,
+        counters.PeakWorkingSetSize / 1024,
+        counters.PagefileUsage / 1024,
+    )
+}
+
+fn process_handle_count() -> u32 {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut handles = 0u32;
+    let ok = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles) };
+    if ok == 0 { 0 } else { handles }
+}
+
+#[test]
+#[ignore = "measures idle full-UI CPU usage and tab lifecycle memory stability"]
+fn idle_cpu_and_memory_leak_benchmark() {
+    let root = env::temp_dir().join(format!(
+        "nova-idle-benchmark-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let app_data = root.join("app-data");
+    let workspace_root = root.join("workspace");
+    fs::create_dir_all(&app_data).unwrap();
+    fs::create_dir_all(&workspace_root).unwrap();
+    let path = workspace_root.join("sample.txt");
+    let content = "fn example() { let value = 12345; }\n".repeat(1000);
+    fs::write(&path, &content).unwrap();
+
+    let mut config = EditorConfig::default();
+    config.onboarding_complete = true;
+    config.format_on_save = false;
+    config.backup_history = false;
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        config,
+        Some(app_data.clone()),
+    );
+    editor.workspace.open(&workspace_root).unwrap();
+    editor.open_path(path.clone());
+    editor.mode = Mode::Insert;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+    let ctx = egui::Context::default();
+    let run_frame = |editor: &mut EditorApp,
+                     time: f64,
+                     events: Vec<Event>|
+     -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                editor.show_ui(ui, &ctx);
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+
+    let mut clock = 0.0;
+    for _ in 0..5 {
+        clock += 0.1;
+        let output = run_frame(&mut editor, clock, Vec::new());
+        drop(output);
+    }
+
+    let handles_before = process_handle_count();
+    let memory_before = process_memory_kb();
+    let cpu_before = process_cpu_seconds();
+    let wall_started = Instant::now();
+    let mut frames = 0usize;
+    let mut frame_ms = Vec::new();
+    let mut delays_ms = Vec::new();
+    let idle_window = Duration::from_secs(3);
+    while wall_started.elapsed() < idle_window && frames < 2_000 {
+        let elapsed = wall_started.elapsed();
+        let started = Instant::now();
+        let output = run_frame(&mut editor, elapsed.as_secs_f64(), Vec::new());
+        frame_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        frames += 1;
+        let delay = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|viewport| viewport.repaint_delay)
+            .unwrap_or(Duration::MAX);
+        delays_ms.push(if delay == Duration::MAX {
+            999_999.0
+        } else {
+            delay.as_secs_f64() * 1000.0
+        });
+        let remaining = idle_window.saturating_sub(wall_started.elapsed());
+        let sleep_for = if delay == Duration::MAX {
+            remaining
+        } else {
+            delay.min(remaining)
+        };
+        if !sleep_for.is_zero() {
+            std::thread::sleep(sleep_for);
+        }
+    }
+    let idle_wall = wall_started.elapsed();
+    let idle_cpu = process_cpu_seconds() - cpu_before;
+    let cpu_percent = if idle_wall.as_secs_f64() > 0.0 {
+        idle_cpu / idle_wall.as_secs_f64() * 100.0
+    } else {
+        0.0
+    };
+    let frame_work_total_ms: f64 = frame_ms.iter().sum();
+    let frame_work_percent = if idle_wall.as_secs_f64() > 0.0 {
+        frame_work_total_ms / (idle_wall.as_secs_f64() * 1000.0) * 100.0
+    } else {
+        0.0
+    };
+    frame_ms.sort_by(f64::total_cmp);
+    delays_ms.sort_by(f64::total_cmp);
+    let memory_after_idle = process_memory_kb();
+    let handles_after_idle = process_handle_count();
+    println!(
+        "BENCH idle_ui window_s={:.2} frames={} cpu_ms={:.2} cpu_percent={:.2} frame_work_total_ms={:.2} frame_work_percent={:.2} frame_median_ms={:.2} frame_max_ms={:.2} repaint_delay_min_ms={:.1} repaint_delay_median_ms={:.1} repaint_delay_max_ms={:.1} rss_kb={} private_kb={} handles={}",
+        idle_wall.as_secs_f64(),
+        frames,
+        idle_cpu * 1000.0,
+        cpu_percent,
+        frame_work_total_ms,
+        frame_work_percent,
+        frame_ms[frame_ms.len() / 2],
+        frame_ms[frame_ms.len() - 1],
+        delays_ms[0],
+        delays_ms[delays_ms.len() / 2],
+        delays_ms[delays_ms.len() - 1],
+        memory_after_idle.0,
+        memory_after_idle.2,
+        handles_after_idle,
+    );
+
+    let baseline = process_memory_kb();
+    let baseline_handles = process_handle_count();
+    let mut run_open_close_cycles = |editor: &mut EditorApp, cycles: usize| {
+        for index in 0..cycles {
+            editor.open_path(path.clone());
+            clock += 0.016;
+            let output = run_frame(editor, clock, Vec::new());
+            drop(output);
+            editor.close_active_tab();
+            if index % 25 == 0 {
+                clock += 0.016;
+                let output = run_frame(editor, clock, Vec::new());
+                drop(output);
+            }
+        }
+        for _ in 0..5 {
+            clock += 0.016;
+            let output = run_frame(editor, clock, Vec::new());
+            drop(output);
+        }
+    };
+    let mut batch_memory = Vec::new();
+    let mut batch_handles = Vec::new();
+    for _ in 0..4 {
+        run_open_close_cycles(&mut editor, 100);
+        batch_memory.push(process_memory_kb());
+        batch_handles.push(process_handle_count());
+    }
+    println!(
+        "BENCH leak_check cycles_per_batch=100 rss_kb_baseline={} rss_kb_after=[{}] private_kb_baseline={} private_kb_after=[{}] handles_baseline={} handles_after=[{}] idle_handles_before={} idle_handles_after={}",
+        baseline.0,
+        batch_memory
+            .iter()
+            .map(|memory| memory.0.to_string())
+            .collect::<Vec<_>>()
+            .join(","),
+        baseline.2,
+        batch_memory
+            .iter()
+            .map(|memory| memory.2.to_string())
+            .collect::<Vec<_>>()
+            .join(","),
+        baseline_handles,
+        batch_handles
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        handles_before,
+        handles_after_idle,
+    );
+    assert_eq!(editor.tabs.len(), 1);
+    fs::remove_dir_all(&root).unwrap();
+    let _ = (memory_before, handles_before);
+}

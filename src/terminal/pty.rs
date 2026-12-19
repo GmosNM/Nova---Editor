@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     ffi::c_void,
     fs::File,
     io::{self, Read, Write},
@@ -9,7 +10,10 @@ use std::{
     },
     path::{Path, PathBuf},
     ptr::null_mut,
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, RecvTimeoutError, SendError, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -24,7 +28,8 @@ use windows_sys::Win32::{
         Pipes::CreatePipe,
         Threading::{
             CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
-            EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, PROCESS_INFORMATION,
+            EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+            PROCESS_INFORMATION,
             PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, ResumeThread, STARTF_USESTDHANDLES,
             STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
@@ -39,8 +44,47 @@ pub(super) enum PtyRequest {
 
 pub(super) enum PtyEvent {
     Output(Vec<u8>),
+    Exited(Option<i32>),
     Closed,
     Error(String),
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PtyWake {
+    context: Arc<Mutex<Option<eframe::egui::Context>>>,
+}
+
+impl PtyWake {
+    pub(super) fn set(&self, context: Option<eframe::egui::Context>) {
+        if let Ok(mut guard) = self.context.lock() {
+            *guard = context;
+        }
+    }
+
+    pub(super) fn notify(&self) {
+        let context = self
+            .context
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        if let Some(context) = context {
+            context.request_repaint();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct WakingSender {
+    sender: Sender<PtyEvent>,
+    wake: PtyWake,
+}
+
+impl WakingSender {
+    fn send(&self, event: PtyEvent) -> Result<(), SendError<PtyEvent>> {
+        let result = self.sender.send(event);
+        self.wake.notify();
+        result
+    }
 }
 
 struct PseudoConsole(HPCON);
@@ -84,7 +128,8 @@ impl PtyProcess {
         cols: u16,
         rows: u16,
         command_line: &str,
-        events: &Sender<PtyEvent>,
+        env: &BTreeMap<String, String>,
+        events: &WakingSender,
     ) -> Result<Self, String> {
         let (input_read, input_write) = create_pipe()?;
         let (output_read, output_write) = create_pipe()?;
@@ -181,6 +226,15 @@ impl PtyProcess {
         let directory_pointer = directory_wide
             .as_ref()
             .map_or(std::ptr::null(), |line| line.as_ptr());
+        let environment = build_environment_block(env);
+        let environment_pointer = if environment.is_empty() {
+            std::ptr::null()
+        } else {
+            environment.as_ptr().cast::<c_void>()
+        };
+        let creation_flags = EXTENDED_STARTUPINFO_PRESENT
+            | CREATE_SUSPENDED
+            | if environment.is_empty() { 0 } else { 0x0000_0400 };
         let mut process_info = PROCESS_INFORMATION::default();
         let created = unsafe {
             CreateProcessW(
@@ -189,8 +243,8 @@ impl PtyProcess {
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-                std::ptr::null(),
+                creation_flags,
+                environment_pointer,
                 directory_pointer,
                 &startup.StartupInfo,
                 &mut process_info,
@@ -278,6 +332,43 @@ impl PtyProcess {
     fn has_exited(&self) -> bool {
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
+
+    fn exit_code(&self) -> Option<i32> {
+        let mut code = 0u32;
+        if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
+            return None;
+        }
+        Some(code as i32)
+    }
+}
+
+fn build_environment_block(overrides: &BTreeMap<String, String>) -> Vec<u16> {
+    if overrides.is_empty() {
+        return Vec::new();
+    }
+    let mut merged: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (key, value) in std::env::vars() {
+        merged.insert(key.to_ascii_uppercase(), (key, value));
+    }
+    for (key, value) in overrides {
+        if key.is_empty() || key.contains('\0') || value.contains('\0') {
+            continue;
+        }
+        let normalized = key.to_ascii_uppercase();
+        let original = merged
+            .get(&normalized)
+            .map(|(existing, _)| existing.clone())
+            .unwrap_or_else(|| key.clone());
+        merged.insert(normalized, (original, value.clone()));
+    }
+    let mut block = Vec::new();
+    for (_, (key, value)) in merged {
+        let entry = format!("{key}={value}");
+        block.extend(entry.encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
 }
 
 fn create_pipe() -> Result<(OwnedHandle, OwnedHandle), String> {
@@ -306,13 +397,17 @@ pub(super) fn spawn_worker(
     cols: u16,
     rows: u16,
     command_line: String,
+    env: BTreeMap<String, String>,
+    wake: PtyWake,
 ) {
+    let events = WakingSender { sender: events, wake };
     thread::spawn(move || {
         let mut process = match PtyProcess::spawn(
             directory.as_deref(),
             cols,
             rows,
             &command_line,
+            &env,
             &events,
         ) {
             Ok(process) => process,
@@ -339,8 +434,272 @@ pub(super) fn spawn_worker(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if process.has_exited() {
+                let _ = events.send(PtyEvent::Exited(process.exit_code()));
                 break;
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Instant,
+    };
+
+    #[test]
+    fn pty_events_wake_the_attached_ui_context() {
+        let context = eframe::egui::Context::default();
+        let wakeups = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&wakeups);
+        context.set_repaint_observer(move |_| {
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        let wake = PtyWake::default();
+        wake.set(Some(context));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let events = WakingSender {
+            sender,
+            wake: wake.clone(),
+        };
+        events.send(PtyEvent::Closed).unwrap();
+        assert!(matches!(receiver.try_recv(), Ok(PtyEvent::Closed)));
+        assert_eq!(wakeups.load(Ordering::Relaxed), 1);
+        wake.set(None);
+        events.send(PtyEvent::Closed).unwrap();
+        assert!(matches!(receiver.try_recv(), Ok(PtyEvent::Closed)));
+        assert_eq!(wakeups.load(Ordering::Relaxed), 1);
+    }
+
+    struct PtyOutput {
+        bytes: Vec<u8>,
+        exit_code: Option<i32>,
+        closed: bool,
+        timed_out: bool,
+    }
+
+    fn temp_directory(tag: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "nova-pty-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    fn spawn(
+        directory: &Path,
+        cols: u16,
+        rows: u16,
+        command: &str,
+        env: BTreeMap<String, String>,
+    ) -> (Sender<PtyRequest>, Receiver<PtyEvent>) {
+        let (request_sender, request_receiver) = std::sync::mpsc::channel();
+        let (event_sender, event_receiver) = std::sync::mpsc::channel();
+        spawn_worker(
+            request_receiver,
+            event_sender,
+            Some(directory.to_path_buf()),
+            cols,
+            rows,
+            command.to_owned(),
+            env,
+            PtyWake::default(),
+        );
+        (request_sender, event_receiver)
+    }
+
+    fn collect_until_exit(
+        events: &Receiver<PtyEvent>,
+        timeout: Duration,
+        stop_on_closed: bool,
+    ) -> PtyOutput {
+        let deadline = Instant::now() + timeout;
+        let mut output = PtyOutput {
+            bytes: Vec::new(),
+            exit_code: None,
+            closed: false,
+            timed_out: false,
+        };
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                output.timed_out = true;
+                break;
+            }
+            match events.recv_timeout(remaining.min(Duration::from_millis(80))) {
+                Ok(PtyEvent::Output(bytes)) => output.bytes.extend_from_slice(&bytes),
+                Ok(PtyEvent::Exited(code)) => {
+                    output.exit_code = code;
+                    if !stop_on_closed {
+                        break;
+                    }
+                }
+                Ok(PtyEvent::Closed) => {
+                    output.closed = true;
+                    if output.exit_code.is_some() || !stop_on_closed {
+                        break;
+                    }
+                }
+                Ok(PtyEvent::Error(error)) => panic!("pty error: {error}"),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if !stop_on_closed && output.exit_code.is_some() {
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        output
+    }
+
+    fn powershell_script_command(script: &Path) -> String {
+        format!(
+            "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            script.display()
+        )
+    }
+
+    #[test]
+    fn conpty_streams_unicode_ansi_env_and_reports_exit_code() {
+        let directory = temp_directory("unicode");
+        let script = directory.join("emit.ps1");
+        std::fs::write(
+            &script,
+            "$hello = ([char]0x68)+([char]0xE9)+([char]0x6C)+([char]0x6C)+([char]0x6F)+([char]0x2D)+([char]0x4E16)+([char]0x754C)\r\n\
+             Write-Output ('UNICODE=' + $hello)\r\n\
+             $esc = [char]27\r\n\
+             Write-Output ($esc + '[32mGREEN' + $esc + '[0m')\r\n\
+             Write-Output ('ENV=' + $env:NOVA_PTY_TEST)\r\n\
+             exit 7\r\n",
+        )
+        .unwrap();
+        let (requests, events) = spawn(
+            &directory,
+            80,
+            24,
+            &powershell_script_command(&script),
+            BTreeMap::from([
+                ("NOVA_PTY_TEST".to_owned(), "from-env".to_owned()),
+                ("nova_pty_lower".to_owned(), "lower-ok".to_owned()),
+            ]),
+        );
+        let output = collect_until_exit(&events, Duration::from_secs(25), true);
+        let text = String::from_utf8_lossy(&output.bytes);
+        assert!(!output.timed_out);
+        assert_eq!(output.exit_code, Some(7));
+        assert!(output.closed);
+        assert!(text.contains("UNICODE=héllo-世界"), "{text:?}");
+        assert!(text.contains("\x1b[32m"), "{text:?}");
+        assert!(text.contains("GREEN"), "{text:?}");
+        assert!(text.contains("ENV=from-env"), "{text:?}");
+        drop(requests);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn conpty_resize_updates_console_dimensions() {
+        let directory = temp_directory("resize");
+        let script = directory.join("size.ps1");
+        std::fs::write(
+            &script,
+            "Write-Output 'NOVA_READY_MARKER'\r\n\
+             $deadline = (Get-Date).AddSeconds(5)\r\n\
+             while ([Console]::WindowWidth -ne 96 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }\r\n\
+             Write-Output ('SIZE=' + [Console]::WindowWidth + 'x' + [Console]::WindowHeight)\r\n\
+             exit 0\r\n",
+        )
+        .unwrap();
+        let (requests, events) = spawn(
+            &directory,
+            80,
+            24,
+            &powershell_script_command(&script),
+            BTreeMap::new(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let mut bytes = Vec::new();
+        let mut exit_code = None;
+        let mut closed = false;
+        let mut sent_resize = false;
+        while Instant::now() < deadline {
+            match events.recv_timeout(Duration::from_millis(80)) {
+                Ok(PtyEvent::Output(chunk)) => {
+                    bytes.extend_from_slice(&chunk);
+                    if !sent_resize
+                        && String::from_utf8_lossy(&bytes).contains("NOVA_READY_MARKER")
+                    {
+                        requests
+                            .send(PtyRequest::Resize { cols: 96, rows: 30 })
+                            .unwrap();
+                        sent_resize = true;
+                    }
+                }
+                Ok(PtyEvent::Exited(code)) => exit_code = code,
+                Ok(PtyEvent::Closed) => closed = true,
+                Ok(PtyEvent::Error(error)) => panic!("pty error: {error}"),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if exit_code.is_some() && closed {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(sent_resize, "{text:?}");
+        assert_eq!(exit_code, Some(0), "{text:?}");
+        assert!(text.contains("SIZE=96x30"), "{text:?}");
+        drop(requests);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn conpty_shutdown_terminates_descendant_process_tree() {
+        let directory = temp_directory("tree");
+        let child_script = directory.join("child.ps1");
+        std::fs::write(
+            &child_script,
+            "Start-Sleep -Seconds 2\r\n\
+             Set-Content -Path (Join-Path $PSScriptRoot 'leaked.txt') -Value 'leaked'\r\n",
+        )
+        .unwrap();
+        let parent_script = directory.join("parent.ps1");
+        std::fs::write(
+            &parent_script,
+            "Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',('\"' + (Join-Path $PSScriptRoot 'child.ps1') + '\"')) -WindowStyle Hidden\r\n\
+             Start-Sleep -Milliseconds 700\r\n\
+             Set-Content -Path (Join-Path $PSScriptRoot 'child-started.txt') -Value 'started'\r\n\
+             Start-Sleep -Seconds 30\r\n",
+        )
+        .unwrap();
+        let (requests, events) = spawn(
+            &directory,
+            80,
+            24,
+            &powershell_script_command(&parent_script),
+            BTreeMap::new(),
+        );
+        let started = directory.join("child-started.txt");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline && !started.exists() {
+            let _ = events.recv_timeout(Duration::from_millis(50));
+        }
+        assert!(started.exists(), "child process did not start in time");
+        requests.send(PtyRequest::Shutdown).unwrap();
+        std::thread::sleep(Duration::from_millis(2600));
+        let leaked = directory.join("leaked.txt");
+        assert!(
+            !leaked.exists(),
+            "descendant process survived job termination and wrote {}",
+            leaked.display()
+        );
+        drop(requests);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }

@@ -74,6 +74,7 @@ pub(super) fn lock_focus_arrows(ctx: &egui::Context, id: egui::Id) {
     });
 }
 
+#[cfg(test)]
 pub(super) fn toolbar_button(
     ui: &mut egui::Ui,
     text: impl Into<egui::WidgetText>,

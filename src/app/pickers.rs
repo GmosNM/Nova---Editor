@@ -159,19 +159,13 @@ impl EditorApp {
             _ => ('f', trimmed.clone()),
         };
         if mode == '@' {
-            if self.v03.outline_lsp_symbols.is_empty()
-                && !self.v03.outline_lsp_requested
-                && self.lsp.has_active_document()
-                && self.lsp.request_document_symbols()
-            {
-                self.v03.outline_lsp_requested = true;
-            }
+            self.ensure_outline_lsp_symbols();
             self.refresh_outline_items();
         }
         if mode == '#' && !rest.trim().is_empty() {
             let wanted = rest.trim().to_owned();
-            if self.v03.quick_open_symbol_query != wanted {
-                self.v03.quick_open_symbol_query = wanted.clone();
+            if self.workspace_state.quick_open_symbol_query != wanted {
+                self.workspace_state.quick_open_symbol_query = wanted.clone();
                 self.search_workspace_symbols_async(wanted);
             }
         }
@@ -212,7 +206,7 @@ impl EditorApp {
             '@' => {
                 let query = rest.trim().to_owned();
                 let path = self.file.clone().unwrap_or_default();
-                for item in &self.v03.outline_items {
+                for item in &self.workspace_state.outline_items {
                     let label = format!("{}  :{}", item.name, item.row + 1);
                     let score = if query.is_empty() {
                         Some(0)
@@ -245,7 +239,7 @@ impl EditorApp {
                         "Type to search workspace symbols".to_owned(),
                     ));
                 } else {
-                    for symbol in &self.v03.symbol_results {
+                    for symbol in &self.workspace_state.symbol_results {
                         let display = format!(
                             "{}  {}  :{}",
                             symbol.name,
@@ -271,7 +265,7 @@ impl EditorApp {
                         candidates.push((
                             0,
                             QuickTarget::Line(0),
-                            if self.v03.symbol_job.is_some() {
+                            if self.workspace_state.symbol_job.is_some() {
                                 "Searching workspace symbols...".to_owned()
                             } else {
                                 "No workspace symbols found".to_owned()
@@ -557,7 +551,7 @@ impl EditorApp {
             self.open_path(result.path);
             self.row = result.line.min(self.lines.len().saturating_sub(1));
             self.col = result.column.min(self.line_len(self.row));
-            self.refresh_syntax_cache();
+            self.refresh_syntax_cache(Some(ctx));
             self.reveal_folded_cursor();
             let wrapped = self.wrapped_lines(editor_width);
             self.scroll_row = self.visual_row_for_cursor(&wrapped);

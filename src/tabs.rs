@@ -85,13 +85,6 @@ impl TextEncoding {
         }
     }
 
-    pub const ALL: [Self; 5] = [
-        Self::Utf8,
-        Self::Utf8Bom,
-        Self::Utf16Le,
-        Self::Utf16Be,
-        Self::Latin1,
-    ];
 }
 
 pub fn decode_bytes(bytes: &[u8]) -> (String, TextEncoding) {
@@ -367,12 +360,6 @@ impl Document {
         }
     }
 
-    pub fn disk_changed_since_stamp(&self) -> Option<bool> {
-        let path = self.file.as_deref()?;
-        let current = DiskStamp::of_path(path);
-        Some(current != self.disk_stamp)
-    }
-
     pub fn title(&self) -> String {
         let name = self
             .file
@@ -568,6 +555,7 @@ impl TabManager {
         true
     }
 
+    #[cfg(test)]
     pub fn set_preview(&mut self, index: usize, preview: bool) -> bool {
         let Some(document) = self.documents.get_mut(index) else {
             return false;

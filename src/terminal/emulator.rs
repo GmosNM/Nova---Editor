@@ -6,7 +6,7 @@ use unicode_width::UnicodeWidthChar;
 use super::ansi::{self, Style as AnsiStyle};
 use crate::Palette;
 
-const SCROLLBACK_LIMIT: usize = 2000;
+pub(super) const DEFAULT_SCROLLBACK_LIMIT: usize = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ColorSpec {
@@ -74,6 +74,15 @@ pub(super) fn resolved_cell_colors(style: CellStyle, palette: &Palette) -> (Colo
     ansi::resolved_colors(to_ansi_style(style, palette.bg.r() < 128), palette)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ShellIntegrationEvent {
+    PromptStart,
+    CommandInputStart,
+    CommandExecuted,
+    CommandFinished(Option<i32>),
+    DirectoryChanged(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SearchMatch {
     pub(super) row: usize,
@@ -118,6 +127,56 @@ impl Buffer {
     }
 }
 
+fn parse_osc7_directory(rest: &str) -> Option<String> {
+    let trimmed = rest.trim().trim_matches('"');
+    let decoded = percent_decode(trimmed);
+    if let Some(without_scheme) = decoded.strip_prefix("file://") {
+        let (authority, raw_path) = match without_scheme.find('/') {
+            Some(index) => (&without_scheme[..index], &without_scheme[index..]),
+            None => (without_scheme, ""),
+        };
+        let path = if raw_path.is_empty() {
+            authority
+        } else if raw_path.len() >= 4
+            && raw_path.as_bytes()[0] == b'/'
+            && raw_path.as_bytes()[1].is_ascii_alphabetic()
+            && raw_path.as_bytes()[2] == b':'
+        {
+            &raw_path[1..]
+        } else {
+            raw_path
+        };
+        if path.is_empty() {
+            None
+        } else {
+            Some(path.to_owned())
+        }
+    } else if decoded.is_empty() {
+        None
+    } else {
+        Some(decoded)
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Ok(value) = u8::from_str_radix(&text[index + 1..index + 3], 16)
+        {
+            output.push(value);
+            index += 3;
+            continue;
+        }
+        output.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&output).into_owned()
+}
+
 fn blank_row(cols: usize) -> Vec<Cell> {
     vec![Cell::blank(); cols.max(1)]
 }
@@ -145,6 +204,10 @@ pub(super) struct TerminalEmulator {
     pending: String,
     responses: String,
     scroll_up_total: usize,
+    scrollback_limit: usize,
+    bell_count: u64,
+    shell_events: Vec<ShellIntegrationEvent>,
+    current_directory: Option<String>,
 }
 
 impl TerminalEmulator {
@@ -170,7 +233,36 @@ impl TerminalEmulator {
             pending: String::new(),
             responses: String::new(),
             scroll_up_total: 0,
+            scrollback_limit: DEFAULT_SCROLLBACK_LIMIT,
+            bell_count: 0,
+            shell_events: Vec::new(),
+            current_directory: None,
         }
+    }
+
+    pub(super) fn set_scrollback_limit(&mut self, limit: usize) {
+        self.scrollback_limit = limit.clamp(500, 200_000);
+        while self.main.scrollback.len() > self.scrollback_limit {
+            self.main.scrollback.pop_front();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn scrollback_limit(&self) -> usize {
+        self.scrollback_limit
+    }
+
+    pub(super) fn take_shell_events(&mut self) -> Vec<ShellIntegrationEvent> {
+        std::mem::take(&mut self.shell_events)
+    }
+
+    #[cfg(test)]
+    pub(super) fn current_directory(&self) -> Option<&str> {
+        self.current_directory.as_deref()
+    }
+
+    pub(super) fn take_bell_count(&mut self) -> u64 {
+        std::mem::take(&mut self.bell_count)
     }
 
     pub(super) fn cols(&self) -> usize {
@@ -483,6 +575,53 @@ impl TerminalEmulator {
         matches
     }
 
+    pub(super) fn find_matches_regex(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+    ) -> Result<Vec<SearchMatch>, String> {
+        let pattern = regex::RegexBuilder::new(query)
+            .case_insensitive(!case_sensitive)
+            .build()
+            .map_err(|error| format!("Invalid search regex: {error}"))?;
+        let mut matches = Vec::new();
+        for row in 0..self.total_rows() {
+            let Some(cells) = self.row_at(row) else {
+                continue;
+            };
+            let mut text = String::new();
+            let mut columns = Vec::new();
+            for (col, cell) in cells.iter().enumerate() {
+                if cell.is_continuation() {
+                    continue;
+                }
+                let ch = if cell.ch.is_control() { ' ' } else { cell.ch };
+                text.push(ch);
+                columns.push((col, cell.width.max(1) as usize));
+            }
+            for found in pattern.find_iter(&text) {
+                if found.start() == found.end() {
+                    continue;
+                }
+                let start_char = text[..found.start()].chars().count();
+                let end_byte = found.end();
+                let end_char = text[..end_byte].chars().count().saturating_sub(1);
+                let Some(&(start_col, _)) = columns.get(start_char) else {
+                    continue;
+                };
+                let Some(&(last_col, width)) = columns.get(end_char) else {
+                    continue;
+                };
+                matches.push(SearchMatch {
+                    row,
+                    start_col,
+                    end_col: last_col + width,
+                });
+            }
+        }
+        Ok(matches)
+    }
+
     pub(super) fn resize(&mut self, cols: usize, rows: usize) {
         let cols = cols.max(2);
         let rows = rows.max(1);
@@ -497,7 +636,7 @@ impl TerminalEmulator {
             while self.main.lines.len() > rows && self.main.cursor_row >= rows {
                 if let Some(line) = self.main.lines.first().cloned() {
                     self.main.scrollback.push_back(line);
-                    while self.main.scrollback.len() > SCROLLBACK_LIMIT {
+                    while self.main.scrollback.len() > self.scrollback_limit {
                         self.main.scrollback.pop_front();
                     }
                     self.main.cursor_row = self.main.cursor_row.saturating_sub(1);
@@ -649,6 +788,10 @@ impl TerminalEmulator {
                     self.carriage_return();
                     cursor += 1;
                 }
+                0x07 => {
+                    self.bell_count = self.bell_count.saturating_add(1);
+                    cursor += 1;
+                }
                 0x08 => {
                     self.backspace();
                     cursor += 1;
@@ -691,15 +834,51 @@ impl TerminalEmulator {
         let Some((command, rest)) = content.split_once(';') else {
             return;
         };
-        if command == "0" || command == "2" {
-            let cleaned: String = rest
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .take(120)
-                .collect();
-            if !cleaned.is_empty() {
-                self.title = cleaned;
+        match command {
+            "0" | "2" => {
+                let cleaned: String = rest
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(120)
+                    .collect();
+                if !cleaned.is_empty() {
+                    self.title = cleaned;
+                }
             }
+            "7" => {
+                if let Some(path) = parse_osc7_directory(rest) {
+                    self.current_directory = Some(path.clone());
+                    self.shell_events
+                        .push(ShellIntegrationEvent::DirectoryChanged(path));
+                }
+            }
+            "9" => {
+                if let Some(path) = parse_osc7_directory(rest) {
+                    self.current_directory = Some(path.clone());
+                    self.shell_events
+                        .push(ShellIntegrationEvent::DirectoryChanged(path));
+                }
+            }
+            "133" => {
+                let event = match rest.chars().next() {
+                    Some('A') => Some(ShellIntegrationEvent::PromptStart),
+                    Some('B') => Some(ShellIntegrationEvent::CommandInputStart),
+                    Some('C') => Some(ShellIntegrationEvent::CommandExecuted),
+                    Some('D') => {
+                        let code = rest
+                            .strip_prefix('D')
+                            .map(|tail| tail.trim_start_matches(';').trim())
+                            .filter(|tail| !tail.is_empty())
+                            .and_then(|tail| tail.parse::<i32>().ok());
+                        Some(ShellIntegrationEvent::CommandFinished(code))
+                    }
+                    _ => None,
+                };
+                if let Some(event) = event {
+                    self.shell_events.push(event);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1080,7 +1259,7 @@ impl TerminalEmulator {
         if !alt_active {
             self.scroll_up_total = self.scroll_up_total.saturating_add(count);
             self.main.scrollback.extend(removed);
-            while self.main.scrollback.len() > SCROLLBACK_LIMIT {
+            while self.main.scrollback.len() > self.scrollback_limit {
                 self.main.scrollback.pop_front();
             }
         }
@@ -1495,5 +1674,100 @@ mod tests {
         assert_eq!(row_text(&emulator, 0, 0), "one");
         assert_eq!(emulator.cols(), 8);
         assert_eq!(emulator.rows(), 3);
+    }
+
+    #[test]
+    fn shell_integration_events_and_osc7_paths_are_parsed_without_marker_leaks() {
+        let mut emulator = TerminalEmulator::new(40, 6);
+        emulator.feed("\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\");
+        emulator.feed("cargo build\r\n\x1b]133;C\x1b\\");
+        emulator.feed("finished\r\n\x1b]133;D;7\x1b\\");
+        emulator.feed("\x1b]7;file://localhost/C:/Users/Nova%20Dev/project\x07");
+        emulator.feed("\x1b]9;file://wslhost/home/dev/repo\x1b\\");
+        let events = emulator.take_shell_events();
+        assert_eq!(
+            events,
+            vec![
+                ShellIntegrationEvent::PromptStart,
+                ShellIntegrationEvent::CommandInputStart,
+                ShellIntegrationEvent::CommandExecuted,
+                ShellIntegrationEvent::CommandFinished(Some(7)),
+                ShellIntegrationEvent::DirectoryChanged(
+                    "C:/Users/Nova Dev/project".into()
+                ),
+                ShellIntegrationEvent::DirectoryChanged("/home/dev/repo".into()),
+            ]
+        );
+        assert_eq!(emulator.current_directory(), Some("/home/dev/repo"));
+        let plain = emulator.plain_text();
+        assert!(plain.contains("$ cargo build"), "{plain}");
+        assert!(plain.contains("finished"), "{plain}");
+        assert!(!plain.contains("133;"), "{plain}");
+        assert!(!plain.contains("file://"), "{plain}");
+
+        emulator.feed("\x1b]133;D;0\x07");
+        assert_eq!(
+            emulator.take_shell_events(),
+            vec![ShellIntegrationEvent::CommandFinished(Some(0))]
+        );
+        emulator.feed("\x1b]133;D\x1b\\");
+        assert_eq!(
+            emulator.take_shell_events(),
+            vec![ShellIntegrationEvent::CommandFinished(None)]
+        );
+    }
+
+    #[test]
+    fn markers_inside_alt_screen_do_not_corrupt_fullscreen_content() {
+        let mut emulator = TerminalEmulator::new(20, 4);
+        emulator.feed("shell prompt\r\n");
+        emulator.feed("\x1b[?1049h\x1b[2J\x1b[H\x1b]133;A\x1b\\TUI top");
+        emulator.feed("\x1b[2;1H\x1b]7;file:///tmp/inside\x1b\\body\x1b]133;D;1\x1b\\");
+        assert!(emulator.alt_active());
+        assert_eq!(row_text(&emulator, 0, 0), "TUI top");
+        assert_eq!(row_text(&emulator, 1, 0), "body");
+        assert_eq!(
+            emulator.take_shell_events(),
+            vec![
+                ShellIntegrationEvent::PromptStart,
+                ShellIntegrationEvent::DirectoryChanged("/tmp/inside".into()),
+                ShellIntegrationEvent::CommandFinished(Some(1)),
+            ]
+        );
+        emulator.feed("\x1b[?1049l");
+        assert_eq!(row_text(&emulator, 0, 0), "shell prompt");
+        assert!(!emulator.alt_active());
+    }
+
+    #[test]
+    fn scrollback_limit_trims_oldest_rows_and_clamps_range() {
+        let mut emulator = TerminalEmulator::new(8, 2);
+        emulator.set_scrollback_limit(10);
+        assert_eq!(emulator.scrollback_limit(), 500);
+        emulator.set_scrollback_limit(999_999);
+        assert_eq!(emulator.scrollback_limit(), 200_000);
+        emulator.set_scrollback_limit(3);
+        assert_eq!(emulator.scrollback_limit(), 500);
+        for index in 0..520 {
+            emulator.feed(&format!("line-{index:03}\r\n"));
+        }
+        assert_eq!(emulator.max_scrollback(), 500);
+        assert_eq!(row_text(&emulator, 0, 0), "line-519");
+        assert_eq!(row_text(&emulator, 0, 500), "line-019");
+        assert_eq!(emulator.scrollback_limit(), 500);
+    }
+
+    #[test]
+    fn regex_search_matches_across_scrollback_and_reports_invalid_patterns() {
+        let mut emulator = TerminalEmulator::new(30, 2);
+        emulator.feed("build 12\r\nwarning: code 7\r\nERROR: code 99\r\n");
+        let case_sensitive = emulator.find_matches_regex("code\\s+\\d+", true).unwrap();
+        assert_eq!(case_sensitive.len(), 2);
+        let insensitive = emulator
+            .find_matches_regex("error:\\s+code\\s+\\d+", false)
+            .unwrap();
+        assert_eq!(insensitive.len(), 1);
+        assert!(emulator.find_matches_regex("(", true).is_err());
+        assert!(emulator.find_matches("", true).is_empty());
     }
 }

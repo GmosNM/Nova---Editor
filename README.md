@@ -155,8 +155,13 @@ See [BENCHMARKS.md](BENCHMARKS.md) for startup, typing, and project-search measu
 ### Project layout
 
 - `src/main.rs`: application entry point
-- `src/app/`: editor state, GUI, input, files, dialogs, and tests
-- `src/lsp/`, `src/lsp.rs`: language-server integration
-- `src/terminal/`, `src/terminal.rs`: terminal emulator, PTY, and panel
-- `src/syntax.rs`, `src/markdown.rs`: highlighting and Markdown preview
-- `src/tabs.rs`, `src/search.rs`, `src/settings.rs`, `src/workspace.rs`: editor subsystems
+- `src/app/`: editor state, GUI, input, files, dialogs, and feature UI
+- `src/settings/`: editor, AI, keybinding, terminal, task, LSP, workspace, and session settings
+- `src/terminal/`: terminal emulator, PTY, rendering, input, search, and panel
+- `src/workspace/`: multi-root workspace model, file filters, indexing, symbols, and path operations
+- `src/tasks/`: task detection, variables, process control, and problem matchers
+- `src/lsp/`: language-server client, protocol, lifecycle, and diagnostics
+- `src/git/`: repository inspection, history, branches, remotes, stash, worktrees, and operations
+- `src/platform/`: Windows integration, filesystem helpers, and environment path refresh
+- `src/syntax.rs`, `src/markdown.rs`, `src/search.rs`, `src/tabs.rs`: highlighting, preview, search, and tab models
+- `src/language.rs`, `src/app/*_tests.rs`: language helpers and domain-focused test suites

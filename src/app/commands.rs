@@ -38,6 +38,12 @@ pub(super) enum Action {
     GitWorkbench,
     Run,
     Test,
+    TaskCenter,
+    RunTask,
+    RerunLastTask,
+    StopTask,
+    TaskHistory,
+    TerminalManager,
     Settings,
     Terminal,
     Format,
@@ -178,8 +184,14 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "git_workbench", label: "Git: Open workbench (sync, conflicts, history, branches, stash, worktrees)", default_shortcut: "", scope: Global, action: Action::GitWorkbench },
         CommandDef { id: "project_run", label: "Project: Run", default_shortcut: "Ctrl+Shift+R", scope: Global, action: Action::Run },
         CommandDef { id: "project_test", label: "Project: Test", default_shortcut: "Ctrl+Shift+T", scope: Global, action: Action::Test },
+        CommandDef { id: "task_center", label: "Tasks: Open Task Center", default_shortcut: "", scope: Global, action: Action::TaskCenter },
+        CommandDef { id: "task_run", label: "Tasks: Run Task", default_shortcut: "Ctrl+Shift+B", scope: Global, action: Action::RunTask },
+        CommandDef { id: "task_rerun_last", label: "Tasks: Rerun Last Task", default_shortcut: "", scope: Global, action: Action::RerunLastTask },
+        CommandDef { id: "task_stop", label: "Tasks: Stop Running Tasks", default_shortcut: "", scope: Global, action: Action::StopTask },
+        CommandDef { id: "task_history", label: "Tasks: Show History", default_shortcut: "", scope: Global, action: Action::TaskHistory },
         CommandDef { id: "settings", label: "Editor: Settings", default_shortcut: "", scope: Global, action: Action::Settings },
         CommandDef { id: "terminal", label: "Terminal: Toggle", default_shortcut: "Ctrl+`", scope: Global, action: Action::Terminal },
+        CommandDef { id: "terminal_manager", label: "Terminal: Manage Profiles and Sessions", default_shortcut: "", scope: Global, action: Action::TerminalManager },
         CommandDef { id: "format_document", label: "Language: Format document", default_shortcut: "Alt+Shift+F", scope: Editor, action: Action::Format },
         CommandDef { id: "format_selection", label: "Language: Format selection", default_shortcut: "", scope: Editor, action: Action::FormatSelection },
         CommandDef { id: "fix_all", label: "Language: Fix all (source action)", default_shortcut: "", scope: Editor, action: Action::FixAll },
@@ -330,25 +342,6 @@ impl EditorApp {
             .find(|definition| definition.id == id)
             .map(|definition| definition.default_shortcut.to_owned())
             .unwrap_or_default()
-    }
-
-    pub(super) fn command_scope(&self, id: &str) -> settings::CommandScope {
-        self.config.keys.scopes.get(id).copied().unwrap_or_else(|| {
-            command_definitions()
-                .into_iter()
-                .find(|definition| definition.id == id)
-                .map(|definition| definition.scope)
-                .unwrap_or(settings::CommandScope::Global)
-        })
-    }
-
-    pub(super) fn binding_conflicts(&self) -> Vec<(String, Vec<String>)> {
-        let defs = command_definitions();
-        let pairs: Vec<(&str, &str)> = defs
-            .iter()
-            .map(|definition| (definition.id, definition.default_shortcut))
-            .collect();
-        self.config.keys.conflicts(&pairs)
     }
 
     pub(super) fn open_surround_dialog(&mut self) {
@@ -741,6 +734,15 @@ impl EditorApp {
                 Action::GitWorkbench => self.open_git_workbench(ctx),
                 Action::Run => self.run_project(false),
                 Action::Test => self.run_project(true),
+                Action::TaskCenter => self.task_open_task_center(super::task_runner::TaskCenterTab::Tasks),
+                Action::RunTask => self.task_open_task_center(super::task_runner::TaskCenterTab::Tasks),
+                Action::RerunLastTask => self.task_rerun_last_task(),
+                Action::StopTask => self.task_stop_all_runs(),
+                Action::TaskHistory => self.task_open_task_center(super::task_runner::TaskCenterTab::History),
+                Action::TerminalManager => {
+                    self.task_center.terminal_manager_open = true;
+                    self.task_center.task_feedback = None;
+                }
                 Action::Settings => {
                     self.settings_draft = self.base_config.clone();
                     self.workspace_settings_draft = self.workspace_settings.clone();
@@ -818,18 +820,18 @@ impl EditorApp {
                 Action::ExportSettings => self.export_settings(),
                 Action::SearchEditor => self.open_search_editor(),
                 Action::SearchInSelection => {
-                    self.v03.search_editor.selection_only = true;
-                    self.v03.search_editor.open_editors_only = false;
+                    self.workspace_state.search_editor.selection_only = true;
+                    self.workspace_state.search_editor.open_editors_only = false;
                     self.open_search_editor();
                 }
                 Action::SearchOpenEditors => {
-                    self.v03.search_editor.selection_only = false;
-                    self.v03.search_editor.open_editors_only = true;
+                    self.workspace_state.search_editor.selection_only = false;
+                    self.workspace_state.search_editor.open_editors_only = true;
                     self.open_search_editor();
                 }
                 Action::ToggleOutline => self.toggle_outline(),
                 Action::ToggleBookmarks => {
-                    self.v03.bookmark_panel_open = !self.v03.bookmark_panel_open;
+                    self.workspace_state.bookmark_panel_open = !self.workspace_state.bookmark_panel_open;
                 }
                 Action::ToggleBookmark => self.toggle_bookmark(),
                 Action::NextBookmark => self.jump_bookmark(1),
@@ -849,14 +851,14 @@ impl EditorApp {
                 Action::MoveTabRight => self.move_active_tab(1),
                 Action::OpenWorkspaceFile => self.open_workspace_file_dialog(),
                 Action::SaveWorkspaceFile => {
-                    if let Some(path) = self.v03.workspace_file.clone() {
+                    if let Some(path) = self.workspace_state.workspace_file.clone() {
                         self.save_workspace_file(path);
                     } else {
                         self.open_workspace_file_dialog();
                     }
                 }
                 Action::WorkspaceSwitcher => {
-                    self.v03.workspace_switcher_open = true;
+                    self.workspace_state.workspace_switcher_open = true;
                 }
                 Action::NextWorkspaceTab => self.cycle_workspace_tab(1),
                 Action::PreviousWorkspaceTab => self.cycle_workspace_tab(-1),
@@ -873,23 +875,23 @@ impl EditorApp {
                     }
                 }
                 Action::NewWindow => self.open_new_window(),
-                Action::LayoutSingle => self.apply_layout_preset(super::v03::SplitLayoutPreset::Single),
-                Action::LayoutVertical => self.apply_layout_preset(super::v03::SplitLayoutPreset::VerticalSplit),
-                Action::LayoutHorizontal => self.apply_layout_preset(super::v03::SplitLayoutPreset::HorizontalSplit),
+                Action::LayoutSingle => self.apply_layout_preset(super::workspace_ui::SplitLayoutPreset::Single),
+                Action::LayoutVertical => self.apply_layout_preset(super::workspace_ui::SplitLayoutPreset::VerticalSplit),
+                Action::LayoutHorizontal => self.apply_layout_preset(super::workspace_ui::SplitLayoutPreset::HorizontalSplit),
                 Action::ToggleSplitOrientation => self.toggle_split_orientation(),
                 Action::ToggleSplitMinimize => self.toggle_split_minimize(),
                 Action::ToggleSplitMaximize => self.toggle_split_maximize(),
                 Action::RevealActiveInExplorer => self.reveal_active_in_explorer(),
                 Action::ToggleExplorerFollowCursor => {
-                    self.v03.explorer_follow_cursor = !self.v03.explorer_follow_cursor;
+                    self.workspace_state.explorer_follow_cursor = !self.workspace_state.explorer_follow_cursor;
                     self.status = format!(
                         "Explorer follow active file {}",
-                        if self.v03.explorer_follow_cursor { "on" } else { "off" }
+                        if self.workspace_state.explorer_follow_cursor { "on" } else { "off" }
                     );
                 }
                 Action::ToggleExplorerHiddenFiles => {
-                    let current = self.v03.explorer_hidden_override.unwrap_or(self.config.explorer_show_hidden);
-                    self.v03.explorer_hidden_override = Some(!current);
+                    let current = self.workspace_state.explorer_hidden_override.unwrap_or(self.config.explorer_show_hidden);
+                    self.workspace_state.explorer_hidden_override = Some(!current);
                     self.explorer.clear_directories();
                     self.status = format!(
                         "Explorer hidden files {}",
@@ -933,13 +935,13 @@ impl EditorApp {
                 }
                 Action::ClearDiagnostics => self.clear_workspace_diagnostics(),
                 Action::LanguageStatus => {
-                    self.v04.language_status_open = true;
+                    self.lsp_tools.language_status_open = true;
                 }
                 Action::CallHierarchy => {
-                    self.request_hierarchy(v04::HierarchyKind::Call);
+                    self.request_hierarchy(lsp_state::HierarchyKind::Call);
                 }
                 Action::TypeHierarchy => {
-                    self.request_hierarchy(v04::HierarchyKind::Type);
+                    self.request_hierarchy(lsp_state::HierarchyKind::Type);
                 }
                 Action::RestartLanguageServer => self.restart_language_server(),
             }

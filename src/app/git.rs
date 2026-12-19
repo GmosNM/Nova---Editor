@@ -1166,6 +1166,19 @@ impl EditorApp {
         }
     }
 
+    pub(super) fn schedule_git_overview(&self, ctx: &egui::Context) {
+        let workspace = self.workspace.root().map(Path::to_path_buf);
+        if self.git_overview.workspace != workspace {
+            ctx.request_repaint();
+        } else if self.git_overview.receiver.is_none()
+            && let Some(last_checked) = self.git_overview.last_checked
+        {
+            ctx.request_repaint_after(
+                Duration::from_secs(15).saturating_sub(last_checked.elapsed()),
+            );
+        }
+    }
+
     fn start_push_task(
         &mut self,
         ctx: &egui::Context,

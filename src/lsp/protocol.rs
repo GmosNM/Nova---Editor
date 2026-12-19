@@ -111,16 +111,6 @@ pub(super) fn document_incremental_change_message(
     })
 }
 
-pub(super) fn semantic_tokens_range(uri: &str, end_line: u32) -> Value {
-    json!({
-        "textDocument": {"uri": uri},
-        "range": {
-            "start": {"line": 0, "character": 0},
-            "end": {"line": end_line, "character": 0}
-        }
-    })
-}
-
 pub(super) fn document_close_message(uri: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -215,6 +205,7 @@ pub(super) fn read_server_messages(stdout: impl Read, sender: Sender<Result<Valu
     }
 }
 
+#[cfg(test)]
 pub(super) fn handle_server_message(
     message: &Value,
     stdin: &mut impl Write,

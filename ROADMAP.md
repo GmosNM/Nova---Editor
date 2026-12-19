@@ -51,7 +51,7 @@ Already present in the 0.1 foundation:
 
 **Goal:** make everyday editing feel comparable to mature editors and eliminate data-loss classes of bugs.
 
-**Status:** implemented in the current 0.2 development line; automated coverage is in `src/app/v02_tests.rs` and manual checks are in [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md).
+**Status:** implemented in the current 0.2 development line; automated coverage is in `src/app/editor_core_tests.rs` and manual checks are in [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md).
 
 ### Editing engine
 
@@ -103,7 +103,7 @@ Already present in the 0.1 foundation:
 
 **Goal:** make Nova comfortable on real multi-folder, multi-language repositories.
 
-**Status:** implemented in the current 0.3 development line; automated coverage is in `src/app/v03_tests.rs`, `src/app/explorer.rs`, and `src/workspace.rs`, and manual checks are in [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md).
+**Status:** implemented in the current 0.3 development line; automated coverage is in `src/app/workspace_tests.rs`, `src/app/explorer.rs`, and `src/workspace/`, and manual checks are in [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md).
 
 ### Workspace model
 

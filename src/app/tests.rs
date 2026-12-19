@@ -2,7 +2,7 @@ use super::*;
 
 fn wait_for_syntax_cache(editor: &mut EditorApp) {
     for _ in 0..1000 {
-        editor.refresh_syntax_cache();
+        editor.refresh_syntax_cache(None);
         if !editor.syntax_dirty {
             return;
         }
@@ -18,7 +18,7 @@ fn large_documents_skip_syntax_refresh() {
     editor.syntax_dirty = true;
     editor.syntax_refresh_ready = None;
 
-    editor.refresh_syntax_cache();
+    editor.refresh_syntax_cache(None);
 
     assert!(editor.function_folds.is_empty());
     assert!(editor.syntax_spans.iter().all(Vec::is_empty));
@@ -35,7 +35,7 @@ fn large_document_byte_threshold_skips_syntax_below_line_limit() {
     editor.syntax_dirty = true;
     editor.syntax_refresh_ready = None;
 
-    editor.refresh_syntax_cache();
+    editor.refresh_syntax_cache(None);
 
     assert!(editor.lines.len() < 50_000);
     assert!(editor.large_document_mode);

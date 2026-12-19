@@ -80,6 +80,38 @@ pub(super) fn validate_settings_draft(
         Some("Invalid language server settings JSON")
     } else if !workspace_server_valid {
         Some("Invalid workspace language server settings JSON")
+    } else if config
+        .terminal
+        .profiles
+        .iter()
+        .any(|profile| profile.id.trim().is_empty())
+    {
+        Some("Terminal profiles need an id")
+    } else if config.terminal.validate_profiles().is_err() {
+        let terminal = &config.terminal;
+        let duplicate_id = terminal.profiles.iter().enumerate().any(|(index, profile)| {
+            terminal.profiles[..index].iter().any(|existing| {
+                existing
+                    .id
+                    .trim()
+                    .eq_ignore_ascii_case(profile.id.trim())
+            })
+        });
+        if duplicate_id {
+            Some("Terminal profile ids must be unique")
+        } else if terminal
+            .profiles
+            .iter()
+            .any(|profile| profile.name.trim().is_empty())
+        {
+            Some("Terminal profiles need a name")
+        } else if !terminal.scrollback_range_valid() {
+            Some("Terminal scrollback must be between 500 and 200000 lines")
+        } else if !terminal.font_size_range_valid() {
+            Some("Terminal font size must be between 6 and 48")
+        } else {
+            Some("Default terminal profile not found")
+        }
     } else {
         None
     }
@@ -107,7 +139,7 @@ fn settings_page_meta(tab: usize) -> (&'static str, &'static str) {
         4 => ("AI", "Provider, command, and sign-in"),
         5 => ("Language servers", "LSP setup, Python, and diagnostics"),
         6 => ("Workspace", "Trust, overrides, and workspace files"),
-        7 => ("Terminal", "Shell profile and command line"),
+        7 => ("Terminal", "Profiles, appearance, search and integration"),
         8 => ("Files & safety", "External changes, backups, and large files"),
         _ => ("Settings", "Configure Nova"),
     }
@@ -492,7 +524,7 @@ impl EditorApp {
                         ui.label("No recent workspaces");
                     }
                     for path in &ordered {
-                        let pinned = self.v03.pinned_workspaces.iter().any(|item| {
+                        let pinned = self.workspace_state.pinned_workspaces.iter().any(|item| {
                             item == path
                                 || fs::canonicalize(item).ok() == fs::canonicalize(path).ok()
                         });
@@ -552,13 +584,13 @@ impl EditorApp {
             .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()));
         let mut filters = self.problems_filters;
         let mut workspace_scope = self.problems_workspace_scope;
-        let mut show_ignored = self.v04.show_ignored_diagnostics;
-        let mut source_filter = self.v04.diagnostic_source_filter.clone();
-        let mut text_filter = self.v04.diagnostic_text_filter.clone();
-        let mut inline_severity = self.v04.inline_severity;
+        let mut show_ignored = self.lsp_tools.show_ignored_diagnostics;
+        let mut source_filter = self.lsp_tools.diagnostic_source_filter.clone();
+        let mut text_filter = self.lsp_tools.diagnostic_text_filter.clone();
+        let mut inline_severity = self.lsp_tools.inline_severity;
         let mut clear_clicked = false;
         let mut copy_request: Option<String> = None;
-        let mut ignore_action: Option<(String, v04::IgnoreScope, bool)> = None;
+        let mut ignore_action: Option<(String, lsp_state::IgnoreScope, bool)> = None;
         let mut quick_fix_request: Option<(PathBuf, u32, u32)> = None;
         let mut all = self.lsp.diagnostics_in_roots(&roots);
         if let Some(active_path) = active.as_ref() {
@@ -741,15 +773,15 @@ impl EditorApp {
                                 copy_request =
                                     Some(self.diagnostic_clipboard_text(Some(path), diagnostic));
                             }
-                            let keys = v04::diagnostic_rule_keys(diagnostic);
+                            let keys = lsp_state::diagnostic_rule_keys(diagnostic);
                             if !keys.is_empty() {
                                 ui.menu_button("Ignore", |ui| {
                                     for key in &keys {
                                         ui.menu_button(key, |ui| {
                                             for scope in [
-                                                v04::IgnoreScope::Session,
-                                                v04::IgnoreScope::Workspace,
-                                                v04::IgnoreScope::User,
+                                                lsp_state::IgnoreScope::Session,
+                                                lsp_state::IgnoreScope::Workspace,
+                                                lsp_state::IgnoreScope::User,
                                             ] {
                                                 let active = self.check_ignore_rule(key, scope);
                                                 let action_label = if active {
@@ -832,10 +864,10 @@ impl EditorApp {
             });
         self.problems_filters = filters;
         self.problems_workspace_scope = workspace_scope;
-        self.v04.show_ignored_diagnostics = show_ignored;
-        self.v04.diagnostic_source_filter = source_filter;
-        self.v04.diagnostic_text_filter = text_filter;
-        self.v04.inline_severity = inline_severity;
+        self.lsp_tools.show_ignored_diagnostics = show_ignored;
+        self.lsp_tools.diagnostic_source_filter = source_filter;
+        self.lsp_tools.diagnostic_text_filter = text_filter;
+        self.lsp_tools.inline_severity = inline_severity;
         if let Some((rule, scope, ignore)) = ignore_action {
             self.set_ignore_rule(&rule, scope, ignore);
         }
@@ -1343,7 +1375,7 @@ impl EditorApp {
         }
         if open_status_center {
             self.lsp_setup_open = false;
-            self.v04.language_status_open = true;
+            self.lsp_tools.language_status_open = true;
         }
         if restart_lsp {
             self.restart_language_server();
@@ -1708,17 +1740,17 @@ impl EditorApp {
                     }
                     ui.horizontal(|ui| {
                         let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.v04.settings_new_ignore_rule)
+                            egui::TextEdit::singleline(&mut self.lsp_tools.settings_new_ignore_rule)
                                 .hint_text("source:clippy or code:E0308")
                                 .desired_width(240.0),
                         );
                         add_text_edit_context_menu(
                             &response,
                             ui.ctx(),
-                            &self.v04.settings_new_ignore_rule,
+                            &self.lsp_tools.settings_new_ignore_rule,
                         );
                         if ui.button("Add rule").clicked() {
-                            let rule = self.v04.settings_new_ignore_rule.trim().to_ascii_lowercase();
+                            let rule = self.lsp_tools.settings_new_ignore_rule.trim().to_ascii_lowercase();
                             if !rule.is_empty()
                                 && !self
                                     .settings_draft
@@ -1728,7 +1760,7 @@ impl EditorApp {
                                     .any(|existing| existing.eq_ignore_ascii_case(&rule))
                             {
                                 self.settings_draft.lsp.diagnostics_ignored.push(rule);
-                                self.v04.settings_new_ignore_rule.clear();
+                                self.lsp_tools.settings_new_ignore_rule.clear();
                             }
                         }
                     });
@@ -2124,48 +2156,8 @@ impl EditorApp {
                         ui.label("Open a workspace folder to configure per-workspace overrides.");
                     }
                     }
-                    if section(7, "Terminal", "terminal shell powershell cmd bash wsl working directory") {
-                    ui.separator();
-                    settings_heading(ui, "Terminal", &self.palette);
-                    ui.label("Shell profile used for new and restarted terminal sessions.");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Shell");
-                        for shell in [
-                            settings::TerminalShell::PowerShell,
-                            settings::TerminalShell::Pwsh,
-                            settings::TerminalShell::Cmd,
-                            settings::TerminalShell::Bash,
-                            settings::TerminalShell::Wsl,
-                            settings::TerminalShell::Custom,
-                        ] {
-                            ui.selectable_value(
-                                &mut self.settings_draft.terminal.shell,
-                                shell,
-                                shell.label(),
-                            );
-                        }
-                    });
-                    if self.settings_draft.terminal.shell == settings::TerminalShell::Custom {
-                        ui.horizontal(|ui| {
-                            ui.label("Command line");
-                            let response = ui.add(
-                                egui::TextEdit::singleline(
-                                    &mut self.settings_draft.terminal.custom_command,
-                                )
-                                .hint_text("program and arguments, e.g. nu.exe")
-                                .desired_width(360.0),
-                            );
-                            add_text_edit_context_menu(
-                                &response,
-                                ui.ctx(),
-                                &self.settings_draft.terminal.custom_command,
-                            );
-                        });
-                    }
-                    ui.label(format!(
-                        "Command: {}",
-                        self.settings_draft.terminal.command_line()
-                    ));
+                    if section(7, "Terminal", "terminal shell powershell cmd bash wsl working directory profile scrollback font cursor bell copy select right click paste regex integration wsl remote") {
+                        self.show_settings_terminal_ui(ui);
                     }
                     if section(8, "Files & safety", "files autosave watcher external reload backups history version large file safety chord") {
                         self.show_settings_safety(ui);
@@ -2899,7 +2891,7 @@ impl EditorApp {
         }
         if !visible && !keep_snapshot {
             self.action_snapshot = None;
-            self.v04.pending_action_title = None;
+            self.lsp_tools.pending_action_title = None;
         }
         self.quick_fixes_open = visible;
     }

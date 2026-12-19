@@ -722,7 +722,7 @@ impl EditorApp {
         let active_file = self.file.clone();
         self.explorer.sync_roots(&roots, active_file.as_deref());
         let show_hidden = self
-            .v03
+            .workspace_state
             .explorer_hidden_override
             .unwrap_or(self.config.explorer_show_hidden);
         self.explorer.configure(
@@ -732,7 +732,7 @@ impl EditorApp {
             &self.config.file_nesting,
             &self.config.custom_icons,
         );
-        if self.v03.explorer_follow_cursor {
+        if self.workspace_state.explorer_follow_cursor {
             self.explorer.active_file = None;
             self.explorer.sync_roots(&roots, active_file.as_deref());
         }
@@ -846,19 +846,19 @@ impl EditorApp {
                         )
                         .clicked()
                         {
-                            self.v03.explorer_hidden_override = Some(!show_hidden);
+                            self.workspace_state.explorer_hidden_override = Some(!show_hidden);
                             self.explorer.clear_directories();
                         }
                         if explorer_tool_button(
                             ui,
                             ExplorerToolIcon::Follow,
                             "Follow active file",
-                            self.v03.explorer_follow_cursor,
+                            self.workspace_state.explorer_follow_cursor,
                             &self.palette,
                         )
                         .clicked()
                         {
-                            self.v03.explorer_follow_cursor = !self.v03.explorer_follow_cursor;
+                            self.workspace_state.explorer_follow_cursor = !self.workspace_state.explorer_follow_cursor;
                         }
                         if explorer_tool_button(
                             ui,
@@ -1048,7 +1048,7 @@ impl EditorApp {
                         }
                         TreeRow::Entry { entry, depth } => {
                             let selected_file = active_file.as_ref() == Some(&entry.path);
-                            let multi_selected = self.v03.explorer_selected.contains(&entry.path);
+                            let multi_selected = self.workspace_state.explorer_selected.contains(&entry.path);
                             let decoration = if entry.is_dir {
                                 None
                             } else {
@@ -1258,8 +1258,8 @@ impl EditorApp {
                                     || input.modifiers.shift
                             });
                             if response.drag_started() {
-                                self.v03.explorer_drag = Some(entry.path.clone());
-                                self.v03.explorer_drag_copy = ui.input(|input| {
+                                self.workspace_state.explorer_drag = Some(entry.path.clone());
+                                self.workspace_state.explorer_drag_copy = ui.input(|input| {
                                     input.modifiers.ctrl || input.modifiers.command
                                 });
                             }
@@ -1277,17 +1277,17 @@ impl EditorApp {
                             {
                                 if multi_modifier {
                                     if let Some(position) = self
-                                        .v03
+                                        .workspace_state
                                         .explorer_selected
                                         .iter()
                                         .position(|path| path == &entry.path)
                                     {
-                                        self.v03.explorer_selected.remove(position);
+                                        self.workspace_state.explorer_selected.remove(position);
                                     } else {
-                                        self.v03.explorer_selected.push(entry.path.clone());
+                                        self.workspace_state.explorer_selected.push(entry.path.clone());
                                     }
                                 } else {
-                                    self.v03.explorer_selected = vec![entry.path.clone()];
+                                    self.workspace_state.explorer_selected = vec![entry.path.clone()];
                                     selected = Some(entry.clone());
                                 }
                             }
@@ -1318,7 +1318,7 @@ impl EditorApp {
                 }
             });
         if ui.ctx().input(|input| input.pointer.any_released())
-            && let Some(source) = self.v03.explorer_drag.take()
+            && let Some(source) = self.workspace_state.explorer_drag.take()
         {
             if let Some(pointer) = ui.ctx().input(|input| input.pointer.interact_pos())
                 && let Some((directory, _)) = dir_rects
@@ -1329,10 +1329,10 @@ impl EditorApp {
                 drop_move = Some((
                     source,
                     directory.clone(),
-                    self.v03.explorer_drag_copy,
+                    self.workspace_state.explorer_drag_copy,
                 ));
             }
-            self.v03.explorer_drag_copy = false;
+            self.workspace_state.explorer_drag_copy = false;
         }
         if let Some((source, directory, copy)) = drop_move
             && let Some(name) = source.file_name()
@@ -1409,7 +1409,7 @@ impl EditorApp {
         }
         if let Some(path) = reveal_path {
             self.explorer.reveal_path(&self.workspace, &path);
-            self.v03.explorer_selected = vec![path.clone()];
+            self.workspace_state.explorer_selected = vec![path.clone()];
             self.refresh_explorer();
         }
         match pending_workspace_action {

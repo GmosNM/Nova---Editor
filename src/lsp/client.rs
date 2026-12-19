@@ -317,6 +317,7 @@ impl LspClient {
         &self.capabilities
     }
 
+    #[cfg(test)]
     pub fn progress(&self) -> &[ProgressState] {
         &self.progress
     }
@@ -658,6 +659,7 @@ impl LspClient {
         true
     }
 
+    #[cfg(test)]
     pub fn request_format(&mut self) -> bool {
         self.request_format_with_tab_size(4)
     }
@@ -890,19 +892,14 @@ impl LspClient {
             return false;
         }
         self.semantic_tokens_token += 1;
-        let end_line = self
-            .active_source
-            .as_deref()
-            .map(|source| source.lines().count().max(1) as u32)
-            .unwrap_or(1);
         self.send(ClientCommand::SemanticTokens {
             token: self.semantic_tokens_token,
             version: self.version,
-            end_line,
         });
         true
     }
 
+    #[cfg(test)]
     pub fn semantic_tokens(&self) -> &[SemanticToken] {
         &self.semantic_tokens
     }
@@ -923,6 +920,7 @@ impl LspClient {
         true
     }
 
+    #[cfg(test)]
     pub fn code_lenses(&self) -> &[CodeLensItem] {
         &self.code_lenses
     }
@@ -943,6 +941,7 @@ impl LspClient {
         true
     }
 
+    #[cfg(test)]
     pub fn folding_ranges(&self) -> &[FoldingRangeItem] {
         &self.folding_ranges
     }
@@ -963,6 +962,7 @@ impl LspClient {
         true
     }
 
+    #[cfg(test)]
     pub fn document_links(&self) -> &[DocumentLinkItem] {
         &self.document_links
     }
@@ -1071,6 +1071,7 @@ impl LspClient {
         self.type_hierarchy_supertypes.take()
     }
 
+    #[cfg(test)]
     pub fn execute_command(&mut self, command: &str, arguments: Vec<Value>) -> bool {
         if self.uri.is_none() || self.sender.is_none() || command.trim().is_empty() {
             return false;
@@ -1748,6 +1749,7 @@ impl LspClient {
         self.status_diagnostic_counts(roots, active).total()
     }
 
+    #[cfg(test)]
     pub fn workspace_diagnostics(&self, root: &Path) -> Vec<(PathBuf, Diagnostic)> {
         let mut results = Vec::new();
         for ((worker_root, _), entry) in &self.workspace_diagnostics {
@@ -1770,6 +1772,7 @@ impl LspClient {
         results
     }
 
+    #[cfg(test)]
     pub fn workspace_diagnostic_count(&self, root: &Path) -> usize {
         self.workspace_diagnostics
             .iter()
@@ -1798,22 +1801,6 @@ impl LspClient {
                 .then(left.1.start.cmp(&right.1.start))
         });
         results
-    }
-
-    pub fn diagnostic_count_in_roots(&self, roots: &[PathBuf]) -> usize {
-        if roots.is_empty() {
-            return 0;
-        }
-        self.workspace_diagnostics
-            .values()
-            .filter(|entry| {
-                entry
-                    .path
-                    .as_deref()
-                    .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)))
-            })
-            .map(|entry| entry.items.len())
-            .sum()
     }
 
     pub fn completions(&self) -> &[CompletionItem] {
