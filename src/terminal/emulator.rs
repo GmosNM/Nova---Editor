@@ -493,6 +493,22 @@ impl TerminalEmulator {
         }
     }
 
+    pub(super) fn row_text(&self, index: usize) -> Option<String> {
+        let line = self.row_at(index)?;
+        let mut end = line.len();
+        while end > 0 && line[end - 1].ch == ' ' && !line[end - 1].is_continuation() {
+            end -= 1;
+        }
+        let mut text = String::new();
+        for cell in &line[..end] {
+            if cell.is_continuation() {
+                continue;
+            }
+            text.push(if cell.ch.is_control() { ' ' } else { cell.ch });
+        }
+        Some(text)
+    }
+
     pub(super) fn plain_text(&self) -> String {
         let mut output = String::new();
         let push_row = |line: &[Cell], output: &mut String| {

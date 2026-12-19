@@ -22,8 +22,68 @@ impl TaskProcessSpec {
             self.command_line.clone()
         }
     }
+
+    pub fn terminal_command_line(&self) -> String {
+        let cmd_shell = Path::new(&self.program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("cmd") || name.eq_ignore_ascii_case("cmd.exe")
+            })
+            && self.args.len() == 4
+            && self.args[0].eq_ignore_ascii_case("/D")
+            && self.args[1].eq_ignore_ascii_case("/S")
+            && self.args[2].eq_ignore_ascii_case("/C");
+        let mut line = quote_windows_argument(&self.program);
+        if cmd_shell {
+            for arg in &self.args[..3] {
+                line.push(' ');
+                line.push_str(&quote_windows_argument(arg));
+            }
+            line.push(' ');
+            line.push_str(&self.args[3]);
+        } else {
+            for arg in &self.args {
+                line.push(' ');
+                line.push_str(&quote_windows_argument(arg));
+            }
+        }
+        line
+    }
 }
 
+fn quote_windows_argument(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".into();
+    }
+    if !arg.chars().any(|ch| ch.is_whitespace() || ch == '"') {
+        return arg.to_owned();
+    }
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        if ch == '"' {
+            quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+            quoted.push('"');
+            backslashes = 0;
+        } else {
+            if backslashes > 0 {
+                quoted.push_str(&"\\".repeat(backslashes));
+                backslashes = 0;
+            }
+            quoted.push(ch);
+        }
+    }
+    if backslashes > 0 {
+        quoted.push_str(&"\\".repeat(backslashes * 2));
+    }
+    quoted.push('"');
+    quoted
+}
 pub fn build_task_process(
     task: &TaskDefinition,
     default_shell: TerminalShellName,
@@ -50,6 +110,7 @@ pub fn build_task_process(
         env.insert(key.clone(), resolve_variables(value, context));
     }
     env.insert("NOVA_TASK".into(), task.name.clone());
+    env.insert("NOVA_TERMINAL".into(), "task".into());
     env.insert(
         "NOVA_WORKSPACE".into(),
         context.workspace_root.display().to_string(),
@@ -185,187 +246,4 @@ impl TerminalShellName {
             TerminalShell::Custom => Self::Cmd,
         }
     }
-}
-
-#[derive(Debug)]
-pub enum TaskProcessEvent {
-    Output(String),
-    Finished(Option<i32>),
-    Error(String),
-}
-
-pub struct TaskProcessControl {
-    child: Arc<Mutex<Option<Child>>>,
-    job: Arc<Mutex<Option<OwnedHandle>>>,
-    receiver: Receiver<TaskProcessEvent>,
-    finished: bool,
-}
-
-impl TaskProcessControl {
-    pub fn spawn(spec: TaskProcessSpec, limit: usize) -> Result<Self, String> {
-        use std::os::windows::process::CommandExt;
-        let mut command = Command::new(&spec.program);
-        let cmd_shell = Path::new(&spec.program)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| {
-                name.eq_ignore_ascii_case("cmd")
-                    || name.eq_ignore_ascii_case("cmd.exe")
-            })
-            && spec.args.len() == 4
-            && spec.args[0].eq_ignore_ascii_case("/D")
-            && spec.args[1].eq_ignore_ascii_case("/S")
-            && spec.args[2].eq_ignore_ascii_case("/C");
-        if cmd_shell {
-            command.args(&spec.args[..3]);
-            command.raw_arg(&spec.args[3]);
-        } else {
-            command.args(&spec.args);
-        }
-        command
-            .current_dir(&spec.cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for (key, value) in &spec.env {
-            command.env(key, value);
-        }
-        command.env("NOVA_TERMINAL", "task");
-        command.creation_flags(0x0800_0000);
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("Could not start task: {error}"))?;
-        let job = crate::terminal::create_process_job(&child).ok();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let (sender, receiver) = mpsc::channel();
-        let child_shared = Arc::new(Mutex::new(Some(child)));
-        let job_shared = Arc::new(Mutex::new(job));
-        let reader_sender = sender.clone();
-        let mut readers = Vec::new();
-        if let Some(stdout) = stdout {
-            readers.push(spawn_reader(stdout, reader_sender.clone(), limit));
-        }
-        if let Some(stderr) = stderr {
-            readers.push(spawn_reader(stderr, reader_sender.clone(), limit));
-        }
-        drop(reader_sender);
-        let wait_child = child_shared.clone();
-        let wait_sender = sender;
-        thread::spawn(move || {
-            let status = loop {
-                let result = {
-                    let mut guard = wait_child.lock().unwrap_or_else(|poison| poison.into_inner());
-                    match guard.as_mut() {
-                        Some(child) => child.try_wait(),
-                        None => {
-                            let _ = wait_sender.send(TaskProcessEvent::Finished(None));
-                            return;
-                        }
-                    }
-                };
-                match result {
-                    Ok(Some(status)) => break status.code(),
-                    Ok(None) => thread::sleep(Duration::from_millis(25)),
-                    Err(error) => {
-                        let _ = wait_sender.send(TaskProcessEvent::Error(error.to_string()));
-                        break Some(-1);
-                    }
-                }
-            };
-            for reader in readers {
-                let _ = reader.join();
-            }
-            let _ = wait_sender.send(TaskProcessEvent::Finished(status));
-        });
-        Ok(Self {
-            child: child_shared,
-            job: job_shared,
-            receiver,
-            finished: false,
-        })
-    }
-
-    pub fn try_recv(&self) -> Option<TaskProcessEvent> {
-        match self.receiver.try_recv() {
-            Ok(event) => Some(event),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn mark_finished(&mut self) {
-        self.finished = true;
-    }
-
-    pub fn stop(&mut self) {
-        if self.finished {
-            return;
-        }
-        self.finished = true;
-        let job = self
-            .job
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take();
-        if let Some(job) = job {
-            unsafe {
-                windows_sys::Win32::System::JobObjects::TerminateJobObject(
-                    job.as_raw_handle(),
-                    1,
-                );
-            }
-            return;
-        }
-        let mut child = self.child.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(child) = child.as_mut() {
-            let _ = child.kill();
-        }
-    }
-
-}
-
-impl Drop for TaskProcessControl {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.stop();
-        }
-    }
-}
-
-fn spawn_reader<R: std::io::Read + Send + 'static>(
-    reader: R,
-    sender: Sender<TaskProcessEvent>,
-    limit: usize,
-) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        let mut reader = BufReader::new(reader);
-        let mut buffer = Vec::new();
-        loop {
-            buffer.clear();
-            match reader.read_until(b'\n', &mut buffer) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buffer)
-                        .trim_end_matches(['\r', '\n'])
-                        .to_owned();
-                    let mut line = if line.len() > limit {
-                        let mut cut = limit;
-                        while cut > 0 && !line.is_char_boundary(cut) {
-                            cut -= 1;
-                        }
-                        format!("{}…", &line[..cut])
-                    } else {
-                        line
-                    };
-                    line.push('\n');
-                    if sender.send(TaskProcessEvent::Output(line)).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    })
 }

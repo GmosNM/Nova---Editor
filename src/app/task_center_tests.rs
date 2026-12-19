@@ -214,6 +214,43 @@ fn task_runner_captures_output_problems_and_history_persists() {
 }
 
 #[test]
+fn powershell_task_runs_in_embedded_terminal_session() {
+    let (mut editor, base, _root) = editor_with_workspace("ps-embedded");
+    let ctx = egui::Context::default();
+    editor.config.terminal.shell = TerminalShell::PowerShell;
+    editor.workspace_settings.tasks = vec![TaskDefinition {
+        name: "ps-task".into(),
+        command: "Write-Output 'nova-ps-task'; exit 3".into(),
+        shell: "powershell".into(),
+        ..TaskDefinition::default()
+    }];
+    editor.task_start_task_by_name("ps-task");
+    assert!(editor.terminal.open, "task should open the embedded terminal");
+    assert!(
+        editor
+            .terminal
+            .session_infos()
+            .iter()
+            .any(|session| session.title == "ps-task"),
+        "task should create an embedded terminal session"
+    );
+    poll_tasks(&mut editor, &ctx, |editor| {
+        editor.task_center.running_count() == 0 && editor.task_center.history.len() == 1
+    });
+    let run = editor.task_center.runner.runs.last().unwrap();
+    assert_eq!(run.status, TaskRunStatus::Failed(3));
+    assert!(run.output.contains("nova-ps-task"), "{}", run.output);
+    assert!(
+        editor
+            .terminal
+            .session_infos()
+            .iter()
+            .any(|session| session.title == "ps-task" && !session.alive)
+    );
+    cleanup(&base);
+}
+
+#[test]
 fn run_configuration_runs_dependencies_prelaunch_inputs_env_and_cwd() {
     let (mut editor, base, root) = editor_with_workspace("config");
     let ctx = egui::Context::default();

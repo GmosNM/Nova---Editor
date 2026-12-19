@@ -47,6 +47,9 @@ pub(super) struct PtySession {
     pub(super) search_computed_at: Option<Instant>,
     pub(super) search_current: Option<emulator::SearchMatch>,
     pub(super) scroll_to_row: Option<usize>,
+    pub(super) task_mode: bool,
+    pub(super) task_output_next_row: usize,
+    pub(super) task_finished_reported: bool,
 }
 
 impl PtySession {
@@ -190,6 +193,9 @@ impl PtySession {
             search_computed_at: None,
             search_current: None,
             scroll_to_row: None,
+            task_mode: false,
+            task_output_next_row: 0,
+            task_finished_reported: false,
         };
         if config.shell_integration
             && !integration_via_launch
@@ -678,6 +684,36 @@ impl PtySession {
         self.reset_input_line();
     }
 
+    pub(super) fn take_task_output(&mut self, finished: bool) -> String {
+        if !self.task_mode {
+            return String::new();
+        }
+        let total = self.emulator.total_rows();
+        let cursor = self
+            .emulator
+            .cursor_absolute_row()
+            .unwrap_or(0)
+            .min(total.saturating_sub(1));
+        let start = self.task_output_next_row.min(total);
+        let end = if finished {
+            cursor.saturating_add(1).min(total)
+        } else {
+            cursor.min(total)
+        };
+        if end <= start {
+            return String::new();
+        }
+        let mut output = String::new();
+        for row in start..end {
+            if let Some(text) = self.emulator.row_text(row) {
+                output.push_str(&text);
+                output.push('\n');
+            }
+        }
+        self.task_output_next_row = end;
+        output
+    }
+
     pub(super) fn change_directory(&mut self, path: &Path) {
         let path = normalize_terminal_path(path.to_path_buf());
         if self
@@ -747,6 +783,9 @@ impl PtySession {
         self.running_command = None;
         self.command_started = None;
         self.last_exit_code = None;
+        self.task_mode = false;
+        self.task_output_next_row = 0;
+        self.task_finished_reported = false;
         self.reset_input_line();
         self.invalidate_search();
         if self.shell_integration

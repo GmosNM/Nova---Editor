@@ -355,6 +355,9 @@ fn test_session(id: u64) -> PtySession {
         search_computed_at: None,
         search_current: None,
         scroll_to_row: None,
+        task_mode: false,
+        task_output_next_row: 0,
+        task_finished_reported: false,
     }
 }
 

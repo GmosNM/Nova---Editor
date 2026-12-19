@@ -5,19 +5,9 @@ use regex::Regex;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    io::{BufRead, BufReader},
-    os::windows::io::{AsRawHandle, OwnedHandle},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{
-        Arc, Mutex, OnceLock,
-        mpsc::{self, Receiver, Sender},
-    },
-    thread,
-    time::Duration,
+    sync::OnceLock,
 };
-#[cfg(test)]
-use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 

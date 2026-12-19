@@ -26,7 +26,8 @@ use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Stroke, text::Layou
 
 use crate::Palette;
 use crate::settings::{
-    TerminalBellBehavior, TerminalConfig, TerminalCursorStyle, TerminalRightClick, TerminalShell,
+    TerminalBellBehavior, TerminalConfig, TerminalCursorStyle, TerminalProfile, TerminalRightClick,
+    TerminalShell,
 };
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::JobObjects::{
@@ -65,6 +66,21 @@ pub struct TerminalCommandRecord {
     pub exit_code: Option<i32>,
     pub duration_ms: Option<u64>,
     pub success: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TerminalTaskSpec {
+    pub title: String,
+    pub shell_label: String,
+    pub directory: PathBuf,
+    pub command_line: String,
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TerminalTaskUpdate {
+    pub output: String,
+    pub finished: Option<Option<i32>>,
 }
 
 #[derive(Clone, Debug)]

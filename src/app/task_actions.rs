@@ -2,10 +2,11 @@ use super::*;
 use super::task_runner::*;
 use crate::settings::{self, RunConfiguration, TaskDefinition};
 use crate::tasks::{
-    ProblemMatcherEngine, TaskDiagnostic, TaskProcessControl, TaskProcessEvent, TaskRunStatus,
-    TaskVariableContext, TerminalShellName, build_run_configurations, build_task_process,
-    detect_tasks, task_dependency_chain, task_input_map,
+    ProblemMatcherEngine, TaskDiagnostic, TaskRunStatus, TaskVariableContext, TerminalShellName,
+    build_run_configurations, build_task_process, detect_tasks, task_dependency_chain,
+    task_input_map,
 };
+use crate::terminal::TerminalTaskSpec;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -261,9 +262,23 @@ impl EditorApp {
         let spec = build_task_process(&task, default_shell, &context, &BTreeMap::new())?;
         let command_line = spec.display_command();
         let cwd = spec.cwd.clone();
+        let shell_label = if task.shell.trim().is_empty() {
+            self.config.terminal.shell.short_label().to_owned()
+        } else {
+            task.shell.trim().to_owned()
+        };
         let matcher = ProblemMatcherEngine::new(&task.problem_matcher);
         let matcher_name = matcher.matcher_name().to_owned();
-        let control = TaskProcessControl::spawn(spec, 128 * 1024)?;
+        let terminal_session = self
+            .terminal
+            .start_task_session(TerminalTaskSpec {
+                title: task.name.clone(),
+                shell_label,
+                directory: cwd.clone(),
+                command_line: spec.terminal_command_line(),
+                env: spec.env,
+            })
+            .map_err(|error| format!("Could not start task: {error}"))?;
         let id = self.task_center.runner.next_id;
         self.task_center.runner.next_id += 1;
         let name = task.name.clone();
@@ -278,7 +293,7 @@ impl EditorApp {
             output: String::new(),
             diagnostics: Vec::new(),
             matcher_name,
-            control: Some(control),
+            terminal_session: Some(terminal_session),
             started: Instant::now(),
             duration_ms: 0,
             started_unix: unix_now(),
@@ -311,10 +326,12 @@ impl EditorApp {
             return;
         }
         run.stop_requested = true;
-        if let Some(control) = run.control.as_mut() {
-            control.stop();
+        let session_id = run.terminal_session;
+        let name = run.name.clone();
+        if let Some(session_id) = session_id {
+            self.terminal.stop_task_session(session_id);
         }
-        self.status = format!("Stopping {}", run.name);
+        self.status = format!("Stopping {name}");
     }
 
     pub(super) fn task_stop_all_runs(&mut self) {
@@ -537,29 +554,23 @@ impl EditorApp {
     pub(super) fn poll_task_runs(&mut self, ctx: &egui::Context) {
         let mut completions: Vec<(u64, TaskRunStatus)> = Vec::new();
         let mut any_running = false;
+        let terminal = &mut self.terminal;
         for run in &mut self.task_center.runner.runs {
             if !run.status.is_running() {
                 continue;
             }
             any_running = true;
             let mut finished: Option<Option<i32>> = None;
-            let mut errors: Vec<String> = Vec::new();
-            loop {
-                let event = run.control.as_ref().and_then(|control| control.try_recv());
-                let Some(event) = event else {
-                    break;
-                };
-                match event {
-                    TaskProcessEvent::Output(text) => run.ingest_output(&text),
-                    TaskProcessEvent::Error(error) => errors.push(error),
-                    TaskProcessEvent::Finished(code) => {
-                        finished = Some(code);
-                        break;
-                    }
+            if let Some(session_id) = run.terminal_session {
+                let update = terminal.poll_task_session(session_id);
+                if !update.output.is_empty() {
+                    run.ingest_output(&update.output);
                 }
-            }
-            for error in errors {
-                run.ingest_output(&format!("[task error] {error}\n"));
+                if let Some(code) = update.finished {
+                    finished = Some(code);
+                }
+            } else {
+                finished = Some(None);
             }
             if let Some(code) = finished {
                 run.flush_pending_line();
@@ -572,7 +583,6 @@ impl EditorApp {
                     TaskRunStatus::Failed(code.unwrap_or(-1))
                 };
                 run.status = status;
-                run.control = None;
                 completions.push((run.id, status));
             }
         }
@@ -597,6 +607,9 @@ impl EditorApp {
                 break;
             };
             let removed = self.task_center.runner.runs.remove(index);
+            if let Some(session_id) = removed.terminal_session {
+                self.terminal.close_session_by_id(session_id);
+            }
             if self.task_center.selected_run == Some(removed.id) {
                 self.task_center.selected_run = self
                     .task_center

@@ -1,8 +1,7 @@
 use super::*;
 use crate::settings::{RunConfiguration, TaskDefinition};
 use crate::tasks::{
-    ProblemMatcherEngine, TaskDiagnostic, TaskProcessControl, TaskRunStatus, TaskVariableContext,
-    detect_tasks,
+    ProblemMatcherEngine, TaskDiagnostic, TaskRunStatus, TaskVariableContext, detect_tasks,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -161,7 +160,7 @@ pub(super) struct TaskRun {
     pub output: String,
     pub diagnostics: Vec<TaskDiagnostic>,
     pub matcher_name: String,
-    pub control: Option<TaskProcessControl>,
+    pub terminal_session: Option<u64>,
     pub started: Instant,
     pub duration_ms: u64,
     pub started_unix: u64,

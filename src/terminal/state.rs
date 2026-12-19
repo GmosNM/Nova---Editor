@@ -786,6 +786,90 @@ impl Terminal {
         response
     }
 
+    pub fn start_task_session(&mut self, spec: TerminalTaskSpec) -> Result<u64, String> {
+        let directory = std::fs::canonicalize(&spec.directory)
+            .map_err(|error| format!("Could not resolve task directory: {error}"))?;
+        if !directory.is_dir() {
+            return Err("Task working directory is not a folder".into());
+        }
+        let mut config = self.shell_config.clone();
+        config.shell = TerminalShell::Custom;
+        config.custom_command.clear();
+        config.default_profile = "task".into();
+        config.profiles = vec![TerminalProfile {
+            id: "task".into(),
+            name: spec.title.clone(),
+            shell: TerminalShell::Custom,
+            custom_command: spec.command_line,
+            env: spec.env,
+            ..TerminalProfile::default()
+        }];
+        config.shell_integration = false;
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        let mut session = PtySession::new_with_profile_wake(
+            id,
+            Some(directory),
+            &config,
+            None,
+            self.repaint_wake.clone(),
+        );
+        if !session.alive {
+            return Err("Could not start the task terminal".into());
+        }
+        session.title = spec.title;
+        session.shell_label = spec.shell_label.clone();
+        session.profile_name = spec.shell_label;
+        session.task_mode = true;
+        session.task_output_next_row = 0;
+        session.task_finished_reported = false;
+        self.pty_sessions.push(session);
+        self.active_session = Some(id);
+        self.open = true;
+        self.input_focused = false;
+        self.focus_pending = true;
+        Ok(id)
+    }
+
+    pub fn poll_task_session(&mut self, session_id: u64) -> TerminalTaskUpdate {
+        let Some(session) = self
+            .pty_sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+        else {
+            return TerminalTaskUpdate {
+                output: String::new(),
+                finished: Some(None),
+            };
+        };
+        if !session.task_mode {
+            return TerminalTaskUpdate {
+                output: String::new(),
+                finished: Some(None),
+            };
+        }
+        let _ = session.poll_results();
+        let finished_now = !session.alive && !session.task_finished_reported;
+        let output = session.take_task_output(finished_now);
+        let finished = if finished_now {
+            session.task_finished_reported = true;
+            Some(session.last_exit_code)
+        } else {
+            None
+        };
+        TerminalTaskUpdate { output, finished }
+    }
+
+    pub fn stop_task_session(&mut self, session_id: u64) {
+        if let Some(session) = self
+            .pty_sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+        {
+            let _ = session.sender.send(pty::PtyRequest::Shutdown);
+        }
+    }
+
     pub fn run_in_new_session(&mut self, directory: &Path, command: &str) -> Result<(), String> {
         let directory = std::fs::canonicalize(directory).map_err(|error| error.to_string())?;
         if !directory.is_dir() {
