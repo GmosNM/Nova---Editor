@@ -35,6 +35,7 @@ pub(super) enum Action {
     Recent,
     Diagnostics,
     Git,
+    GitWorkbench,
     Run,
     Test,
     Settings,
@@ -174,6 +175,7 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "recent", label: "File: Recent files and workspaces", default_shortcut: "", scope: Global, action: Action::Recent },
         CommandDef { id: "diagnostics", label: "View: Problems (Workspace diagnostics)", default_shortcut: "", scope: Global, action: Action::Diagnostics },
         CommandDef { id: "git", label: "Git: Status, diff and stage", default_shortcut: "", scope: Global, action: Action::Git },
+        CommandDef { id: "git_workbench", label: "Git: Open workbench (sync, conflicts, history, branches, stash, worktrees)", default_shortcut: "", scope: Global, action: Action::GitWorkbench },
         CommandDef { id: "project_run", label: "Project: Run", default_shortcut: "Ctrl+Shift+R", scope: Global, action: Action::Run },
         CommandDef { id: "project_test", label: "Project: Test", default_shortcut: "Ctrl+Shift+T", scope: Global, action: Action::Test },
         CommandDef { id: "settings", label: "Editor: Settings", default_shortcut: "", scope: Global, action: Action::Settings },
@@ -736,6 +738,7 @@ impl EditorApp {
                 Action::Recent => self.recent_open = true,
                 Action::Diagnostics => self.diagnostics_open = true,
                 Action::Git => self.open_git_panel(ctx),
+                Action::GitWorkbench => self.open_git_workbench(ctx),
                 Action::Run => self.run_project(false),
                 Action::Test => self.run_project(true),
                 Action::Settings => {

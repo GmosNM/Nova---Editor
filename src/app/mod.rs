@@ -38,8 +38,12 @@ mod v02_tests;
 mod v03_tests;
 #[cfg(test)]
 mod v04_tests;
+#[cfg(test)]
+mod v05_tests;
 mod v03;
 mod v04;
+mod v05;
+mod v05_ui;
 
 use self::editing::clamp_document_cursor;
 use self::editing_tools::{ActiveSnippet, SelectionSnapshot};
@@ -466,6 +470,7 @@ struct EditorApp {
     git_panel: git::GitPanel,
     git_overview: git::GitOverview,
     git_push: git::PushState,
+    git_workbench: v05_ui::GitWorkbench,
     commands: commands::CommandPalette,
     rename_open: bool,
     rename_name: String,
@@ -649,6 +654,7 @@ impl EditorApp {
             problems_workspace_scope: true,
             format_on_save_pending: None,
             config: config.clone(),
+            git_workbench: v05_ui::GitWorkbench::new(config_dir.as_deref()),
             config_dir,
             palette,
             last_autosave: Instant::now(),
@@ -1140,6 +1146,8 @@ impl EditorApp {
             || self.commands.open
             || self.git_panel.open
             || self.git_push_confirmation_open()
+            || self.git_workbench.open
+            || self.git_workbench.confirmation_open()
             || shortcut_pressed(ctx, &self.shortcut_for_id("command_palette"))
             || shortcut_pressed(ctx, &self.shortcut_for_id("project_run"))
             || shortcut_pressed(ctx, &self.shortcut_for_id("project_test"))

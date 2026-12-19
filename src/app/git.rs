@@ -111,6 +111,7 @@ enum GitPanelAction {
     Diff { entry: GitEntry, staged: bool },
     Resolve { path: String, choice: ConflictChoice },
     Open(PathBuf),
+    OpenWorkbench,
 }
 
 #[derive(Default)]
@@ -1320,6 +1321,7 @@ impl EditorApp {
         if response.clicked() {
             self.open_git_panel(ctx);
         }
+        self.show_inline_blame_button(ui, ctx);
     }
 
     pub(super) fn git_push_confirmation_open(&self) -> bool {
@@ -1721,6 +1723,10 @@ impl EditorApp {
             return;
         };
         match action {
+            GitPanelAction::OpenWorkbench => {
+                self.git_panel.open = false;
+                self.open_git_workbench(ctx);
+            }
             GitPanelAction::Refresh => {
                 self.git_panel.error = None;
                 self.git_panel.diff.clear();
@@ -1898,6 +1904,20 @@ impl EditorApp {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             status_mode_badge(ui, status_label, status_color);
+                            if dialog_small_button(
+                                ui,
+                                "Workbench",
+                                DialogButtonKind::Secondary,
+                                !busy,
+                                &palette,
+                            )
+                            .on_hover_text(
+                                "Open sync, conflict merging, commit, branch, tag, stash, history, worktree, and repository tools",
+                            )
+                            .clicked()
+                            {
+                                action = Some(GitPanelAction::OpenWorkbench);
+                            }
                         },
                     );
                 });

@@ -141,6 +141,7 @@ impl eframe::App for EditorApp {
         self.poll_git_panel(&ctx);
         self.poll_git_overview(&ctx);
         self.poll_git_push();
+        self.poll_git_workbench(&ctx);
         self.autosave_if_due();
         self.poll_external_changes();
         let dropped_paths: Vec<PathBuf> = ctx.input(|input| {
@@ -301,6 +302,8 @@ impl eframe::App for EditorApp {
             || self.explorer.operation_open()
             || self.git_panel.open
             || self.git_push_confirmation_open()
+            || self.git_workbench.open
+            || self.git_workbench.confirmation_open()
             || self.quick_open_open
             || self.find_files_open
             || self.rename_open
@@ -1230,6 +1233,9 @@ impl eframe::App for EditorApp {
         }
         if self.git_push_confirmation_open() {
             self.show_push_dialog(&ctx);
+        }
+        if self.git_workbench.open {
+            self.show_git_workbench_ui(&ctx);
         }
         if self.rename_open {
             self.show_rename(&ctx);
