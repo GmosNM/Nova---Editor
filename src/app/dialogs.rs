@@ -2796,7 +2796,15 @@ impl EditorApp {
             .to_owned();
         } else {
             self.action_snapshot = None;
-            self.status = "This action requires an active language server".to_owned();
+            self.status = if format
+                && self.lsp.has_active_document()
+                && self.lsp.capabilities().enabled_feature_count() > 0
+                && !self.lsp.capabilities().formatting
+            {
+                "Formatting is not supported by the active language server".to_owned()
+            } else {
+                "This action requires an active language server".to_owned()
+            };
         }
     }
 

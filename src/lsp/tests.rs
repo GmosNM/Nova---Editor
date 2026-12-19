@@ -457,6 +457,56 @@ fn code_actions_preserve_edit_and_report_unsupported_commands() {
 }
 
 #[test]
+fn formatting_requests_respect_advertised_capabilities() {
+    let mut client = LspClient::default();
+    let (commands, receiver) = mpsc::channel();
+    client.uri = Some("file:///C:/test.rs".into());
+    client.sender = Some(commands);
+    client.capabilities = ServerCapabilities {
+        completion: true,
+        ..ServerCapabilities::default()
+    };
+    assert!(!client.request_format());
+    assert!(!client.request_format_range(
+        Position::default(),
+        Position { line: 0, character: 1 },
+        4,
+    ));
+    assert!(receiver.try_recv().is_err());
+    client.capabilities.formatting = true;
+    assert!(client.request_format());
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(ClientCommand::Format { .. })
+    ));
+}
+
+#[test]
+fn formatting_method_not_found_is_treated_as_no_changes() {
+    let mut client = LspClient::default();
+    let (commands, _commands_receiver) = mpsc::channel();
+    let (events, receiver) = mpsc::channel();
+    client.uri = Some("file:///C:/test.rs".into());
+    client.sender = Some(commands);
+    client.receiver = Some(receiver);
+    for response in [
+        json!({"error":{"code":-32601,"message":"Unhandled method textDocument/formatting"}}),
+        json!({"error":{"code":-32603,"message":"Unhandled method textDocument/formatting"}}),
+    ] {
+        assert!(client.request_format());
+        let token = client.action_token;
+        let version = client.version;
+        handle_response(
+            PendingRequest::Format("file:///C:/test.rs".into(), token, version),
+            &response,
+            &events,
+        );
+        client.poll();
+        assert!(client.take_format().unwrap().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn formatting_response_parses_edits_and_rejects_stale_results() {
     let mut client = LspClient::default();
     let (commands, _receiver) = mpsc::channel();

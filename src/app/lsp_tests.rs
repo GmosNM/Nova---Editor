@@ -1587,6 +1587,27 @@ fn fixture_diagnostics_panel_terminal_restart_clear_and_language_status() {
 }
 
 #[test]
+fn format_action_reports_unsupported_language_server_capabilities() {
+    let base = temp_dir("unsupported-format");
+    let config_dir = base.join("config");
+    let mut editor = editor_with_dir(&config_dir);
+    let _commands = editor.lsp.signature_connection_for_test();
+    editor.lsp.set_capabilities_for_test(lsp::ServerCapabilities {
+        completion: true,
+        ..Default::default()
+    });
+    editor.request_editor_action(true);
+    assert_eq!(
+        editor.status,
+        "Formatting is not supported by the active language server"
+    );
+    assert!(editor.action_snapshot.is_none());
+    assert!(editor.format_on_save_pending.is_none());
+    drop(editor);
+    cleanup(&base);
+}
+
+#[test]
 fn server_actions_require_an_active_language_server() {
     let base = temp_dir("no-server-actions");
     let config_dir = base.join("config");

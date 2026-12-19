@@ -741,8 +741,9 @@ fn merge_json(target: &mut Value, source: &Value) {
 }
 
 pub(super) fn handle_response(request: PendingRequest, message: &Value, events: &impl EventSink) {
-    if let Some(error) = message.get("error") {
-        let error = error_message(error);
+    if let Some(error_value) = message.get("error") {
+        let method_not_found = error_is_method_not_found(error_value);
+        let error = error_message(error_value);
         match request {
             PendingRequest::Rename(uri, token, version) => {
                 let _ = events.send(ClientEvent::Rename {
@@ -761,11 +762,16 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
                 });
             }
             PendingRequest::Format(uri, token, version) => {
+                let result = if method_not_found {
+                    Ok(Vec::new())
+                } else {
+                    Err(error)
+                };
                 let _ = events.send(ClientEvent::Format {
                     uri,
                     token,
                     version,
-                    result: Err(error),
+                    result,
                 });
             }
             PendingRequest::OrganizeImports(uri, token, version) => {
@@ -1630,4 +1636,12 @@ pub(super) fn error_message(value: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("language server request failed")
         .to_owned()
+}
+
+fn error_is_method_not_found(value: &Value) -> bool {
+    value.get("code").and_then(Value::as_i64) == Some(-32601)
+        || value
+            .get("message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| message.starts_with("Unhandled method textDocument/"))
 }

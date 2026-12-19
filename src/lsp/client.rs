@@ -129,6 +129,11 @@ impl LspClient {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_capabilities_for_test(&mut self, capabilities: ServerCapabilities) {
+        self.capabilities = capabilities;
+    }
+
+    #[cfg(test)]
     pub(crate) fn signature_connection_for_test(&mut self) -> impl Sized + use<> {
         let (sender, receiver) = mpsc::channel::<ClientCommand>();
         self.uri = Some("file:///C:/test.rs".to_owned());
@@ -666,6 +671,11 @@ impl LspClient {
 
     pub fn request_format_with_tab_size(&mut self, tab_size: u32) -> bool {
         if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        if !self.capabilities.supports("formatting")
+            && self.capabilities.enabled_feature_count() > 0
+        {
             return false;
         }
         self.action_token += 1;
