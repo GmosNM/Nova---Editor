@@ -37,6 +37,7 @@ impl EditorApp {
         match open_result {
             Ok(_) => {
                 self.reset_search_for_active_document();
+                self.lsp_document_sync_needed = true;
                 self.row = (location.position.line as usize).min(self.lines.len() - 1);
                 self.col =
                     utf16_column_to_char_index(&self.lines[self.row], location.position.character);

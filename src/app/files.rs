@@ -161,6 +161,7 @@ impl EditorApp {
                 self.adopt_active_tab_in_split();
                 self.focus_initialized = false;
                 self.reset_search_for_active_document();
+                self.lsp_document_sync_needed = true;
                 if let Some(path) = self.file.clone() {
                     self.status = format!("Opened {}", path.display());
                     remember_recent(&mut self.recent_files, path);
@@ -241,7 +242,7 @@ impl EditorApp {
                 self.find_file_results.clear();
                 self.replace_files.preview = None;
                 if !was_empty {
-                    self.sync_lsp_document();
+                    self.lsp_document_sync_needed = true;
                 }
                 self.status = format!("Added workspace folder: {}", path.display());
             }
@@ -276,7 +277,7 @@ impl EditorApp {
         if !roots.is_empty() {
             self.close_unmodified_tabs_outside(&roots);
         } else {
-            self.sync_lsp_document();
+            self.lsp_document_sync_needed = true;
         }
         self.status = format!("Removed workspace folder: {}", path.display());
     }
@@ -319,6 +320,7 @@ impl EditorApp {
         }
         if closed_any {
             self.repair_split_after_tab_close();
+            self.lsp_document_sync_needed = true;
         }
         self.focus_initialized = false;
         self.reset_search_for_active_document();
@@ -329,12 +331,17 @@ impl EditorApp {
         self.tabs.new_tab();
         self.load_active_syntax_state();
         self.adopt_active_tab_in_split();
+        self.lsp_document_sync_needed = true;
         self.focus_initialized = false;
         self.reset_search_for_active_document();
     }
 
     pub(super) fn close_active_tab(&mut self) {
         self.close_tab(self.tabs.active_index());
+    }
+
+    pub(super) fn close_active_tab_discarding(&mut self) {
+        self.close_tab_with_choice(self.tabs.active_index(), CloseChoice::Discard);
     }
 
     pub(super) fn close_tab(&mut self, index: usize) {
@@ -411,6 +418,7 @@ impl EditorApp {
         }
         self.load_active_syntax_state();
         self.repair_split_after_tab_close();
+        self.lsp_document_sync_needed = true;
         self.status = "Closed tab".to_owned();
         self.focus_initialized = false;
         self.reset_search_for_active_document();
@@ -493,7 +501,11 @@ impl EditorApp {
                 self.disk_content = Some(content);
                 self.modified = false;
                 self.syntax_dirty = true;
-                self.sync_lsp_document();
+                if self.lsp.has_active_document() {
+                    self.sync_lsp_document();
+                } else {
+                    self.lsp_document_sync_needed = true;
+                }
                 self.diagnostics_dirty = false;
                 self.diagnostics_ready = None;
                 self.lsp.save_document();
@@ -718,6 +730,7 @@ impl EditorApp {
                             document.row = saved.row;
                             document.col = saved.col;
                             document.scroll_row = saved.scroll_row;
+                            document.display_scroll_row = saved.scroll_row as f32;
                             document.scroll_col = saved.scroll_col;
                         }
                         continue;
@@ -736,6 +749,7 @@ impl EditorApp {
                                     recovered.row = saved.row;
                                     recovered.col = saved.col;
                                     recovered.scroll_row = saved.scroll_row;
+                                    recovered.display_scroll_row = saved.scroll_row as f32;
                                     recovered.scroll_col = saved.scroll_col;
                                     recovered
                                 }
@@ -762,6 +776,7 @@ impl EditorApp {
                         document.row = saved.row;
                         document.col = saved.col;
                         document.scroll_row = saved.scroll_row;
+                        document.display_scroll_row = saved.scroll_row as f32;
                         document.scroll_col = saved.scroll_col;
                         document
                     }

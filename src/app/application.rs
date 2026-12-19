@@ -3,6 +3,7 @@ use super::*;
 impl eframe::App for EditorApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
+        self.flush_lsp_document_sync();
         self.poll_ai_chat();
         self.poll_ai_validation();
         self.poll_ai_run();
@@ -350,6 +351,7 @@ impl eframe::App for EditorApp {
             self.adopt_active_tab_in_split();
             self.focus_initialized = false;
             self.reset_search_for_active_document();
+            self.lsp_document_sync_needed = true;
         }
         if self.search.open && ctx.input(|input| input.key_pressed(Key::Escape)) {
             self.close_search();
@@ -518,14 +520,7 @@ impl eframe::App for EditorApp {
                                     response = response.on_hover_text(&item.description);
                                 }
                                 if response.clicked() && self.activate_split_tab(index) {
-                                    if let Some(split) = &mut self.split {
-                                        let id = self.tabs.active().recovery_name.clone();
-                                        if split.active_left {
-                                            split.left = id;
-                                        } else {
-                                            split.right = id;
-                                        }
-                                    }
+                                    self.adopt_active_tab_in_split();
                                     self.focus_initialized = false;
                                     self.reset_search_for_active_document();
                                 }
@@ -851,6 +846,7 @@ impl eframe::App for EditorApp {
                 });
             });
 
+        self.flush_lsp_document_sync();
         let editor_width = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.palette.bg))
             .show(root_ui, |ui| {
@@ -865,12 +861,10 @@ impl eframe::App for EditorApp {
                     });
                 } else if self.reviewing_ai_change() {
                     self.show_ai_review(ui);
+                } else if self.split.is_some() {
+                    self.show_split_editor(ui, &ctx);
                 } else {
-                    if self.split.is_some() {
-                        self.show_split_editor(ui, &ctx);
-                    } else {
-                        self.show_active_document(ui, &ctx);
-                    }
+                    self.show_active_document(ui, &ctx);
                 }
             })
             .response

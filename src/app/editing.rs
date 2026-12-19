@@ -23,13 +23,29 @@ pub(super) fn clamp_document_cursor(document: &mut Document) {
     });
     document.extra_cursors.sort();
     document.extra_cursors.dedup();
+    let line_count = document.lines.len();
+    document.extra_selections.retain_mut(|(start, end)| {
+        for position in [&mut *start, &mut *end] {
+            position.row = position.row.min(line_count.saturating_sub(1));
+            position.col = grapheme_boundary_at_or_before(
+                &document.lines[position.row],
+                position.col,
+            );
+        }
+        if start > end {
+            std::mem::swap(start, end);
+        }
+        start != end
+    });
+    document.extra_selections.sort();
+    document.extra_selections.dedup();
 }
 
-struct CursorEdit {
-    start: CursorPosition,
-    end: CursorPosition,
-    text: String,
-    primary: bool,
+pub(super) struct CursorEdit {
+    pub start: CursorPosition,
+    pub end: CursorPosition,
+    pub text: String,
+    pub primary: bool,
 }
 
 pub(super) fn normalized_cursor_position(
@@ -101,13 +117,13 @@ fn step_cursor_position(
     normalized_cursor_position(position, lines, mode)
 }
 
-fn byte_offset_at_col(line: &str, col: usize) -> usize {
+pub(super) fn byte_offset_at_col(line: &str, col: usize) -> usize {
     line.char_indices()
         .nth(col)
         .map_or(line.len(), |(index, _)| index)
 }
 
-fn splice_text_at(
+pub(super) fn splice_text_at(
     lines: &mut Vec<String>,
     start: CursorPosition,
     end: CursorPosition,
@@ -137,7 +153,7 @@ fn splice_text_at(
     CursorPosition { row, col }
 }
 
-fn apply_cursor_edits(
+pub(super) fn apply_cursor_edits(
     lines: &mut Vec<String>,
     mut edits: Vec<CursorEdit>,
 ) -> (Option<CursorPosition>, Vec<CursorPosition>) {
@@ -235,15 +251,11 @@ impl EditorApp {
             .unwrap_or((self.row, self.row))
     }
 
-    pub(super) fn selected_text(&self) -> Option<String> {
-        if let Some((start, end)) = self.visual_line_range() {
-            return Some(self.lines[start..=end].join("\n"));
-        }
-        let (start, end) = self.selection_range()?;
+    pub(super) fn selection_text_range(&self, start: CursorPosition, end: CursorPosition) -> String {
         let start_byte = self.byte_index(start.row, start.col);
         let end_byte = self.byte_index(end.row, end.col);
         if start.row == end.row {
-            return Some(self.lines[start.row][start_byte..end_byte].to_owned());
+            return self.lines[start.row][start_byte..end_byte].to_owned();
         }
         let mut text = String::new();
         text.push_str(&self.lines[start.row][start_byte..]);
@@ -253,10 +265,42 @@ impl EditorApp {
         }
         text.push('\n');
         text.push_str(&self.lines[end.row][..end_byte]);
-        Some(text)
+        text
+    }
+
+    pub(super) fn selected_text(&self) -> Option<String> {
+        if self.box_selection.is_some() {
+            return self.box_selected_text();
+        }
+        if let Some((start, end)) = self.visual_line_range() {
+            return Some(self.lines[start..=end].join("\n"));
+        }
+        let primary = self.selection_range()?;
+        let mut texts = vec![self.selection_text_range(primary.0, primary.1)];
+        for &(start, end) in &self.extra_selections {
+            texts.push(self.selection_text_range(start, end));
+        }
+        Some(texts.join("\n"))
     }
 
     pub(super) fn cut_selection(&mut self) -> Option<String> {
+        if self.box_selection.is_some() {
+            let text = self.box_selected_text();
+            self.edit_box_selection(None);
+            if let Some(text) = text.as_ref() {
+                self.yank = text.clone();
+            }
+            return text;
+        }
+        if !self.extra_selections.is_empty() {
+            let text = self.selected_text()?;
+            self.record_undo();
+            self.delete_multi_selections();
+            self.undo_group_active = false;
+            self.changed();
+            self.yank = text.clone();
+            return Some(text);
+        }
         if let Some((start, end)) = self.visual_line_range() {
             self.record_undo();
             let text = self.lines[start..=end].join("\n");
@@ -284,12 +328,15 @@ impl EditorApp {
     }
 
     pub(super) fn add_extra_cursor(&mut self, position: CursorPosition) {
+        self.selection_history.clear();
         let primary = self.cursor_position();
         if position == primary || self.extra_cursors.contains(&position) {
             return;
         }
         self.extra_cursors.push(position);
         self.extra_cursors.sort();
+        self.extra_selections.clear();
+        self.box_selection = None;
         self.selection_anchor = None;
     }
 
@@ -318,6 +365,8 @@ impl EditorApp {
 
     pub(super) fn clear_extra_cursors(&mut self) {
         self.extra_cursors.clear();
+        self.extra_selections.clear();
+        self.box_selection = None;
     }
 
     pub(super) fn insert_text_at_cursors(&mut self, text: &str) {
@@ -531,8 +580,12 @@ impl EditorApp {
     }
 
     pub(super) fn select_all(&mut self) {
+        self.selection_history.clear();
         self.lsp.close_completion();
+        self.cancel_snippet();
         self.extra_cursors.clear();
+        self.extra_selections.clear();
+        self.box_selection = None;
         self.selection_anchor = Some(CursorPosition { row: 0, col: 0 });
         self.row = self.lines.len().saturating_sub(1);
         self.col = self.line_len(self.row);
@@ -549,6 +602,17 @@ impl EditorApp {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         if self.mode == Mode::Command {
             self.command.push_str(&normalized);
+            return;
+        }
+        if self.box_selection.is_some() {
+            self.edit_box_selection(Some(&normalized));
+            return;
+        }
+        if !self.extra_selections.is_empty() {
+            self.record_undo();
+            self.insert_text_multi(&normalized);
+            self.undo_group_active = false;
+            self.changed();
             return;
         }
         if let Some((start, end)) = self.visual_line_range() {
@@ -641,47 +705,8 @@ impl EditorApp {
         self.changed();
     }
 
-    pub(super) fn toggle_comment(&mut self) {
-        let (start, end) = self.selected_line_range();
-        let extension = self.file.as_ref().and_then(|path| path.extension());
-        let marker = match extension.and_then(|extension| extension.to_str()) {
-            Some("py" | "pyi" | "sh" | "bash" | "yml" | "yaml" | "toml" | "rb") => "#",
-            Some("sql") => "--",
-            _ => "//",
-        };
-        let mut saw_comment = false;
-        let all_commented = (start..=end).all(|row| {
-            let line = self.lines[row].trim_start();
-            if line.is_empty() {
-                return true;
-            }
-            saw_comment |= line.starts_with(marker);
-            line.starts_with(marker)
-        }) && saw_comment;
-        self.record_undo();
-        for row in start..=end {
-            let line = &mut self.lines[row];
-            if all_commented {
-                if let Some(index) = line.find(marker) {
-                    if line[..index].trim().is_empty() {
-                        let end_marker = index + marker.len();
-                        let remove_end = if line[end_marker..].starts_with(' ') {
-                            end_marker + 1
-                        } else {
-                            end_marker
-                        };
-                        line.replace_range(index..remove_end, "");
-                    }
-                }
-            } else {
-                let indent = line.len() - line.trim_start().len();
-                line.insert_str(indent, &format!("{marker} "));
-            }
-        }
-        self.changed();
-    }
-
     pub(super) fn remove_selection(&mut self) -> bool {
+        self.selection_history.clear();
         let Some((start, end)) = self.selection_range() else {
             self.selection_anchor = None;
             return false;
@@ -695,6 +720,8 @@ impl EditorApp {
         self.row = start.row;
         self.col = start.col;
         self.selection_anchor = None;
+        self.extra_selections.clear();
+        self.box_selection = None;
         self.clamp_cursor();
         true
     }
@@ -713,6 +740,17 @@ impl EditorApp {
 
     pub(super) fn insert_text(&mut self, text: &str) {
         if text.is_empty() {
+            return;
+        }
+        if self.mode == Mode::Insert && self.box_selection.is_some() {
+            self.edit_box_selection(Some(text));
+            return;
+        }
+        if self.mode == Mode::Insert && !self.extra_selections.is_empty() {
+            self.record_undo();
+            self.insert_text_multi(text);
+            self.undo_group_active = false;
+            self.changed();
             return;
         }
         if !self.extra_cursors.is_empty() && self.mode == Mode::Insert {
@@ -800,6 +838,17 @@ impl EditorApp {
     }
 
     pub(super) fn backspace(&mut self) {
+        if self.box_selection.is_some() {
+            self.edit_box_selection(None);
+            return;
+        }
+        if !self.extra_selections.is_empty() {
+            self.record_undo();
+            self.delete_multi_selections();
+            self.undo_group_active = false;
+            self.changed();
+            return;
+        }
         if !self.extra_cursors.is_empty() {
             self.backspace_at_cursors();
             return;
@@ -854,6 +903,17 @@ impl EditorApp {
     }
 
     pub(super) fn delete_char(&mut self) {
+        if self.box_selection.is_some() {
+            self.edit_box_selection(None);
+            return;
+        }
+        if !self.extra_selections.is_empty() {
+            self.record_undo();
+            self.delete_multi_selections();
+            self.undo_group_active = false;
+            self.changed();
+            return;
+        }
         if !self.extra_cursors.is_empty() {
             self.delete_at_cursors();
             return;
@@ -977,6 +1037,10 @@ impl EditorApp {
         modifiers: egui::Modifiers,
         extend_selection: bool,
     ) {
+        if self.box_selection.is_some() {
+            self.box_selection = None;
+        }
+        self.extra_selections.clear();
         if extend_selection {
             if self.selection_anchor.is_none() {
                 self.selection_anchor = Some(self.cursor_position());
@@ -1102,6 +1166,9 @@ impl EditorApp {
             self.row = snapshot.row;
             self.col = snapshot.col;
             self.extra_cursors.clear();
+            self.extra_selections.clear();
+            self.box_selection = None;
+            self.cancel_snippet();
             self.undo_group_active = false;
             self.changed();
             self.status = "Undo".to_owned();
@@ -1117,6 +1184,9 @@ impl EditorApp {
             self.row = snapshot.row;
             self.col = snapshot.col;
             self.extra_cursors.clear();
+            self.extra_selections.clear();
+            self.box_selection = None;
+            self.cancel_snippet();
             self.undo_group_active = false;
             self.changed();
             self.status = "Redo".to_owned();

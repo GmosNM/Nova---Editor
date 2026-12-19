@@ -234,6 +234,8 @@ impl EditorApp {
                     self.row = line - 1;
                     self.col = 0;
                     self.scroll_row = self.row;
+                    self.display_scroll_row = self.row as f32;
+                    self.wheel_scroll_remainder = 0.0;
                     self.scroll_col = 0;
                     self.selection_anchor = None;
                     self.status = format!("Line {line}");
@@ -451,9 +453,13 @@ impl EditorApp {
                 Ok(_) => {
                     self.adopt_active_tab_in_split();
                     self.reset_search_for_active_document();
+                    self.lsp_document_sync_needed = true;
+                    self.focus_initialized = false;
                     self.row = (line as usize).min(self.lines.len() - 1);
                     self.col = utf16_column_to_char_index(&self.lines[self.row], col);
                     self.scroll_row = self.row;
+                    self.display_scroll_row = self.row as f32;
+                    self.wheel_scroll_remainder = 0.0;
                     self.scroll_col = 0;
                     self.editor_focus_pending = true;
                     visible = false;
@@ -509,6 +515,35 @@ impl EditorApp {
                     );
                     ui.checkbox(&mut self.settings_draft.inlay_hints, "Inlay hints");
                     ui.checkbox(&mut self.settings_draft.vim_mode, "Vim editing mode");
+                    ui.separator();
+                    ui.label(RichText::new("Editor appearance and motion").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.settings_draft.breadcrumbs, "Breadcrumbs");
+                        ui.checkbox(&mut self.settings_draft.indent_guides, "Indentation guides");
+                        ui.checkbox(&mut self.settings_draft.minimap, "Minimap / overview ruler");
+                        ui.checkbox(&mut self.settings_draft.sticky_scroll, "Sticky scroll");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.settings_draft.smooth_scroll, "Smooth scrolling");
+                        ui.checkbox(&mut self.settings_draft.smooth_caret, "Smooth cursor motion");
+                        ui.checkbox(&mut self.settings_draft.cursor_blink, "Blinking cursor");
+                        ui.checkbox(&mut self.settings_draft.reduced_motion, "Reduced motion");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Cursor style");
+                        for style in [
+                            settings::CursorStyle::Block,
+                            settings::CursorStyle::Line,
+                            settings::CursorStyle::Underline,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.settings_draft.cursor_style,
+                                style,
+                                style.label(),
+                            );
+                        }
+                    });
+                    ui.label("Reduced motion disables smooth scrolling, smooth cursor motion and cursor blinking.");
                     ui.separator();
                     ui.label("AI provider");
                     let providers = [

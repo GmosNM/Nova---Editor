@@ -32,6 +32,14 @@ pub struct CursorPosition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoxSelection {
+    pub anchor: CursorPosition,
+    pub cursor: CursorPosition,
+    pub anchor_visual: usize,
+    pub cursor_visual: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineEnding {
     Lf,
     CrLf,
@@ -61,6 +69,8 @@ pub struct Document {
     pub col: usize,
     pub selection_anchor: Option<CursorPosition>,
     pub extra_cursors: Vec<CursorPosition>,
+    pub extra_selections: Vec<(CursorPosition, CursorPosition)>,
+    pub box_selection: Option<BoxSelection>,
     pub file: Option<PathBuf>,
     pub line_ending: LineEnding,
     pub modified: bool,
@@ -73,6 +83,8 @@ pub struct Document {
     pub yank: String,
     pub status: String,
     pub scroll_row: usize,
+    pub display_scroll_row: f32,
+    pub wheel_scroll_remainder: f32,
     pub scroll_col: usize,
     pub undo: Vec<Snapshot>,
     pub redo: Vec<Snapshot>,
@@ -95,6 +107,8 @@ impl Document {
             col: 0,
             selection_anchor: None,
             extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
+            box_selection: None,
             file,
             line_ending,
             modified: false,
@@ -115,6 +129,8 @@ impl Document {
             yank: String::new(),
             status,
             scroll_row: 0,
+            display_scroll_row: 0.0,
+            wheel_scroll_remainder: 0.0,
             scroll_col: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -224,6 +240,17 @@ impl TabManager {
                 col: anchor_col,
             });
         }
+        let line_count = document.lines.len();
+        document.extra_selections.retain_mut(|(start, end)| {
+            for position in [&mut *start, &mut *end] {
+                position.row = position.row.min(line_count.saturating_sub(1));
+                position.col = position.col.min(document.lines[position.row].chars().count());
+            }
+            if start > end {
+                std::mem::swap(start, end);
+            }
+            start != end
+        });
         true
     }
 

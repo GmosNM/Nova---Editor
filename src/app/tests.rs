@@ -342,6 +342,7 @@ fn navigation_reveals_fold_before_following_edit_in_same_input_batch() {
 fn gutter_click_toggles_a_function_fold() {
     let text = "fn main() {\n  work();\n}\nnext();";
     let mut editor = EditorApp::new(Some(PathBuf::from("main.rs")), text.into(), String::new());
+    editor.config.breadcrumbs = false;
     let ctx = egui::Context::default();
     let origin = std::cell::Cell::new(Pos2::ZERO);
     let frame = |editor: &mut EditorApp, events: Vec<egui::Event>| {

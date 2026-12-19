@@ -1,4 +1,6 @@
 use super::*;
+use super::editing_tools::CaseTransform;
+use super::snippets::SnippetTemplate;
 
 #[derive(Default)]
 pub(super) struct CommandPalette {
@@ -44,6 +46,24 @@ enum Action {
     MarkdownPreview,
     SplitEditor,
     AiChat,
+    ExpandSelection,
+    ShrinkSelection,
+    AddNextOccurrence,
+    SelectAllOccurrences,
+    TransformCase(CaseTransform),
+    SortLinesAscending,
+    SortLinesDescending,
+    DeduplicateLines,
+    TrimTrailingWhitespace,
+    TrimWhitespace,
+    JoinLines,
+    SplitLines,
+    ConvertIndentToSpaces,
+    ConvertIndentToTabs,
+    LineEndingLf,
+    LineEndingCrLf,
+    ToggleBlockComment,
+    InsertSnippet(SnippetTemplate),
 }
 
 const ACTIONS: &[(&str, Action)] = &[
@@ -81,7 +101,39 @@ const ACTIONS: &[(&str, Action)] = &[
     ("Markdown: Toggle preview", Action::MarkdownPreview),
     ("Editor: Toggle split", Action::SplitEditor),
     ("AI: Toggle chat", Action::AiChat),
+    ("Selection: Expand selection", Action::ExpandSelection),
+    ("Selection: Shrink selection", Action::ShrinkSelection),
+    ("Selection: Add next occurrence", Action::AddNextOccurrence),
+    ("Selection: Select all occurrences", Action::SelectAllOccurrences),
+    ("Lines: Sort ascending", Action::SortLinesAscending),
+    ("Lines: Sort descending", Action::SortLinesDescending),
+    ("Lines: Remove duplicate lines", Action::DeduplicateLines),
+    ("Lines: Trim trailing whitespace", Action::TrimTrailingWhitespace),
+    ("Lines: Trim leading and trailing whitespace", Action::TrimWhitespace),
+    ("Lines: Join lines", Action::JoinLines),
+    ("Lines: Split lines at commas or semicolons", Action::SplitLines),
+    ("Indentation: Convert to spaces", Action::ConvertIndentToSpaces),
+    ("Indentation: Convert to tabs", Action::ConvertIndentToTabs),
+    ("Line endings: Convert to LF", Action::LineEndingLf),
+    ("Line endings: Convert to CRLF", Action::LineEndingCrLf),
+    ("Editor: Toggle block comment", Action::ToggleBlockComment),
+    ("Editor: Toggle block comment", Action::ToggleBlockComment),
 ];
+
+fn palette_actions() -> Vec<(&'static str, Action)> {
+    let mut actions: Vec<_> = ACTIONS.to_vec();
+    actions.extend(
+        CaseTransform::ALL
+            .iter()
+            .map(|(label, kind)| (*label, Action::TransformCase(*kind))),
+    );
+    actions.extend(
+        SnippetTemplate::ALL
+            .iter()
+            .map(|template| (template.label(), Action::InsertSnippet(*template))),
+    );
+    actions
+}
 
 fn project_command(root: &Path, test: bool) -> Result<&'static str, String> {
     if root.join("Cargo.toml").is_file() {
@@ -228,10 +280,10 @@ impl EditorApp {
     }
 
     pub(super) fn show_command_palette(&mut self, ctx: &egui::Context) {
-        let mut candidates: Vec<_> = ACTIONS
-            .iter()
+        let mut candidates: Vec<_> = palette_actions()
+            .into_iter()
             .filter_map(|(label, action)| {
-                fuzzy_match_score(&self.commands.query, label).map(|score| (score, *label, *action))
+                fuzzy_match_score(&self.commands.query, label).map(|score| (score, label, action))
             })
             .collect();
         candidates.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(right.1)));
@@ -259,26 +311,31 @@ impl EditorApp {
                     .show(ui, |ui| {
                         for (index, (_, label, action)) in candidates.iter().enumerate() {
                             let shortcut = match action {
-                                Action::OpenFile => Some(&self.config.keys.open_file),
-                                Action::OpenWorkspace => Some(&self.config.keys.open_workspace),
-                                Action::QuickOpen => Some(&self.config.keys.quick_open),
-                                Action::FindFiles => Some(&self.config.keys.find_in_files),
-                                Action::Find => Some(&self.config.keys.search),
-                                Action::Save => Some(&self.config.keys.save),
-                                Action::SaveAs => Some(&self.config.keys.save_as),
-                                Action::MarkdownPreview => Some(&self.config.keys.markdown_preview),
-                                Action::SplitEditor => Some(&self.config.keys.split_editor),
-                                Action::NewTab => Some(&self.config.keys.new_tab),
-                                Action::Goto => Some(&self.config.keys.goto_line),
-                                Action::Run => Some(&self.config.keys.project_run),
-                                Action::Test => Some(&self.config.keys.project_test),
-                                Action::Terminal => Some(&self.config.keys.terminal),
-                                Action::Format => Some(&self.config.keys.format_document),
-                                Action::QuickFix => Some(&self.config.keys.quick_fix),
-                                Action::Rename => Some(&self.config.keys.rename_symbol),
-                                Action::References => Some(&self.config.keys.find_references),
-                                Action::Definition => Some(&self.config.keys.definition),
-                                Action::ToggleComment => Some(&self.config.keys.toggle_comment),
+                                Action::OpenFile => Some(self.config.keys.open_file.as_str()),
+                                Action::OpenWorkspace => Some(self.config.keys.open_workspace.as_str()),
+                                Action::QuickOpen => Some(self.config.keys.quick_open.as_str()),
+                                Action::FindFiles => Some(self.config.keys.find_in_files.as_str()),
+                                Action::Find => Some(self.config.keys.search.as_str()),
+                                Action::Save => Some(self.config.keys.save.as_str()),
+                                Action::SaveAs => Some(self.config.keys.save_as.as_str()),
+                                Action::MarkdownPreview => Some(self.config.keys.markdown_preview.as_str()),
+                                Action::SplitEditor => Some(self.config.keys.split_editor.as_str()),
+                                Action::NewTab => Some(self.config.keys.new_tab.as_str()),
+                                Action::Goto => Some(self.config.keys.goto_line.as_str()),
+                                Action::Run => Some(self.config.keys.project_run.as_str()),
+                                Action::Test => Some(self.config.keys.project_test.as_str()),
+                                Action::Terminal => Some(self.config.keys.terminal.as_str()),
+                                Action::Format => Some(self.config.keys.format_document.as_str()),
+                                Action::QuickFix => Some(self.config.keys.quick_fix.as_str()),
+                                Action::Rename => Some(self.config.keys.rename_symbol.as_str()),
+                                Action::References => Some(self.config.keys.find_references.as_str()),
+                                Action::Definition => Some(self.config.keys.definition.as_str()),
+                                Action::ToggleComment => Some(self.config.keys.toggle_comment.as_str()),
+                                Action::ExpandSelection => Some("Shift+Alt+Right"),
+                                Action::ShrinkSelection => Some("Shift+Alt+Left"),
+                                Action::AddNextOccurrence => Some("Ctrl+D"),
+                                Action::SelectAllOccurrences => Some("Ctrl+Shift+L"),
+                                Action::ToggleBlockComment => Some("Shift+Alt+A"),
                                 _ => None,
                             };
                             let display = shortcut.map_or_else(
@@ -361,6 +418,27 @@ impl EditorApp {
                 Action::MarkdownPreview => self.toggle_markdown_preview(),
                 Action::SplitEditor => self.toggle_split_editor(),
                 Action::AiChat => self.toggle_ai_chat(),
+                Action::ExpandSelection => self.expand_selection(),
+                Action::ShrinkSelection => self.shrink_selection(),
+                Action::AddNextOccurrence => self.add_next_occurrence(),
+                Action::SelectAllOccurrences => self.select_all_occurrences(),
+                Action::TransformCase(kind) => self.transform_case(kind),
+                Action::SortLinesAscending => self.sort_selected_lines(false),
+                Action::SortLinesDescending => self.sort_selected_lines(true),
+                Action::DeduplicateLines => self.deduplicate_selected_lines(),
+                Action::TrimTrailingWhitespace => self.trim_selected_lines(false),
+                Action::TrimWhitespace => self.trim_selected_lines(true),
+                Action::JoinLines => self.join_selected_lines(),
+                Action::SplitLines => self.split_selected_lines(),
+                Action::ConvertIndentToSpaces => self.convert_indentation(false),
+                Action::ConvertIndentToTabs => self.convert_indentation(true),
+                Action::LineEndingLf => self.set_line_ending(LineEnding::Lf),
+                Action::LineEndingCrLf => self.set_line_ending(LineEnding::CrLf),
+                Action::ToggleBlockComment => self.toggle_block_comment(),
+                Action::InsertSnippet(template) => {
+                    self.insert_snippet_template(template);
+                    self.editor_focus_pending = true;
+                }
             }
         }
     }

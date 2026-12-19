@@ -22,6 +22,52 @@ impl EditorApp {
             self.select_all();
             return;
         }
+        if key == Key::D && modifiers.ctrl && !modifiers.alt && !modifiers.shift {
+            self.add_next_occurrence();
+            return;
+        }
+        if key == Key::L && modifiers.ctrl && modifiers.shift && !modifiers.alt {
+            self.select_all_occurrences();
+            return;
+        }
+        if key == Key::A && modifiers.shift && modifiers.alt && !modifiers.ctrl {
+            self.toggle_block_comment();
+            return;
+        }
+        if modifiers.shift && modifiers.alt && !modifiers.ctrl {
+            match key {
+                Key::ArrowDown => {
+                    self.extend_box_selection_vertical(1);
+                    return;
+                }
+                Key::ArrowUp => {
+                    self.extend_box_selection_vertical(-1);
+                    return;
+                }
+                Key::ArrowRight if self.box_selection.is_some() => {
+                    self.extend_box_selection_horizontal(1);
+                    return;
+                }
+                Key::ArrowLeft if self.box_selection.is_some() => {
+                    self.extend_box_selection_horizontal(-1);
+                    return;
+                }
+                Key::ArrowRight => {
+                    self.expand_selection();
+                    return;
+                }
+                Key::ArrowLeft => {
+                    self.shrink_selection();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if key == Key::Escape && self.box_selection.is_some() {
+            self.clear_box_selection();
+            self.clamp_cursor();
+            return;
+        }
         if key == Key::C && modifiers.ctrl && modifiers.shift {
             if let Some(text) = self.selected_text() {
                 ctx.copy_text(text);
@@ -36,6 +82,7 @@ impl EditorApp {
         if key == Key::Tab
             && (self.selection_range().is_some() || self.mode == Mode::VisualLine)
             && !modifiers.ctrl
+            && self.active_snippet.is_none()
         {
             self.change_selected_indent(modifiers.shift);
             return;
@@ -136,6 +183,16 @@ impl EditorApp {
         if key == Key::Escape && self.lsp.signature_help_active() {
             self.lsp.clear_signature_help();
             return;
+        }
+        if self.active_snippet.is_some() {
+            if key == Key::Tab && !modifiers.ctrl && !modifiers.alt {
+                self.jump_snippet_stop(!modifiers.shift);
+                return;
+            }
+            if key == Key::Escape && !modifiers.ctrl && !modifiers.alt {
+                self.cancel_snippet();
+                return;
+            }
         }
         if shortcut_matches(key, modifiers, &self.config.keys.search) {
             self.open_search();
@@ -377,11 +434,7 @@ impl EditorApp {
             }
             "q!" | "quit!" => {
                 if self.tabs.len() > 1 {
-                    let closing_id = self.tabs.active().recovery_name.clone();
-                    self.tabs.close(self.tabs.active_index());
-                    self.tab_syntax.remove(&closing_id);
-                    self.focus_initialized = false;
-                    self.reset_search_for_active_document();
+                    self.close_active_tab_discarding();
                 } else {
                     self.force_quit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -390,11 +443,7 @@ impl EditorApp {
             "wq" | "x" => {
                 if self.save_file() {
                     if self.tabs.len() > 1 {
-                        let closing_id = self.tabs.active().recovery_name.clone();
-                        self.tabs.close(self.tabs.active_index());
-                        self.tab_syntax.remove(&closing_id);
-                        self.focus_initialized = false;
-                        self.reset_search_for_active_document();
+                        self.close_active_tab_discarding();
                     } else {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }

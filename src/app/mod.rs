@@ -4,6 +4,7 @@ mod application;
 mod commands;
 mod dialogs;
 mod editing;
+mod editing_tools;
 mod explorer;
 mod files;
 mod git;
@@ -15,6 +16,7 @@ mod lsp_diagnostics;
 mod pickers;
 mod render_helpers;
 mod replace_in_files;
+mod snippets;
 mod split;
 mod storage;
 mod text_helpers;
@@ -27,7 +29,11 @@ mod benchmarks;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod feature_tests;
+
 use self::editing::clamp_document_cursor;
+use self::editing_tools::{ActiveSnippet, SelectionSnapshot};
 use self::lsp_actions::RenamePreview;
 use self::explorer::ExplorerState;
 pub(crate) use self::render_helpers::highlight_color;
@@ -76,7 +82,7 @@ use lsp::{Diagnostic, LspClient, LspStatus, Position as LspPosition};
 use search::SearchState;
 use settings::{EditorConfig, SessionDocument, SessionState, ThemeChoice};
 use syntax::{HighlightKind, HighlightSpan, SyntaxCacheUpdate, SyntaxHighlighter};
-use tabs::{CursorPosition, Document, Mode, Pending, Snapshot, TabManager};
+use tabs::{BoxSelection, CursorPosition, Document, LineEnding, Mode, Pending, Snapshot, TabManager};
 use terminal::Terminal;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -103,6 +109,9 @@ const CHAR_WIDTH: f32 = 9.6;
 const LINE_HEIGHT: f32 = 21.0;
 const WHEEL_SCROLL_MULTIPLIER: f32 = 3.0;
 const GUTTER_WIDTH: f32 = 58.0;
+const MINIMAP_WIDTH: f32 = 64.0;
+const MINIMAP_MIN_VIEWPORT: f32 = 480.0;
+const BREADCRUMB_HEIGHT: f32 = 24.0;
 const MAX_UNDO_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 static NEXT_ATOMIC_SAVE_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -250,6 +259,7 @@ struct EditorApp {
     syntax_refresh_ready: Option<Instant>,
     lsp_change_pending: bool,
     lsp_change_ready: Option<Instant>,
+    lsp_document_sync_needed: bool,
     diagnostics_dirty: bool,
     diagnostics_ready: Option<Instant>,
     large_document_mode: bool,
@@ -324,6 +334,9 @@ struct EditorApp {
     rename_preview: Option<RenamePreview>,
     lsp_setup_open: bool,
     word_wrap: bool,
+    cursor_render_pos: Option<Pos2>,
+    selection_history: Vec<SelectionSnapshot>,
+    active_snippet: Option<ActiveSnippet>,
     ai_chat: ai::AiChatState,
     lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge,
 }
@@ -407,6 +420,7 @@ impl EditorApp {
             syntax_refresh_ready: None,
             lsp_change_pending: false,
             lsp_change_ready: None,
+            lsp_document_sync_needed: false,
             diagnostics_dirty: false,
             diagnostics_ready: None,
             large_document_mode: false,
@@ -422,6 +436,7 @@ impl EditorApp {
             function_folds: Vec::new(),
             wrapped_lines_cache: RefCell::new(None),
             word_wrap: config.word_wrap,
+            cursor_render_pos: None,
             base_config: config.clone(),
             workspace_settings: settings::WorkspaceSettings::default(),
             workspace_settings_draft: settings::WorkspaceSettings::default(),
@@ -481,6 +496,8 @@ impl EditorApp {
             symbols_sent_query: String::new(),
             rename_preview: None,
             lsp_setup_open: false,
+            selection_history: Vec::new(),
+            active_snippet: None,
             ai_chat: ai::AiChatState::default(),
             lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge::default(),
         }
@@ -571,6 +588,7 @@ impl EditorApp {
     }
 
     fn changed(&mut self) {
+        self.sync_active_snippet();
         self.modified = true;
         let active_id = self.tabs.active().recovery_name.clone();
         self.tab_syntax.remove(&active_id);
@@ -676,6 +694,9 @@ impl EditorApp {
         let previous_vim = self.config.vim_mode;
         self.config = self.workspace_settings.apply_to(&self.base_config);
         self.word_wrap = self.config.word_wrap;
+        if !self.config.smooth_scroll || self.config.reduced_motion {
+            self.display_scroll_row = self.scroll_row as f32;
+        }
         self.terminal.set_shell_config(self.config.terminal.clone());
         self.palette = palette_for(self.config.theme);
         if previous_vim != self.config.vim_mode {
@@ -736,6 +757,7 @@ impl EditorApp {
     }
 
     fn sync_lsp_document(&mut self) {
+        self.lsp_document_sync_needed = false;
         if let Some(pending) = self.format_on_save_pending.clone()
             && self.file.as_ref() != Some(&pending)
         {
@@ -773,6 +795,12 @@ impl EditorApp {
                 .open_document(&path, workspace_root.as_deref(), &source, &configuration);
         } else {
             self.lsp.deactivate_document();
+        }
+    }
+
+    fn flush_lsp_document_sync(&mut self) {
+        if self.lsp_document_sync_needed {
+            self.sync_lsp_document();
         }
     }
 
@@ -999,7 +1027,7 @@ impl EditorApp {
         };
         let target = self.search.reset_for_document(&document.lines, cursor);
         self.move_to_search_match(target);
-        self.sync_lsp_document();
+        self.lsp_document_sync_needed = true;
     }
 
     fn navigate_search(&mut self, backwards: bool) {

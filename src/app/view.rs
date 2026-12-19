@@ -1,5 +1,7 @@
 use super::*;
+use super::layout::declaration_scopes;
 use crate::app::editing::normalized_cursor_position;
+use crate::settings::CursorStyle;
 use std::{collections::HashMap, thread};
 
 impl EditorApp {
@@ -10,36 +12,82 @@ impl EditorApp {
         if !self.split_render_inactive {
             self.refresh_syntax_cache();
             self.reveal_folded_cursor();
+            self.animate_scroll(ctx);
+            if self.config.breadcrumbs {
+                self.show_breadcrumbs(ui);
+            }
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.editor_widget_id = Some(response.id);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Editor")
         });
+        let minimap_response = self.editor_minimap_rect(rect).map(|minimap| {
+            ui.interact(
+                minimap,
+                egui::Id::unique(("editor_minimap", self.recovery_name.clone())),
+                Sense::click_and_drag(),
+            )
+        });
+        if let Some(minimap) = &minimap_response
+            && (minimap.clicked() || minimap.dragged())
+            && let Some(pos) = minimap.interact_pointer_pos()
+        {
+            self.scroll_to_minimap(pos.y, rect);
+        }
+        let pointer_in_minimap = ctx
+            .input(|input| input.pointer.hover_pos())
+            .zip(self.editor_minimap_rect(rect))
+            .is_some_and(|(pos, minimap)| minimap.contains(pos));
         let clicked = response.clicked();
+        let wrapped_for_hit = self.wrapped_lines(rect.width());
+        let content_top = self.editor_content_top(rect, &wrapped_for_hit);
+        let click_line_height = self.editor_line_height();
         let fold_row = response.interact_pointer_pos().and_then(|pos| {
-            if pos.x < rect.left() || pos.x >= rect.left() + 18.0 || pos.y < rect.top() + 12.0 {
+            if pos.x < rect.left()
+                || pos.x >= rect.left() + 18.0
+                || pointer_in_minimap
+                || pos.y < content_top
+            {
                 return None;
             }
-            let visual_row = self.scroll_row
-                + ((pos.y - rect.top() - 12.0) / self.editor_line_height()).floor() as usize;
-            let wrapped = self.wrapped_lines(rect.width());
-            wrapped
+            let visual_row = self.visual_row_at_y(
+                pos.y,
+                content_top,
+                click_line_height,
+                wrapped_for_hit.len(),
+            )?;
+            wrapped_for_hit
                 .get(visual_row)
                 .filter(|segment| segment.start_col == 0)
                 .map(|segment| segment.row)
         });
         let clicked_fold = clicked && fold_row.is_some_and(|row| self.toggle_function_fold(row));
-        if response.drag_started() {
+        if response.drag_started() && !pointer_in_minimap {
             response.request_focus();
             if let Some(pos) = response.interact_pointer_pos() {
-                self.begin_mouse_selection(pos, rect);
+                if ctx.input(|input| input.modifiers.alt) {
+                    self.set_cursor_from_pointer(pos, rect);
+                    self.begin_box_selection();
+                } else {
+                    self.box_selection = None;
+                    self.begin_mouse_selection(pos, rect);
+                }
             }
-        } else if response.dragged() {
+        } else if response.dragged() && !pointer_in_minimap {
             if let Some(pos) = response.interact_pointer_pos() {
-                self.extend_mouse_selection(pos, rect);
+                if self.box_selection.is_some() {
+                    let cursor = normalized_cursor_position(
+                        self.cursor_from_pointer(pos, rect),
+                        &self.lines,
+                        self.mode,
+                    );
+                    self.extend_box_selection_to(cursor);
+                } else {
+                    self.extend_mouse_selection(pos, rect);
+                }
             }
-        } else if clicked && !clicked_fold {
+        } else if clicked && !clicked_fold && !pointer_in_minimap {
             response.request_focus();
             let mut active_tab_changed = false;
             if let Some(is_left) = self.split_render_side
@@ -73,6 +121,7 @@ impl EditorApp {
                         &self.lines,
                         self.mode,
                     );
+                    self.box_selection = None;
                     self.selection_anchor = None;
                     if let Some(index) = self
                         .extra_cursors
@@ -102,13 +151,7 @@ impl EditorApp {
             self.focus_initialized = true;
         }
 
-        let wheel = ctx.input(|input| {
-            if response.hovered() {
-                input.smooth_scroll_delta.y
-            } else {
-                0.0
-            }
-        });
+        let wheel = self.wheel_scroll_delta(ctx, response.hovered(), rect.height());
         if wheel != 0.0 {
             self.scroll_by_wheel(wheel, rect.height(), rect.width());
         }
@@ -245,7 +288,6 @@ impl EditorApp {
         }
         self.reveal_folded_cursor();
         let pointer_pos = ctx.input(|input| input.pointer.hover_pos());
-        let wrapped_rows = self.wrapped_lines(rect.width());
         let pointer_over_hover = self
             .hover_popup_rect
             .is_some_and(|rect| pointer_pos.is_some_and(|pos| rect.contains(pos)));
@@ -257,10 +299,20 @@ impl EditorApp {
             && !response.dragged()
             && let Some(pos) = pointer_pos
             && pos.x >= rect.left() + GUTTER_WIDTH
-            && pos.y >= rect.top() + 12.0
-            && (self.scroll_row
-                + ((pos.y - rect.top() - 12.0) / self.editor_line_height()).floor() as usize)
-                < wrapped_rows.len()
+            && !pointer_in_minimap
+            && self
+                .editor_minimap_rect(rect)
+                .is_none_or(|minimap| !minimap.contains(pos))
+            && let hit_wrapped = self.wrapped_lines(rect.width())
+            && let hit_top = self.editor_content_top(rect, &hit_wrapped)
+            && self
+                .visual_row_at_y(
+                    pos.y,
+                    hit_top,
+                    self.editor_line_height(),
+                    hit_wrapped.len(),
+                )
+                .is_some_and(|row| row < hit_wrapped.len())
         {
             Some(self.cursor_from_pointer(pos, rect))
         } else {
@@ -370,9 +422,12 @@ impl EditorApp {
                 as f32
                 + cursor_hint_shift as f32)
                 * char_width;
+        let sticky_offset =
+            self.editor_sticky_rows(&wrapped, self.scroll_row).len() as f32 * line_height;
         let cursor_y = rect.top()
             + 12.0
-            + cursor_visual_row.saturating_sub(self.scroll_row) as f32 * line_height
+            + sticky_offset
+            + (cursor_visual_row as f32 - self.display_scroll_row) * line_height
             + line_height;
         let popup_pos = Pos2::new(
             cursor_x.clamp(screen.left(), (screen.right() - 320.0).max(screen.left())),
@@ -470,6 +525,68 @@ impl EditorApp {
                 &mut self.syntax_highlighter,
                 &self.palette,
             );
+        }
+    }
+
+    pub(super) fn show_breadcrumbs(&mut self, ui: &mut egui::Ui) {
+        let file_label = self
+            .file
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_owned());
+        let mut crumbs: Vec<(usize, String)> = vec![(0, file_label)];
+        crumbs.extend(
+            declaration_scopes(&self.lines, self.row)
+                .into_iter()
+                .map(|scope| (scope.row, scope.label)),
+        );
+        let last = crumbs.len().saturating_sub(1);
+        let mut clicked_row = None;
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), BREADCRUMB_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                let bar_rect = ui.max_rect();
+                ui.painter().rect_filled(bar_rect, 0.0, self.palette.panel);
+                ui.painter().line_segment(
+                    [bar_rect.left_bottom(), bar_rect.right_bottom()],
+                    egui::Stroke::new(1.0, self.palette.border),
+                );
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (index, (row, label)) in crumbs.iter().enumerate() {
+                    if index > 0 {
+                        ui.label(
+                            egui::RichText::new("›")
+                                .color(self.palette.muted)
+                                .size(12.0),
+                        );
+                    }
+                    let color = if index == last {
+                        self.palette.text
+                    } else {
+                        self.palette.muted
+                    };
+                    let button = ui.add(
+                        egui::Button::new(egui::RichText::new(label).color(color).size(12.0))
+                            .frame(false),
+                    );
+                    if button.clicked() {
+                        clicked_row = Some(*row);
+                    }
+                }
+            },
+        );
+        if let Some(row) = clicked_row {
+            self.clear_extra_cursors();
+            self.selection_anchor = None;
+            self.box_selection = None;
+            self.extra_selections.clear();
+            self.row = row.min(self.lines.len().saturating_sub(1));
+            self.col = 0;
+            self.clamp_cursor();
+            self.cursor_follow_pending = true;
+            self.status = format!("Jumped to line {}", self.row + 1);
         }
     }
 
@@ -610,12 +727,28 @@ impl EditorApp {
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, self.palette.bg);
         let text_left = rect.left() + GUTTER_WIDTH;
-        let text_top = rect.top() + 12.0;
         let line_height = self.editor_line_height();
         let char_width = self.editor_char_width();
-        let visible_rows = ((rect.height() - 24.0).max(line_height) / line_height) as usize + 1;
         let font = FontId::monospace(self.editor_font_size());
         let wrapped = self.wrapped_lines(rect.width());
+        let max_scroll = wrapped
+            .len()
+            .saturating_sub(visible_editor_rows_for(rect.height(), line_height));
+        if self.scroll_row > max_scroll {
+            self.scroll_row = max_scroll;
+            self.wheel_scroll_remainder = 0.0;
+        }
+        if self.display_scroll_row > max_scroll as f32 {
+            self.display_scroll_row = max_scroll as f32;
+        }
+        let minimap_rect = self.editor_minimap_rect(rect);
+        let minimap_width = minimap_rect.map_or(0.0, |minimap| minimap.width());
+        let sticky_rows = self.editor_sticky_rows(&wrapped, self.scroll_row);
+        let sticky_height = sticky_rows.len() as f32 * line_height;
+        let text_top = rect.top() + 12.0 + sticky_height;
+        let visible_rows =
+            (((rect.height() - 24.0 - sticky_height).max(line_height)) / line_height) as usize + 2;
+        let display_scroll = self.display_scroll_row;
         let bracket_pair = matching_bracket_pair(&self.lines, self.cursor_position());
         let inlay_by_row: HashMap<u32, Vec<(usize, String)>> = if self.config.inlay_hints
             && !self.split_render_inactive
@@ -640,7 +773,6 @@ impl EditorApp {
         } else {
             HashMap::new()
         };
-        self.scroll_row = self.scroll_row.min(wrapped.len().saturating_sub(1));
         let owned_diagnostics;
         let pane_diagnostics: &[Diagnostic] = if let Some(path) = self.file.as_deref() {
             if self.lsp.active_path_matches(path) {
@@ -652,7 +784,12 @@ impl EditorApp {
         } else {
             self.lsp.diagnostics()
         };
-        for visual_row in self.scroll_row..(self.scroll_row + visible_rows).min(wrapped.len()) {
+        let start_visual = if wrapped.is_empty() {
+            0
+        } else {
+            (display_scroll.floor().max(0.0) as usize).min(wrapped.len() - 1)
+        };
+        for visual_row in start_visual..(start_visual + visible_rows).min(wrapped.len()) {
             let segment = wrapped[visual_row];
             let row = segment.row;
             let line = &self.lines[row];
@@ -691,12 +828,39 @@ impl EditorApp {
             let start_byte = self.byte_index(row, segment.start_col);
             let end_byte = self.byte_index(row, segment.end_col);
             let segment_text = &line[start_byte..end_byte];
-            let y = text_top + (visual_row - self.scroll_row) as f32 * line_height;
+            let y = text_top + (visual_row as f32 - display_scroll) * line_height;
             let line_rect = Rect::from_min_size(
                 Pos2::new(rect.left(), y),
                 Vec2::new(rect.width(), line_height),
             );
             let row_diagnostic = diagnostic_for_row(&pane_diagnostics, row);
+            if self.config.indent_guides && segment.start_col == 0 && !line.trim().is_empty() {
+                let indent_size = self.config.indent_size.max(1);
+                let mut leading_cols = 0usize;
+                for ch in line.chars() {
+                    match ch {
+                        ' ' => leading_cols += 1,
+                        '\t' => {
+                            leading_cols += indent_size - (leading_cols % indent_size);
+                        }
+                        _ => break,
+                    }
+                }
+                let guide_right = rect.right() - minimap_width;
+                let mut guide_col = 0usize;
+                while guide_col < leading_cols {
+                    let x = text_left
+                        + 12.0
+                        + (guide_col.saturating_sub(scroll_col)) as f32 * char_width;
+                    if x >= text_left + 12.0 && x < guide_right {
+                        painter.line_segment(
+                            [Pos2::new(x, y), Pos2::new(x, y + line_height)],
+                            Stroke::new(1.0, self.palette.border),
+                        );
+                    }
+                    guide_col += indent_size;
+                }
+            }
             if row == self.row {
                 painter.rect_filled(line_rect, 0.0, self.palette.surface);
                 painter.rect_filled(
@@ -740,6 +904,38 @@ impl EditorApp {
                 && row >= start.row
                 && row <= end.row
             {
+                let selection_start = if row == start.row { start.col } else { 0 };
+                let selection_end = if row == end.row {
+                    end.col
+                } else {
+                    self.line_len(row)
+                };
+                let local_start = selection_start.max(segment.start_col);
+                let local_end = selection_end.min(segment.end_col);
+                if local_start < local_end {
+                    let left = display_x(local_start);
+                    let mut right = display_x(local_end);
+                    if row < end.row && local_end == segment.end_col {
+                        right += char_width;
+                    }
+                    painter.rect_filled(
+                        Rect::from_min_max(Pos2::new(left, y), Pos2::new(right, y + line_height)),
+                        0.0,
+                        self.palette.selection,
+                    );
+                }
+            }
+            let mut additional_selections = self.box_selection_ranges();
+            additional_selections.extend(self.extra_selections.iter().copied());
+            for (start, end) in additional_selections {
+                let (start, end) = if start <= end {
+                    (start, end)
+                } else {
+                    (end, start)
+                };
+                if row < start.row || row > end.row || start == end {
+                    continue;
+                }
                 let selection_start = if row == start.row { start.col } else { 0 };
                 let selection_end = if row == end.row {
                     end.col
@@ -939,34 +1135,87 @@ impl EditorApp {
                 0
             };
             let cursor_x = cursor_x + cursor_inlay_shift as f32 * char_width;
-            let cursor_y =
-                text_top + cursor_visual_row.saturating_sub(self.scroll_row) as f32 * line_height;
-            let blink = ((ctx.input(|input| input.time) * 2.0) as u64).is_multiple_of(2);
-            if blink {
-                if self.mode == Mode::Insert {
-                    painter.rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(cursor_x, cursor_y + 1.0),
-                            Vec2::new(2.0, line_height - 2.0),
-                        ),
-                        0.0,
-                        self.palette.insert,
-                    );
-                } else if self.mode == Mode::Normal || self.mode == Mode::VisualLine {
-                    let cursor_rect = Rect::from_min_size(
-                        Pos2::new(cursor_x, cursor_y + 1.0),
-                        Vec2::new(char_width, line_height - 2.0),
-                    );
-                    painter.rect_filled(cursor_rect, 1.0, self.palette.accent);
-                    if let Some(ch) = self.lines[self.row].chars().nth(self.col) {
-                        painter.text(
-                            Pos2::new(cursor_x, cursor_y + 2.0),
-                            Align2::LEFT_TOP,
-                            ch.to_string(),
-                            font.clone(),
-                            self.palette.bg,
-                        );
+            let cursor_y = text_top + (cursor_visual_row as f32 - display_scroll) * line_height;
+            let target_cursor = Pos2::new(cursor_x, cursor_y);
+            let cursor_pos = if self.config.smooth_caret && !self.config.reduced_motion {
+                let dt = ctx.input(|input| input.stable_dt).clamp(0.001, 0.05);
+                let factor = 1.0 - (-dt * 28.0).exp();
+                let render_pos = self.cursor_render_pos.get_or_insert(target_cursor);
+                let delta = target_cursor - *render_pos;
+                if delta.length() > 0.25 {
+                    *render_pos += delta * factor;
+                    if (target_cursor - *render_pos).length() > 0.25 {
+                        ctx.request_repaint();
+                    } else {
+                        *render_pos = target_cursor;
                     }
+                } else {
+                    *render_pos = target_cursor;
+                }
+                *render_pos
+            } else {
+                self.cursor_render_pos = Some(target_cursor);
+                target_cursor
+            };
+            let blink = !self.config.cursor_blink
+                || self.config.reduced_motion
+                || ((ctx.input(|input| input.time) * 2.0) as u64).is_multiple_of(2);
+            if blink {
+                let draw_cursor = |position: Pos2, row: usize, col: usize, insert: bool| {
+                    let color = if insert {
+                        self.palette.insert
+                    } else {
+                        self.palette.accent
+                    };
+                    match self.config.cursor_style {
+                        CursorStyle::Block => {
+                            let cursor_rect = Rect::from_min_size(
+                                Pos2::new(position.x, position.y + 1.0),
+                                Vec2::new(char_width, line_height - 2.0),
+                            );
+                            painter.rect_filled(cursor_rect, 1.0, color);
+                            if let Some(ch) = self.lines[row].chars().nth(col) {
+                                painter.text(
+                                    Pos2::new(position.x, position.y + 2.0),
+                                    Align2::LEFT_TOP,
+                                    ch.to_string(),
+                                    font.clone(),
+                                    self.palette.bg,
+                                );
+                            }
+                        }
+                        CursorStyle::Line => {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(position.x, position.y + 1.0),
+                                    Vec2::new(2.0, line_height - 2.0),
+                                ),
+                                0.0,
+                                color,
+                            );
+                        }
+                        CursorStyle::Underline => {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(position.x, position.y + line_height - 3.0),
+                                    Vec2::new(char_width, 2.0),
+                                ),
+                                0.0,
+                                color,
+                            );
+                        }
+                    }
+                };
+                if self.mode == Mode::Insert
+                    || self.mode == Mode::Normal
+                    || self.mode == Mode::VisualLine
+                {
+                    draw_cursor(
+                        cursor_pos,
+                        self.row,
+                        self.col,
+                        self.mode == Mode::Insert,
+                    );
                 }
                 for position in &self.extra_cursors {
                     let visual_row = wrapped
@@ -1009,28 +1258,129 @@ impl EditorApp {
                             as f32
                             + extra_hint_shift as f32)
                             * char_width;
-                    let y =
-                        text_top + visual_row.saturating_sub(self.scroll_row) as f32 * line_height;
-                    if self.mode == Mode::Insert {
-                        painter.rect_filled(
-                            Rect::from_min_size(
-                                Pos2::new(x, y + 1.0),
-                                Vec2::new(2.0, line_height - 2.0),
-                            ),
-                            0.0,
-                            self.palette.insert,
-                        );
-                    } else {
-                        painter.rect_filled(
-                            Rect::from_min_size(
-                                Pos2::new(x, y + 1.0),
-                                Vec2::new(char_width, line_height - 2.0),
-                            ),
-                            1.0,
-                            self.palette.accent,
-                        );
-                    }
+                    let y = text_top + (visual_row as f32 - display_scroll) * line_height;
+                    draw_cursor(
+                        Pos2::new(x, y),
+                        position.row,
+                        position.col,
+                        self.mode == Mode::Insert,
+                    );
                 }
+            }
+        }
+
+        for (index, row) in sticky_rows.iter().enumerate() {
+            let y = rect.top() + 12.0 + index as f32 * line_height;
+            let sticky_rect = Rect::from_min_size(
+                Pos2::new(rect.left(), y),
+                Vec2::new((rect.width() - minimap_width).max(0.0), line_height),
+            );
+            painter.rect_filled(sticky_rect, 0.0, self.palette.panel);
+            painter.line_segment(
+                [sticky_rect.left_bottom(), sticky_rect.right_bottom()],
+                Stroke::new(1.0, self.palette.border),
+            );
+            painter.text(
+                Pos2::new(rect.left() + 19.0, y + 2.0),
+                Align2::LEFT_TOP,
+                format!("{:>4}", row + 1),
+                font.clone(),
+                self.palette.muted,
+            );
+            painter.text(
+                Pos2::new(text_left + 12.0, y + 2.0),
+                Align2::LEFT_TOP,
+                self.lines.get(*row).map(String::as_str).unwrap_or(""),
+                font.clone(),
+                self.palette.text,
+            );
+        }
+
+        if let Some(minimap) = minimap_rect {
+            let minimap_painter = ui.painter().with_clip_rect(minimap);
+            minimap_painter.rect_filled(minimap, 0.0, self.palette.panel);
+            minimap_painter.line_segment(
+                [minimap.left_top(), minimap.left_bottom()],
+                Stroke::new(1.0, self.palette.border),
+            );
+            let total = wrapped.len().max(1);
+            let stride = ((total as f32 / minimap.height().max(1.0)).ceil() as usize).max(1);
+            let marker_base = self.palette.muted.gamma_multiply(0.75);
+            for visual_row in (0..wrapped.len()).step_by(stride) {
+                let segment = wrapped[visual_row];
+                let line = &self.lines[segment.row];
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let y = minimap.top() + visual_row as f32 / total as f32 * minimap.height();
+                let indent = line
+                    .chars()
+                    .take_while(|ch| *ch == ' ' || *ch == '\t')
+                    .count()
+                    .min(24) as f32;
+                let inner_left = minimap.left() + 3.0;
+                let inner_width = (minimap.width() - 6.0).max(1.0);
+                let x = inner_left + indent / 24.0 * inner_width * 0.5;
+                let line_width = (line.trim().chars().count() as f32 / 80.0)
+                    .clamp(0.08, 1.0)
+                    * (minimap.right() - 2.0 - x).max(1.0);
+                let color = if segment.row == self.row {
+                    self.palette.accent
+                } else if line.trim_start().starts_with("//")
+                    || line.trim_start().starts_with('#')
+                {
+                    self.palette.comment
+                } else {
+                    marker_base
+                };
+                minimap_painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(x, y),
+                        Vec2::new(line_width, (minimap.height() / total as f32).clamp(1.0, 3.0)),
+                    ),
+                    0.0,
+                    color,
+                );
+            }
+            let visible_viewport_rows =
+                visible_editor_rows_for(rect.height(), line_height).max(1) as f32;
+            let viewport_height = (visible_viewport_rows / total as f32 * minimap.height()).max(12.0);
+            let viewport_top = (minimap.top()
+                + display_scroll / total as f32 * minimap.height())
+            .min((minimap.bottom() - viewport_height).max(minimap.top()));
+            let viewport_rect = Rect::from_min_size(
+                Pos2::new(minimap.left() + 1.0, viewport_top),
+                Vec2::new((minimap.width() - 2.0).max(1.0), viewport_height),
+            );
+            minimap_painter.rect_filled(
+                viewport_rect,
+                2.0,
+                Color32::from_rgba_unmultiplied(
+                    self.palette.accent.r(),
+                    self.palette.accent.g(),
+                    self.palette.accent.b(),
+                    32,
+                ),
+            );
+            minimap_painter.rect_stroke(
+                viewport_rect,
+                2.0,
+                Stroke::new(1.0, self.palette.accent),
+                egui::StrokeKind::Inside,
+            );
+            for diagnostic in pane_diagnostics {
+                let row = diagnostic.line as usize;
+                if row >= total {
+                    continue;
+                }
+                let y = minimap.top() + row as f32 / total as f32 * minimap.height();
+                minimap_painter.line_segment(
+                    [
+                        Pos2::new(minimap.right() - 2.0, y),
+                        Pos2::new(minimap.right() - 2.0, y + 2.0),
+                    ],
+                    Stroke::new(1.5, diagnostic_color(diagnostic)),
+                );
             }
         }
     }

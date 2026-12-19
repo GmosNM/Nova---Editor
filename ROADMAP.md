@@ -1,0 +1,436 @@
+# Nova Roadmap to 1.0
+
+Nova is currently **0.1.0**: a fast, local-first Windows editor with a solid foundation. The 1.0 goal is a mature, dependable daily-driver editor that competes with established editors on editing quality, language intelligence, Git, terminal workflows, debugging, AI assistance, extensibility, performance, and polish.
+
+The roadmap is organized by release theme. Releases are sequential in intent, but workstreams may overlap. Every release must meet the quality gates below before it ships.
+
+## Guiding principles
+
+- **Local-first and fast:** opening files, typing, searching, and switching tabs must stay responsive on large repositories.
+- **Keyboard-first, mouse-friendly:** core editing never depends on mouse-only controls; panels and toolbars must not steal terminal or editor keystrokes.
+- **Safe by default:** atomic saves, crash recovery, explicit review for destructive or AI-proposed changes, and workspace trust for executable features.
+- **No hidden behavior:** AI, telemetry, auto-updates, and background commands are explicit, configurable, and auditable.
+- **Boring reliability:** a smaller feature that never loses data beats a flashy feature that occasionally does.
+- **Measurable quality:** each milestone has exit criteria, tests, performance budgets, and documentation.
+
+## Current baseline: 0.1.0
+
+Already present in the 0.1 foundation:
+
+- Native Windows desktop app in Rust using `eframe`/`egui`.
+- Tabs, split view, multi-cursor editing, line operations, undo/redo, autosave, configurable shortcuts, themes, and font sizing.
+- Tree-sitter syntax highlighting and Markdown preview.
+- Explorer with file/folder create, rename, delete, refresh, and workspace tree.
+- Find and replace, Find in Files with replacement previews, Quick Open, go to line, and command palette.
+- LSP client with completion, signature help, diagnostics, hover, rename preview, references, formatting, code actions, go to definition, document/workspace symbols, and workspace diagnostics.
+- Inline diagnostics mirrored to the terminal as clickable locations, plus opt-in automatic AI fixes for new LSP errors.
+- Git panel for status, diffs, staging, commits, branches, merges, conflict actions, and push of committed branches.
+- Integrated ConPTY terminal with tabs, split panes, ANSI colors, path completion, clickable links/paths, clipboard actions, and shell profiles.
+- AI chat through GitHub Copilot CLI or Qoder CLI with reviewed single-file and multi-file edits, build/check follow-up, and automatic error-fix proposals.
+- Project Run/Test commands, workspace search that respects ignore files, and benchmark documentation.
+
+## Release progression
+
+| Release | Theme | Primary outcome |
+| --- | --- | --- |
+| 0.2.0 | Editing confidence | Core editing and file safety feel rock solid |
+| 0.3.0 | Workspace maturity | Large projects are easy to navigate and manage |
+| 0.4.0 | Language intelligence | LSP features are deep, fast, and reliable across languages |
+| 0.5.0 | Git and history | Nova becomes a comfortable daily Git client |
+| 0.6.0 | Terminal and tasks | Terminal, shells, and task automation are first-class |
+| 0.7.0 | Debugging and testing | Breakpoints, stepping, tests, and coverage work inside Nova |
+| 0.8.0 | AI development partner | AI is deeply context-aware, safe, and reviewable |
+| 0.9.0 | Extensibility and customization | Users can tailor Nova without forking it |
+| 0.10.0 | Platform polish and hardening | Packaging, accessibility, stability, and performance are release-ready |
+| 1.0.0-rc | Release candidate | Feature freeze, migrations, docs, and soak testing |
+| 1.0.0 | Stable release | Mature, supported, signed, documented Windows editor |
+
+---
+
+## 0.2.0 — Editing confidence
+
+**Goal:** make everyday editing feel comparable to mature editors and eliminate data-loss classes of bugs.
+
+### Editing engine
+
+- Undo/redo history with grouped typing, selection-aware undo, and durable per-tab history during a session.
+- Richer selection model: smart selection expansion/shrink, add next occurrence, select all occurrences, column/box selection, and multi-cursor clipboard behavior.
+- Auto-indent, auto-closing brackets/quotes, surround selection, matching-bracket navigation, and rainbow bracket depth.
+- Snippet engine with tab stops, placeholders, mirroring, and built-in snippets per language.
+- Comment/uncomment improvements: block comments, language-aware comment metadata, and toggle behavior that preserves indentation.
+- Line tools: sort, deduplicate, trim whitespace, join/split lines, convert indentation, convert tabs/spaces, and line-ending conversion.
+- Case transforms: upper, lower, title, snake_case, camelCase, PascalCase, kebab-case.
+- Word wrap improvements, visible whitespace, render whitespace modes, ruler/column guides, and indentation guides.
+- Sticky scroll for enclosing scopes, breadcrumb bar, and current-scope highlighting.
+- Minimap or optional overview ruler, configurable per user.
+- Smooth scrolling, cursor animations, configurable caret width/blink, and reduced-motion support.
+- Unicode-correct cursor movement, grapheme-aware selection, emoji and combining-mark safety, and bidi-safe rendering.
+
+### File safety and sessions
+
+- Atomic save strategy with temp-file write, fsync, and rename fallback; write-failure recovery keeps the buffer dirty.
+- File watcher with conflict detection when an external program changes an open file.
+- Crash recovery journal and restore prompt for unsaved buffers after abnormal exit.
+- Session restore: tabs, split layout, cursor positions, scroll positions, terminal sessions metadata, and active workspace.
+- Encoding detection and conversion (UTF-8, UTF-8 with BOM, UTF-16 LE/BE, Latin-1 fallback) with clear status indication.
+- Line-ending detection (LF, CRLF, CR), mixed-ending warning, and explicit conversion.
+- Large-file mode with virtualized rendering, disabled expensive features when needed, and clear limits.
+- Read-only protection, file permissions feedback, and external-delete handling.
+- Backup/version history for local edits with a restore diff view.
+- Drag-and-drop file opening onto tabs/panes, paste-image-to-save support, and safer clipboard handling.
+
+### Customization
+
+- Full command registry where every action is discoverable, searchable, and bindable.
+- Keybinding editor with conflict detection, per-command chords, context scopes, and reset-to-default.
+- Settings UI split into Editor, Appearance, Files, Terminal, Languages, Git, AI, Keybindings, and Advanced.
+- Settings search, validation, import/export, and migration between versions.
+- Theme system with built-in light/dark/high-contrast themes and token-level customization.
+- Optional font ligatures, font fallback chains, per-language font overrides, and configurable line height.
+
+### Quality gates
+
+- Automated tests for undo/redo, multi-cursor, Unicode editing, encodings, line endings, atomic save, and crash recovery.
+- Fuzz/randomized editing tests that assert buffer invariants and round-trip saving.
+- Performance budget: 60 fps typing in a 10k-line file and responsive editing in a 100 MB file with large-file mode.
+- No known data-loss bugs; external-change and crash-recovery scenarios manually verified.
+
+---
+
+## 0.3.0 — Workspace maturity
+
+**Goal:** make Nova comfortable on real multi-folder, multi-language repositories.
+
+### Workspace model
+
+- Multi-root workspaces and saved `.nova-workspace` files.
+- Workspace trust: restricted mode for untrusted folders that disables tasks, AI commands, debug adapters, and extension execution until approved.
+- Per-workspace settings and overrides layered over user settings.
+- Multiple windows, each with independent workspace state, shareable process-wide resources.
+- Workspace tabs/workspace switcher and recent workspaces with pinning.
+- Project templates/workspace presets and a workspace health check command.
+
+### Navigation
+
+- Breadcrumbs driven by LSP document symbols and file path with click-to-navigate.
+- Outline sidebar with symbol filtering, follow-cursor mode, and sorting.
+- Quick Open upgrades: fuzzy scoring, recent files, go-to-symbol prefix modes, path navigation, preview tabs, and result grouping.
+- File tree upgrades: reveal active file, follow-cursor, drag-and-drop move/copy, multi-select, duplicate file, copy path/relative path, open in terminal, and hidden-file toggles.
+- Exclude/include filters, file nesting rules, tree indentation guides, and custom file icons.
+- Bookmarks and temporary landmarks per workspace.
+- Editor split layouts: horizontal/vertical splits, drag tabs between groups, minimize/maximize groups, and layout presets.
+- Tabs: pinning, preview tabs, tab groups, drag reorder, close others/right/saved, reopen closed tab, and dirty-state indicators.
+- Breadcrumb-based sticky tab labels when many files are open.
+
+### Search and replace
+
+- Project-wide replace with preview, conflict detection, undo across files, and safe write confirmation.
+- Search editor with persistent queries, multiline regex, capture-group replacement preview, and include/exclude globs.
+- Search in selection, search in open editors, and toggleable result decorations.
+- Symbol search across workspace (`@`, `#`, `:` query modes) with LSP-backed fallback indexing.
+- Incremental indexing service so Quick Open and symbol search stay fast on huge repositories.
+
+### Quality gates
+
+- Workspace tests cover multi-root paths, trust enforcement, per-workspace settings, and file moves.
+- Search remains responsive with 100k+ files and respects ignore rules consistently.
+- Navigation to symbols and files remains under interaction latency targets on a large monorepo.
+
+---
+
+## 0.4.0 — Language intelligence
+
+**Goal:** turn the LSP foundation into a complete, resilient language platform.
+
+### LSP client
+
+- Multi-server-per-language support with capability arbitration and priority rules.
+- Managed server installation/update flow with user approval and offline fallback.
+- Server lifecycle UI: status, logs, restart, crash recovery, workspace folder negotiation, and configuration editing.
+- Workspace symbol indexing cache and incremental document synchronization audit.
+- LSP progress reporting, cancellation, timeouts, and request tracing.
+- Full support for semantic tokens, inlay hints, code lens, folding ranges, document links, call hierarchy, type hierarchy, and selection ranges.
+- Advanced code actions: organize imports, fix-all, source actions, refactor extract/rename, and preview-before-apply for all edits.
+- Format on save/type/paste options and format range/selection.
+- Diagnostics UX: filter by severity/source, quick-fix menu, related information, multiline diagnostic spans, inline severity styling, and problem navigation.
+- Diagnostics triage: ignore by rule/source for session/workspace/user, copy diagnostic, and clear workspace diagnostics.
+- Language status center showing server, diagnostics, formatting, and indexing state per language.
+
+### Language coverage
+
+- First-class configurations and test suites for Rust, Python, TypeScript/JavaScript, Go, C/C++, C#, Java, JSON, YAML, TOML, Markdown, HTML/CSS, SQL, Bash, and PowerShell.
+- Syntax highlighting for a broad language set through tree-sitter with graceful fallback.
+- Language-specific defaults for indentation, comments, brackets, word patterns, and formatters.
+- Embedded-language highlighting for templates, Markdown code fences, JSON in YAML, and similar mixed content.
+
+### Quality gates
+
+- LSP integration tests use fixture servers and deterministic protocol transcripts.
+- Rename/refactor edits apply atomically across files with stale-document protection.
+- Diagnostics panel and terminal mirror stay consistent and deduplicated across server restarts.
+
+---
+
+## 0.5.0 — Git and history
+
+**Goal:** provide a complete, safe Git workflow without leaving Nova.
+
+### Repository operations
+
+- Fetch, pull (merge/rebase/ff-only), push with upstream setup, and publish branch flows with clear confirmations.
+- Stage/unstage/discard by file, hunk, and selected lines.
+- Commit UX: amend, sign-off, co-authored-by, commit templates, recent messages, and commit-and-push option.
+- Branch management: create, rename, delete, checkout, compare with working tree/base, and track upstream.
+- Tags: list, create lightweight/annotated, delete, and push tags.
+- Stash: save, list, apply, pop, drop, and include-untracked option.
+- Cherry-pick, revert, reset (soft/mixed/hard with explicit safety warnings), and interactive-style history cleanup alternatives.
+- Three-way merge editor for conflicts with incoming/current/base panes and per-hunk accept.
+- Interactive commit graph with branches, tags, merge bases, ahead/behind markers, and file change details.
+- Blame view and inline blame annotation with commit metadata and navigation to commit.
+- Line history and file history view.
+- Multi-repository workspace support with a repositories overview.
+- Git worktrees: list, open, create, and remove with safety checks.
+- Submodule status listing and basic update/open actions.
+- Git LFS status and clear warnings when unsupported operations are requested.
+- Credential/SSH agent diagnostics surfaced in UI without exposing secrets.
+- Repository operation log and undo hints for destructive actions.
+
+### Quality gates
+
+- Integration tests run against disposable repositories covering conflicts, rebases, stashes, and worktrees.
+- Destructive actions always require explicit confirmation and show what will be affected.
+- Git output parsing is robust across localized environments and non-UTF-8 commit messages.
+
+---
+
+## 0.6.0 — Terminal and tasks
+
+**Goal:** make Nova's integrated terminal and task system powerful enough for real build and DevOps workflows.
+
+### Terminal
+
+- Terminal profiles with per-profile env vars, working directory, shell arguments, icon, and default profile selection.
+- Shell integration scripts for PowerShell, cmd, Git Bash, and WSL that expose prompt markers, command boundaries, exit codes, and current working directory.
+- Terminal tabs with renaming, colors, reordering, duplicate, split panes, and per-pane resize persistence.
+- Search in terminal scrollback with regex and case options.
+- Configurable scrollback, font, cursor style, bell behavior, copy-on-select, and right-click behavior.
+- Command decoration showing success/failure and duration; rerun command action.
+- Clickable link/path detection upgrades: line ranges, symbol anchors, URL schemes, and safe confirmation for non-http schemes.
+- Terminal environment diagnostics and shell startup error hints.
+- WSL and remote shell profile support with clear filesystem boundary warnings.
+- Process tree cleanup and exit confirmation when closing terminals with running jobs.
+- Paste safety: multiline paste confirmation option and bracketed-paste correctness.
+
+### Tasks and runners
+
+- Task definitions in workspace settings with name, command, args, cwd, env, shell, group, and problem matcher.
+- Built-in task detection for Cargo, npm/pnpm/yarn/bun, Python, Go, Maven, Gradle, .NET, CMake, Make, and common test runners.
+- Problem matcher engine that converts task output into clickable diagnostics.
+- Run configurations: run/debug/test/bench/lint presets with input prompts and variable substitution.
+- Task history, rerun last task, background tasks with restart, and task dependency chains.
+- Task output panels and notification badges when a task completes while unfocused.
+- Pre-launch task support for debugging and test workflows.
+- Configurable auto-save handling before tasks so users choose whether tasks see saved or dirty buffers.
+
+### Quality gates
+
+- ConPTY integration tests cover resizing, Unicode output, ANSI sequences, exit codes, shell integration markers, and cleanup.
+- Shell integration works without leaking prompts or corrupting full-screen applications.
+- Problem matchers are tested with real compiler output fixtures for supported ecosystems.
+
+---
+
+## 0.7.0 — Debugging and testing
+
+**Goal:** let developers debug, run tests, and inspect coverage inside Nova.
+
+### Debugger (DAP)
+
+- Debug Adapter Protocol client with launch/attach configurations.
+- Breakpoints: line, conditional, hit-count, logpoints, function breakpoints, and exception breakpoints.
+- Stepping: continue, pause, step over/into/out, restart, stop, and run-to-cursor where supported.
+- Debug sidebar with variables (lazy expansion, watch expressions, evaluate console), call stack, threads, loaded sources, and breakpoints.
+- Inline values, hover evaluation, and debug console.
+- Variable editing and set-next-statement where adapters support it.
+- Multi-session debugging with session picker.
+- Debug adapter discovery/managed install prompts, logs, and crash recovery.
+- Built-in launch configuration generation for Cargo, Python, Node/TypeScript, Go, C/C++ (where a debugger is available), and .NET.
+- Breakpoint persistence per workspace and source-map-aware path mapping.
+- Safety confirmations for attach and privileged launch configurations.
+
+### Testing
+
+- Test Explorer with tree view, filters, status icons, duration, and failure details.
+- Adapters/detectors for Cargo tests, pytest/unittest, Jest/Vitest, Go test, .NET test, and generic command-based test suites.
+- Run/debug single test, file, folder, or full suite; rerun failed tests.
+- Test output with diffable expected/actual failures and clickable stack frames.
+- Code lens and editor gutter decorations for run/debug test.
+- Coverage collection when the toolchain provides it, with line/branch heatmap and uncovered-lines navigation.
+- Watch mode for supported test runners with debounced reruns.
+- CI-oriented test reports export (JUnit XML).
+
+### Quality gates
+
+- DAP protocol fixtures validate breakpoints, stack traces, scopes, and evaluate requests.
+- Debug sessions never hang the UI; cancellation and adapter crashes are handled cleanly.
+- Test discovery and execution are deterministic across repeated runs and workspace moves.
+
+---
+
+## 0.8.0 — AI development partner
+
+**Goal:** evolve the existing AI chat foundation into a deeply integrated, transparent, and safe assistant.
+
+### Context and conversation
+
+- Workspace indexing with embeddings/BM25 hybrid retrieval, respect for ignore files and size budgets, and visible index status.
+- Context picker: attach files, folders, symbols, diagnostics, terminal selections, Git diffs, and test failures to a prompt.
+- Conversation history, searchable threads, rename/delete, export, and per-workspace memory opt-in.
+- Editable prompt templates and reusable workflows (explain, refactor, review, test, document, migrate).
+- Provider abstraction supporting Copilot CLI, Qoder CLI, custom CLI providers, OpenAI-compatible HTTP endpoints, and local model servers.
+- Streaming responses with cancellation, retry, timeout handling, and token/usage visibility when provider reports it.
+- Model selection, temperature/context presets, and per-workspace provider overrides.
+- Privacy controls: excluded paths, secret redaction preview, no-telemetry guarantee, and local-only mode.
+
+### Editing and review
+
+- Multi-file patch proposals with per-hunk accept/reject, edit-before-apply, and conflict revalidation.
+- Inline AI actions in the editor: explain selection, fix diagnostic, generate tests, document symbol, refactor selection.
+- Inline completion/ghost text as an opt-in feature with debouncing, cancellation, and explicit accept/reject keys.
+- AI commit message generation from staged diff with editable preview.
+- AI-assisted search/replace and code migration previews.
+- Check/test-fix loops that can run approved commands, parse failures, and propose iterative fixes with full review.
+- AI terminal command suggestions with risk classification and confirmation before execution.
+- Safety policy engine: block writes outside workspace, protect `.git` and secrets, require approval for shell commands, and maintain an action audit log.
+- Undo-aware apply flow that groups AI edits into a single undo transaction per file/workspace.
+
+### Quality gates
+
+- AI edits are always reviewable, never apply silently, and are rejected if files change during generation.
+- Secret scanning/redaction tests run before any context reaches a remote provider.
+- Provider integration tests use fixture CLIs/servers and cover malformed output, streaming errors, timeouts, and cancellation.
+- Prompt-injection defenses treat file contents, diagnostics, and repository text as untrusted data.
+
+---
+
+## 0.9.0 — Extensibility and customization
+
+**Goal:** make Nova extensible without compromising stability or security.
+
+### Extension platform
+
+- Sandboxed extension host (WASM-first) with capability-based permissions and resource limits.
+- Extension manifest, activation events, commands, keybindings, menus, settings contributions, status bar items, and configuration schemas.
+- Language extension API: grammars, language configuration, LSP server registration, and formatter/linter hooks.
+- Theme and icon-theme API with preview and validation.
+- Snippet extension contributions and workspace template contributions.
+- Extension registry/local marketplace UI with install, update, disable, uninstall, and signature verification.
+- Extension security review model: requested capabilities displayed before install, workspace trust integration, and crash isolation.
+- Developer mode: extension scaffolding CLI, hot reload for development, and extension logs.
+- First-party extension examples and API reference documentation.
+
+### UI customization
+
+- Customizable layout presets, panel docking/reordering, activity bar vs. menu layout, and compact mode.
+- Status bar item configuration and visibility toggles.
+- Custom title bar/traffic-light-equivalent layout options and optional native menu bar.
+- Per-language editor settings (tab size, word wrap, rulers, formatter, diagnostics).
+- Theme editor with live preview and import/export.
+- Full icon set and file-type icon mapping customization.
+
+### Quality gates
+
+- Extensions run out-of-process or in a sandbox; a crashing extension cannot crash the editor.
+- API compatibility tests and versioned extension API contract.
+- Malicious-extension test cases verify permission enforcement and filesystem/network isolation.
+
+---
+
+## 0.10.0 — Platform polish and hardening
+
+**Goal:** close the gap between "feature-rich" and "trustworthy 1.0 software."
+
+### Platform and distribution
+
+- Signed Windows installer (MSI or MSIX) with per-user and all-users options, clean uninstall, and file associations.
+- Portable ZIP build with settings stored next to the executable option.
+- Auto-update channel (stable/beta) with signature verification, rollback on failed update, and manual update check.
+- Start menu/taskbar integration, jump list recent files, and "Open with Nova" shell integration.
+- CLI launcher (`nova <path>`, `nova --new-window`, `nova --goto file:line:col`) and single-instance forwarding.
+- Crash reporter with local crash dumps, opt-in upload, and a diagnostics bundle export.
+- Structured logging with redaction, log rotation, and "Copy diagnostics" command.
+- Release channels and reproducible/audited release pipeline.
+
+### Accessibility and internationalization
+
+- Full keyboard navigation for every UI surface, including visible focus rings and logical tab order where focus is appropriate.
+- Screen-reader labels, roles, and live announcements for diagnostics, tasks, chat, and terminal events.
+- High-contrast themes, color-blind-safe diagnostic palettes, and configurable font scaling.
+- Reduced-motion mode and animation toggles.
+- Localization framework with translatable UI strings; initial translations based on community demand.
+- RTL layout audit for text rendering where applicable.
+
+### Performance and reliability
+
+- Startup budget: warm start under 1 second and cold start target tracked in CI benchmarks.
+- Memory budget and leak checks for long-running sessions with many tabs and terminals.
+- Incremental rendering and syntax highlighting for very large files.
+- Background indexing, search, Git status, and LSP work on worker threads with cancellation.
+- Soak tests: multi-hour editing, terminal, Git, LSP restart, and AI session stress runs.
+- Error-boundary strategy so subsystem failures degrade gracefully with clear user feedback.
+- File-system edge cases: network drives, long paths, case-insensitive collisions, permissions, locked files, and removable drives.
+
+### Security
+
+- Workspace trust enforcement across tasks, terminal auto-runs, debug adapters, and extensions.
+- Command execution allowlists/confirmations and environment-variable redaction in logs.
+- Update signature verification and extension signature verification.
+- Dependency audit process and security policy/SECURITY.md.
+- Threat model and secure defaults review before 1.0.
+
+### Quality gates
+
+- All critical user journeys covered by automated tests and manual release checklists.
+- Accessibility audit completed for editor, explorer, palette, terminal, Git, and chat.
+- No open severity-1 data-loss, security, or crash bugs.
+- Performance benchmarks within agreed budgets on reference hardware.
+- Settings migration tested from 0.1 through current release.
+
+---
+
+## 1.0.0-rc and 1.0.0 — Stable release
+
+### 1.0.0-rc
+
+- Feature freeze except release blockers.
+- Complete settings, keybinding, workspace, and extension API migrations.
+- Documentation refresh: user guide, tutorials, troubleshooting, FAQ, architecture notes, and CONTRIBUTING/SECURITY docs.
+- Installer/update end-to-end tests on clean Windows machines and upgrade tests from every prior release.
+- Community beta/rc soak period with crash and issue triage.
+- Final performance, accessibility, and security sign-off.
+
+### 1.0.0 definition of done
+
+Nova 1.0 ships when all of the following are true:
+
+- **Stable editing core:** no known data-loss bugs; undo, files, encodings, sessions, and large files are thoroughly tested.
+- **Reliable language intelligence:** LSP works across supported languages with crash recovery, multi-server support, and complete diagnostics UX.
+- **Complete developer loop:** edit, navigate, search, run tasks, debug, test, inspect Git changes, and use AI assistance without leaving Nova.
+- **Trustworthy AI:** all AI edits are reviewable, cancellable, workspace-scoped, and protected from stale-file application; context redaction and prompt-injection defenses are tested.
+- **Extensible:** a documented sandboxed extension API with themes, languages, commands, and settings contributions.
+- **Safe distribution:** signed installer, verified updates, portable mode, CLI/file associations, crash diagnostics, and clear release notes.
+- **Accessible and themeable:** keyboard-complete workflows, screen-reader labels, high-contrast themes, and localization infrastructure.
+- **Performance under budget:** measured startup, typing, search, Git, and large-file performance meet published targets.
+- **Documented and supported:** user documentation, release notes, migration guides, security policy, and issue-reporting workflow are in place.
+- **Quality signal:** automated tests, benchmark tracking, soak testing, and release checklists are consistently green.
+
+## Post-1.0 direction
+
+Future releases can build on the 1.0 platform with:
+
+- Remote development (SSH, containers, WSL workspaces, remote tunnels).
+- macOS and Linux ports with platform-native packaging and integration.
+- Real-time collaboration and shared workspaces.
+- Plugin marketplace ecosystem and richer extension APIs.
+- Advanced refactoring engines and codebase intelligence beyond LSP.
+- Team features: settings sync, shared snippets, review workflows, and PR integration.

@@ -16,9 +16,12 @@ impl EditorApp {
                 self.load_active_syntax_state();
                 let target_id = self.tabs.active().recovery_name.clone();
                 if let Some(split) = &mut self.split {
-                    split.left = split.left.clone();
-                    split.right = target_id.clone();
-                    split.active_left = false;
+                    if split.left == target_id {
+                        split.active_left = true;
+                    } else {
+                        split.right = target_id.clone();
+                        split.active_left = false;
+                    }
                 } else {
                     self.split = Some(SplitState {
                         left: source_id,
@@ -35,7 +38,7 @@ impl EditorApp {
                 self.editor_focus_pending = true;
                 self.focus_initialized = false;
                 self.status = format!("Definition: {}", path.display());
-                self.sync_lsp_document();
+                self.lsp_document_sync_needed = true;
             }
             Err(error) => {
                 self.load_active_syntax_state();
@@ -95,6 +98,9 @@ impl EditorApp {
             return false;
         }
         self.load_active_syntax_state();
+        if !self.split_render_frame {
+            self.lsp_document_sync_needed = true;
+        }
         true
     }
 
@@ -293,6 +299,7 @@ impl EditorApp {
             .collect();
         if !tabs.iter().any(|(_, id, _)| *id == split.left)
             || !tabs.iter().any(|(_, id, _)| *id == split.right)
+            || split.left == split.right
         {
             self.split = None;
             self.show_active_document(ui, ctx);
@@ -343,8 +350,21 @@ impl EditorApp {
                             if let Some(split_state) = &mut self.split {
                                 split_state.active_left = is_left;
                             }
+                            self.selection_anchor = None;
+                            self.clear_extra_cursors();
+                            if let Some(pos) = response.interact_pointer_pos() {
+                                self.set_cursor_from_pointer(pos, rect);
+                            }
                             self.focus_initialized = false;
                         }
+                        let hovered = ctx
+                            .input(|input| input.pointer.hover_pos())
+                            .is_some_and(|pos| rect.contains(pos));
+                        let wheel = self.wheel_scroll_delta(ctx, hovered, rect.height());
+                        if wheel != 0.0 {
+                            self.scroll_by_wheel(wheel, rect.height(), rect.width());
+                        }
+                        self.animate_scroll(ctx);
                         self.paint_editor(ui, rect, ctx);
                     } else {
                         self.show_editor(ui, ctx);

@@ -279,6 +279,29 @@ pub struct LspConfig {
     pub server_settings: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CursorStyle {
+    #[default]
+    Block,
+    Line,
+    Underline,
+}
+
+impl CursorStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Block => "Block",
+            Self::Line => "Line",
+            Self::Underline => "Underline",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EditorConfig {
@@ -292,6 +315,24 @@ pub struct EditorConfig {
     pub onboarding_complete: bool,
     pub autosave: bool,
     pub autosave_interval_secs: u64,
+    #[serde(default = "default_true")]
+    pub breadcrumbs: bool,
+    #[serde(default = "default_true")]
+    pub indent_guides: bool,
+    #[serde(default = "default_true")]
+    pub minimap: bool,
+    #[serde(default = "default_true")]
+    pub sticky_scroll: bool,
+    #[serde(default = "default_true")]
+    pub smooth_scroll: bool,
+    #[serde(default = "default_true")]
+    pub smooth_caret: bool,
+    #[serde(default = "default_true")]
+    pub cursor_blink: bool,
+    #[serde(default)]
+    pub cursor_style: CursorStyle,
+    #[serde(default)]
+    pub reduced_motion: bool,
     pub keys: Keybindings,
     #[serde(default)]
     pub ai: AiConfig,
@@ -316,6 +357,15 @@ impl Default for EditorConfig {
             onboarding_complete: false,
             autosave: true,
             autosave_interval_secs: 30,
+            breadcrumbs: true,
+            indent_guides: true,
+            minimap: true,
+            sticky_scroll: true,
+            smooth_scroll: true,
+            smooth_caret: true,
+            cursor_blink: true,
+            cursor_style: CursorStyle::Block,
+            reduced_motion: false,
             keys: Keybindings::default(),
             ai: AiConfig::default(),
             python: PythonConfig::default(),
