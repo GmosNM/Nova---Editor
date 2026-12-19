@@ -1,86 +1,152 @@
 # Nova
 
-A Windows text editor written in Rust.
+Nova is a fast, local-first text editor for Windows, written in Rust.
 
-## Build and run
+It combines a modern code editor, language-server intelligence, Git tools, an integrated terminal, and optional AI assistance in one lightweight app.
 
-Install a Rust toolchain for Windows and the Microsoft C++ build tools and Windows SDK. From the project directory, run:
+**Status:** early development (`0.1.0`). See [ROADMAP.md](ROADMAP.md) for the plan to 1.0.
+
+## Quick start
+
+### Requirements
+
+- Windows 10 or 11 (x64)
+- A working OpenGL driver
+- Microsoft Visual C++ Redistributable (x64) for release builds
+
+To build from source, also install:
+
+- A Rust toolchain for Windows
+- Microsoft C++ Build Tools and the Windows SDK
+
+### Run from source
 
 ```powershell
 cargo run
 ```
 
-For an optimized build, use `cargo build --release`. Use `cargo test` to run the tests. These commands use your existing Rust and Cargo configuration.
+For an optimized build:
 
-The Windows release requires the Microsoft Visual C++ Redistributable (x64) and a working OpenGL driver. See [BENCHMARKS.md](BENCHMARKS.md) for measured startup, typing, and project-search performance, including current large-file limitations.
+```powershell
+cargo build --release
+```
 
-## Project layout
+## What Nova can do
 
-- `src/main.rs`: application entry point.
-- `src/app/`: editor state and GUI, split into editing, input, file/session handling, dialogs, rendering, and related helpers. Editor tests are in `src/app/tests.rs`.
-- `src/lsp.rs`, `src/syntax.rs`, `src/markdown.rs`: language-server integration and highlighting.
-- `src/tabs.rs`, `src/search.rs`, `src/settings.rs`, `src/workspace.rs`, `src/terminal.rs`: document and editor subsystems.
+### Edit code comfortably
 
-## Language servers
+- Tabs, split view, multi-cursor editing, undo/redo, line operations, code folding, and word wrap
+- Syntax highlighting powered by Tree-sitter
+- Find and replace, go to line, Quick Open, and a searchable command palette
+- Markdown preview with tables, task lists, fenced code, footnotes, and reference links
+- Built-in welcome guide and configurable shortcuts
 
-Open a supported file and its workspace. Click the LSP status at the bottom left for the current status and installation guidance. Install the named language server separately and make it available on `PATH`, then restart the editor. For Rust installations managed by rustup, `rustup component add rust-analyzer` installs the Rust server. Project indexing can take time.
+### Work with projects
 
-Completion, signature help, rename, references, formatting and code actions depend on the language server and its capabilities. Use Alt+Shift+F to format and Ctrl+. for code actions. Actions with direct edits apply immediately; actions marked resolvable are resolved through the server (for example, quick fixes that compute edits on demand). Rename opens a preview of every affected file before applying changes, and refuses to apply if documents changed while the preview was open. Use F12 for go to definition, Ctrl+Shift+M for document symbols, and Ctrl+T for workspace symbols. The most severe diagnostic appears after its line when space permits. Current-file LSP diagnostics are also echoed to the integrated terminal as colored, clickable `path:line:column` entries whenever they change, and when the current file gains new LSP errors Nova opens AI chat and requests a reviewed fix automatically (deduplicated per error set and waiting while AI is busy); disable **Auto-fix LSP errors with AI in chat** in chat to use the terminal display only. Open **Language: Workspace diagnostics** from the command palette or click the issue count to see reported issues across the open workspace. Only diagnostics published by language servers are shown; unopened files may not be analyzed.
+- Open a folder as a workspace and browse it in the Explorer
+- Create, rename, and delete files and folders from the Explorer right-click menu
+- Search across files with case, whole-word, and regex options
+- Preview and apply replacements across a workspace
+- Run and test projects in the integrated terminal
 
-## Navigation and settings
+### Get language help
 
-Use Ctrl+F for find and replace, Ctrl+G for go to line, Ctrl+P for quick open, and the Recent button for previously opened files and workspaces. The search bar has toggles for case sensitivity (`Aa`), whole-word matching (`ab`), and regular expressions (`.*`). Ctrl+G jumps to a line; Alt+Z toggles word wrap. Ctrl+Shift+P opens the searchable command palette; use the arrow keys and Enter to choose an action. Settings lets you change the theme, font size, autosave, terminal shell profile and configurable shortcuts.
+Nova connects to language servers (LSP) for completion, hover help, signature help, diagnostics, formatting, code actions, rename, references, definitions, and symbols.
 
-Editor shortcuts: Ctrl+Alt+Up/Down adds a cursor above or below, Ctrl+click adds or removes a cursor at the clicked position, Esc clears extra cursors, Ctrl+Shift+D duplicates the current or selected lines, Alt+Up/Down moves the current or selected lines, and the configured comment shortcut toggles line comments (Alt+Shift+F formats when an LSP is active).
+1. Install the language server you need and make sure it is on `PATH`.
+2. Open a file and its workspace.
+3. Click the **LSP status** at the bottom left to check status and setup guidance.
 
-For AI chat, install [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) or [Qoder CLI](https://docs.qoder.com/cli/installation). In Settings, select GitHub Copilot or Qoder, set the command to the CLI executable if needed, and click **Sign in with GitHub** or **Sign in with Qoder**. Authorize in your browser; Settings shows the result and any CLI output. For Qoder, after sign-in Nova also runs `qoder status` to fetch your account details, and **Fetch account info** can refresh them at any time; only recognized account fields are shown, never tokens. Each CLI manages its own credentials; Nova does not store them. Existing Copilot/GitHub or `QODER_PERSONAL_ACCESS_TOKEN` environment tokens may take precedence. Save settings to use the configured command for chat.
+LSP errors also appear in the integrated terminal as clickable `path:line:column` links. When new errors appear, Nova can open AI chat and request a reviewed fix automatically. Turn this off with **Auto-fix LSP errors with AI in chat** in chat.
 
-AI requests run in a background process without opening a console window. Qoder requests use print mode with tools disabled so the CLI only returns text. The entire current buffer and cursor location are sent, along with an open workspace's file list and as many text file contents as fit in the prompt budget; selected-code focus also supplies the selected range. Oversized current files or prompts are rejected rather than sent partially, and omitted workspace files are listed without contents. While a request is running, the provider's reasoning updates stream into the AI chat, and the completed thinking is kept as a Thinking entry. Responses use a small JSON action protocol: chat answers, proposed edits (complete updated file), new workspace files, workspace writes (create or replace multiple files), or a request to run the current file with approval. For edits, Nova previews additions in green and removals in red in the original file tab; workspace writes show a multi-file diff in the editor area. **Apply changes** replaces the file buffer or writes the reviewed workspace files and can be undone for open tabs; **Keep original** discards the proposal. Explorer and Git status refresh after AI file writes. If a file or workspace changed since the request, discard the proposal and request a new edit. AI workspace writes are limited to relative paths inside the open workspace and cannot modify `.git` or files whose contents were omitted from the request.
+### Use Git
 
-After an AI edit is accepted, Nova saves that file and offers a build/check command in chat. Approve or skip it; the optional auto-approval checkbox lasts only for the current session. Build commands can execute project scripts, modify files, or download dependencies. Nova shows captured output and sends failed diagnostics to the AI to propose another reviewed fix for the current file; it does not edit other files. Other modified tabs must be saved first; results are rejected if the edited file or workspace changes. Checks time out after two minutes. Automatic detection covers Cargo, Go, npm build scripts, TypeScript with a local compiler, Maven, Gradle, .NET, configured CMake builds, and syntax checks for Python, JavaScript, PHP, Ruby, Lua and Bash. For other projects, configure a build/check command in Settings; it runs in PowerShell in the workspace root. Do not put credentials in this command.
+Open **Git: Status, diff and stage** from the command palette to:
 
-Close tabs using their × button or Ctrl+W. Modified tabs offer Save, Discard, or Cancel; saving an untitled tab opens a file picker. Use Ctrl+Shift+S or **File: Save As** in the command palette to save under another name.
+- View staged and unstaged diffs
+- Stage files, commit, and switch or create branches
+- Merge branches and resolve conflicts
+- Push committed branches to the configured upstream
 
-In Settings, choose the indentation width (1–8 spaces) and disable **Vim editing mode** for direct typing without switching modes. Right-click Explorer entries to create files or folders, rename, or permanently delete files and empty folders. Close affected tabs before renaming. Deleting closes affected unmodified tabs automatically; save or close modified affected tabs first.
+Git must be installed and available on `PATH`. Configure Git credentials separately if a push asks for authentication.
 
-The welcome screen explains the basics on first launch; reopen it from **Help: Welcome and shortcuts** in the command palette. Command palette entries show configured shortcuts. Press F6 to switch focus between Explorer and the editor, and use Tab and Enter to navigate Explorer controls.
+### Use the integrated terminal
 
-Use Ctrl+Shift+V or **Markdown: Toggle preview** to render the current Markdown buffer, including unsaved edits. Use Ctrl+\\ or **Editor: Toggle split** to view two tabs side by side. Click a line in the inactive pane to edit that file; use either pane's dropdown to choose another open tab.
+Press ``Ctrl+` `` to open the terminal.
 
-The Markdown preview supports fenced and indented code blocks, task lists, basic tables, reference links, footnotes, and simple `<details>` sections. If an older version added indentation while pasting, enable **Undo old paste indentation in preview** to try to recover the view; this does not change the file and assumes the current indentation width matches the one used when pasting. Leave it off for normal Markdown. Task checkboxes are read-only. Images are shown as labeled placeholders, and other raw HTML is displayed as text; images and HTML are not loaded or executed.
+- Full interactive shell sessions with tabs and split panes
+- Windows PowerShell by default; choose PowerShell 7, Command Prompt, Git Bash, WSL, or a custom shell in Settings
+- ANSI colors, scrollback, alternate screens, and clipboard support
+- Path completion: type something like `cd f` or `cd src\`, then use Up/Down and Tab
+- Ctrl+click URLs to open them in your browser
+- Ctrl+click `path:line:column` text to open it in the editor
+- Arrow and Tab keys stay in the terminal instead of moving focus to buttons
 
-Ctrl+Shift+F opens Find in Files. With a workspace open, enter a search term and replacement, then choose **Preview replacements**. Searches are case-insensitive, single-line and limited to 5,000 matches; non-UTF-8 and binary files are skipped, and files with mixed line endings cannot be replaced. Select individual matches before applying them. Open unsaved buffers are included, changed files invalidate the preview, and edits are undoable in their editor tabs. Edits are not written directly, but autosave may subsequently save them.
+### Use AI chat (optional)
 
-Quick Open, Find in Files, and replacement previews scan in the background. They respect `.gitignore`, `.ignore`, and Git exclude rules; `.git`, `target`, `node_modules`, and `.venv` are always excluded. Find in Files shows up to 500 matches from saved files; replacement previews also use open buffers.
+Install one of these command-line tools:
 
-## Git and project commands
+- [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)
+- [Qoder CLI](https://docs.qoder.com/cli/installation)
 
-Open **Git: Status, diff and stage** from the command palette to inspect repository-wide changes, view staged or unstaged diffs, and explicitly stage individual files. Git must be installed and available on `PATH`. Untracked files have no Git diff until staged.
+Then open **Settings**, select the provider, set the CLI command if needed, sign in, and save.
 
-The Git window also supports committing, branches, and merges. Enter a message and use **Commit staged** to commit only what is currently staged; **Stage all** stages every change including untracked files. Switch branches from the branch dropdown, or enter a name and click **Create & switch** (or press Enter) to create and switch to a new branch. Choose another local branch and click **Merge into current** to merge it into the active branch. If the merge stops with conflicts, the window shows a merge-in-progress notice and conflicted files get **Open**, **Use ours** (take and stage the current branch version), **Use theirs** (take and stage the merged branch version), and **Mark resolved** (stage a manually edited file). Resolve conflicts, stage them, then commit; **Abort merge** abandons an in-progress merge. Git actions run in the background and report errors in the window.
+AI can answer questions, propose complete-file edits, create or update workspace files, and suggest build or check commands. Every change is shown as a reviewable diff before you apply it. Nova does not store provider credentials.
 
-The bottom-right branch indicator shows the current branch and its ahead/behind counts relative to the last fetch. Click it for Git status. Explorer and tab badges show local file states: `U` untracked, `M` modified, `A` added, `D` deleted, `R` renamed, `C` copied and `!` conflicted. `↑` marks net committed file changes since the merge base with the last known upstream, not uncommitted changes. Hover for details. The dot marks unsaved editor changes. Fetch first for current remote information; these badges do not guarantee what the remote currently contains.
+## Keyboard shortcuts
 
-The **↑ Push** button pushes the current committed branch to its configured upstream after confirmation. It does not stage, commit, force-push, or include uncommitted changes. A branch without a commit or configured upstream, or a detached HEAD, cannot be pushed from this button. If authentication is required, configure Git credentials separately; failures appear in the editor. Git status refreshes in the background approximately every 15 seconds, and Explorer refresh also requests an update.
+| Action | Shortcut |
+| --- | --- |
+| Command palette | `Ctrl+Shift+P` |
+| Quick Open | `Ctrl+P` |
+| Find and replace | `Ctrl+F` |
+| Find in Files | `Ctrl+Shift+F` |
+| Go to line | `Ctrl+G` |
+| Save As | `Ctrl+Shift+S` |
+| Close tab | `Ctrl+W` |
+| Toggle terminal | ``Ctrl+` `` |
+| Toggle split view | `Ctrl+\` |
+| Toggle word wrap | `Alt+Z` |
+| Format document | `Alt+Shift+F` |
+| Code actions | `Ctrl+.` |
+| Go to definition | `F12` |
+| Document symbols | `Ctrl+Shift+M` |
+| Workspace symbols | `Ctrl+T` |
+| Run project | `Ctrl+Shift+R` |
+| Test project | `Ctrl+Shift+T` |
+| Add cursor above/below | `Ctrl+Alt+Up/Down` |
+| Duplicate line | `Ctrl+Shift+D` |
+| Move line up/down | `Alt+Up/Down` |
+| Switch Explorer/editor focus | `F6` |
+| Clear extra cursors | `Esc` |
 
-Use **Project: Run** (Ctrl+Shift+R) or **Project: Test** (Ctrl+Shift+T) to run a command visibly in a new integrated terminal at the workspace root. Cargo projects use `cargo run` or `cargo test`; npm projects use the `start` or `test` script in `package.json`. Save changes first if they should be included: these actions do not save files. Debugger support is planned for a later milestone.
+All shortcuts can be reviewed through the command palette.
 
-## Integrated terminal
+## Tips and troubleshooting
 
-Open the terminal panel with Ctrl+` and drag its top border to resize it. Tabs opened with `+` run an interactive shell session using Windows ConPTY and a built-in terminal emulator, so you can type commands directly, answer prompts, and run full-screen or interactive tools. The default shell is Windows PowerShell; Settings lets you choose PowerShell 7, Command Prompt, Git Bash, WSL, or a custom command line. The shell tracks the panel size and resizes automatically. ANSI/VT colors, cursor movement, line editing, alternate screens, bracketed paste, and scrollback are supported. **Restart** replaces the shell with a fresh session of the configured shell in the terminal directory, **Clear** clears the screen and scrollback, and **Copy** copies the selected text or all plain-text output. **Split** shows two sessions side by side; click either pane to focus and edit it, and close a tab to stop its shell. Arrow and Tab keys stay inside the terminal (including path-completion selection) and do not move keyboard focus to toolbar or terminal buttons. Closing the panel keeps sessions available until a tab is closed, and the editor closes shells it started when it exits.
+- **Command palette:** not sure where a feature is? Press `Ctrl+Shift+P` and search for it.
+- **Welcome screen:** reopen it from **Help: Welcome and shortcuts** in the command palette.
+- **Language server not working:** click the LSP status at the bottom left, install the missing server, add it to `PATH`, and restart Nova.
+- **Git push fails:** make sure Git is on `PATH` and credentials are configured for your remote.
+- **AI chat does not start:** confirm the selected CLI is installed, the command path is correct, and you are signed in.
+- **Autosave and recovery:** autosave only overwrites files when disk contents match what Nova last loaded or saved. Recovery drafts require review and an explicit save.
+- **Explorer not updating:** use the refresh button in the Explorer.
 
-Ctrl+click a URL in terminal output to open it in the default browser, or Ctrl+click a file path (optionally with `:line` or `:line:column`) to open it in the editor at that location. Quoted paths with spaces and paths relative to the shell's working directory are supported. Hover with Ctrl held to see the clickable token underlined.
+## Development
 
-Drag in the terminal to select text. Ctrl+C, Ctrl+Shift+C, the toolbar **Copy** button, or right-click **Copy** copies the selection; with no selection, Ctrl+C interrupts the running command. Ctrl+V or Ctrl+Shift+V pastes, and right-click offers **Copy**, **Copy All**, **Paste**, **Select All**, and **Clear**. The same right-click **Cut**, **Copy**, **Paste**, and **Select All** menu is available in the editor and in text fields throughout Nova, alongside Ctrl+A and Ctrl+Shift+V.
+Run tests:
 
-When typing a path argument such as `cd f` or `cd src\`, the terminal suggests matching files and folders from the shell's current directory. Matches are case-insensitive, folders are listed first and completed with `\`, and paths with spaces are quoted. Use Up/Down to choose, Tab to accept, or Esc to dismiss; a single match completes immediately. If no path matches, Tab is sent to PowerShell as usual. Completion is disabled in full-screen alternate-screen programs and does not replace the first word of a command.
+```powershell
+cargo test
+```
 
-**Project: Run** and **Project: Test** open a new terminal tab at the workspace root and run the command there. Output streams live in the terminal, including compiler errors and progress updates; use Ctrl+C to interrupt the command, **Restart** to replace the shell, and the usual terminal selection and clipboard actions. Cargo output is colored and keeps progress updates in the console.
+See [BENCHMARKS.md](BENCHMARKS.md) for startup, typing, and project-search measurements and current large-file limitations.
 
-The Explorer shows the open workspace as a tree. Click a folder to expand or collapse it and a file to open it. Use the refresh button to see external changes and the collapse button to close all expanded folders.
+### Project layout
 
-Click the chevron beside a function's line number to fold or unfold its body. Folding is available for supported Rust, Python, JavaScript/TypeScript, Go, C/C++, Java and C# files. Moving or selecting into folded code reveals it; editing unfolds functions to keep the view in sync. Alt+Z toggles word wrap.
-
-## Autosave and recovery
-
-Autosave saves modified files only when their disk contents still match what the editor last loaded or saved. If the file changed or cannot be read, autosave leaves it alone and keeps a recovery draft. Explicit save asks before overwriting a changed or unreadable file. Restored drafts are marked modified and require review and an explicit save. Recovery drafts are saved when autosave is enabled; disabling autosave disables automatic draft recovery.
+- `src/main.rs`: application entry point
+- `src/app/`: editor state, GUI, input, files, dialogs, and tests
+- `src/lsp/`, `src/lsp.rs`: language-server integration
+- `src/terminal/`, `src/terminal.rs`: terminal emulator, PTY, and panel
+- `src/syntax.rs`, `src/markdown.rs`: highlighting and Markdown preview
+- `src/tabs.rs`, `src/search.rs`, `src/settings.rs`, `src/workspace.rs`: editor subsystems
