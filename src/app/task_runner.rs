@@ -250,6 +250,8 @@ pub(super) struct TaskCenterState {
     pub selected_run: Option<u64>,
     pub input_prompt: Option<TaskInputPrompt>,
     pub terminal_manager_open: bool,
+    pub terminal_diagnostics_open: bool,
+    pub terminal_diagnostics_profile: Option<String>,
     pub detected_root: Option<PathBuf>,
     pub detected: Vec<TaskDefinition>,
     pub runner: TaskRunManager,
@@ -272,6 +274,8 @@ impl TaskCenterState {
             selected_run: None,
             input_prompt: None,
             terminal_manager_open: false,
+            terminal_diagnostics_open: false,
+            terminal_diagnostics_profile: None,
             detected_root: None,
             detected: Vec::new(),
             runner: TaskRunManager::default(),
@@ -285,6 +289,7 @@ impl TaskCenterState {
             || self.task_editor.is_some()
             || self.input_prompt.is_some()
             || self.terminal_manager_open
+            || self.terminal_diagnostics_open
     }
 
     pub(super) fn running_count(&self) -> usize {

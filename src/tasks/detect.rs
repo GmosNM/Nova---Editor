@@ -215,7 +215,7 @@ pub fn detect_tasks(root: &Path) -> Vec<TaskDefinition> {
                 command: "mvn".into(),
                 args: args.into_iter().map(str::to_owned).collect(),
                 group: group.into(),
-                problem_matcher: "$gcc".into(),
+                problem_matcher: "$java".into(),
                 ..TaskDefinition::default()
             });
         }
@@ -236,7 +236,7 @@ pub fn detect_tasks(root: &Path) -> Vec<TaskDefinition> {
                 command: wrapper.into(),
                 args: args.into_iter().map(str::to_owned).collect(),
                 group: group.into(),
-                problem_matcher: "$gcc".into(),
+                problem_matcher: "$java".into(),
                 ..TaskDefinition::default()
             });
         }
@@ -268,7 +268,7 @@ pub fn detect_tasks(root: &Path) -> Vec<TaskDefinition> {
                 command: command.into(),
                 args,
                 group: group.into(),
-                problem_matcher: "$gcc".into(),
+                problem_matcher: "$cmake".into(),
                 ..TaskDefinition::default()
             });
         }

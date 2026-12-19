@@ -46,6 +46,18 @@ fn builtin_detection_covers_ecosystems() {
         } else {
             assert!(names.iter().any(|name| *name == expected), "{file}: {names:?}");
         }
+        if file == "pom.xml" || file == "build.gradle" {
+            assert!(
+                tasks.iter().all(|task| task.problem_matcher == "$java"),
+                "{file}: {tasks:?}"
+            );
+        }
+        if file == "CMakeLists.txt" {
+            assert!(
+                tasks.iter().all(|task| task.problem_matcher == "$cmake"),
+                "{file}: {tasks:?}"
+            );
+        }
         let configurations = build_run_configurations(&tasks);
         assert!(!configurations.is_empty(), "{file}: no run configurations");
         let _ = fs::remove_dir_all(&root);
@@ -111,6 +123,53 @@ fn problem_matchers_parse_real_compiler_fixtures() {
     assert_eq!(lint.len(), 1);
     assert_eq!(lint[0].line, 4);
     assert!(lint[0].message.contains("no-explicit-any"));
+
+    let mut maven = ProblemMatcherEngine::new("$java");
+    let maven_diag = maven.feed(
+        "[ERROR] /C:/work/demo/src/main/java/App.java:[12,21] cannot find symbol",
+    );
+    assert_eq!(maven_diag.len(), 1);
+    assert_eq!(
+        maven_diag[0].path,
+        PathBuf::from("/C:/work/demo/src/main/java/App.java")
+    );
+    assert_eq!((maven_diag[0].line, maven_diag[0].column), (12, 21));
+    assert_eq!(maven_diag[0].severity, TaskSeverity::Error);
+    assert!(maven_diag[0].message.contains("cannot find symbol"));
+    assert!(maven.feed("[INFO] BUILD FAILURE").is_empty());
+
+    let mut gradle = ProblemMatcherEngine::new("$java");
+    let gradle_diag = gradle.feed(
+        "C:\\work\\demo\\src\\main\\java\\App.java:9: error: ';' expected",
+    );
+    assert_eq!(gradle_diag.len(), 1);
+    assert_eq!(
+        gradle_diag[0].path,
+        PathBuf::from("C:\\work\\demo\\src\\main\\java\\App.java")
+    );
+    assert_eq!(gradle_diag[0].line, 9);
+    assert_eq!(gradle_diag[0].column, 1);
+    assert_eq!(gradle_diag[0].severity, TaskSeverity::Error);
+    assert!(gradle_diag[0].message.contains("expected"));
+    let javac_warning = gradle.feed("src/main/java/App.java:4: warning: [deprecation] foo()");
+    assert_eq!(javac_warning[0].severity, TaskSeverity::Warning);
+    assert_eq!(javac_warning[0].path, PathBuf::from("src/main/java/App.java"));
+
+    let mut cmake = ProblemMatcherEngine::new("$cmake");
+    let cmake_diag = cmake.feed(
+        "CMake Error at CMakeLists.txt:4 (add_executable):",
+    );
+    assert_eq!(cmake_diag.len(), 1);
+    assert_eq!(cmake_diag[0].path, PathBuf::from("CMakeLists.txt"));
+    assert_eq!(cmake_diag[0].line, 4);
+    assert_eq!(cmake_diag[0].severity, TaskSeverity::Error);
+    assert!(cmake_diag[0].message.contains("add_executable"));
+    let cmake_warning = cmake.feed(
+        "CMake Warning at src/main.cpp:18 (target_compile_definitions): unused definition",
+    );
+    assert_eq!(cmake_warning.len(), 1);
+    assert_eq!(cmake_warning[0].severity, TaskSeverity::Warning);
+    assert_eq!(cmake_warning[0].message, "unused definition");
 }
 
 #[test]

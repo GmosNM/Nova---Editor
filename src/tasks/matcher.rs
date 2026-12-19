@@ -84,6 +84,18 @@ impl ProblemMatcherEngine {
                 return diagnostics;
             }
         }
+        if self.wants_any(&["java", "maven", "gradle"]) {
+            if let Some(diagnostic) = parse_bracket_location(trimmed) {
+                diagnostics.push(diagnostic);
+                return diagnostics;
+            }
+        }
+        if self.wants("cmake") {
+            if let Some(diagnostic) = parse_cmake_error(trimmed) {
+                diagnostics.push(diagnostic);
+                return diagnostics;
+            }
+        }
         if self.wants("tsc") || self.wants("msbuild") {
             if let Some(diagnostic) = parse_parenthesized_location(trimmed) {
                 diagnostics.push(diagnostic);
@@ -96,7 +108,11 @@ impl ProblemMatcherEngine {
                 return diagnostics;
             }
         }
-        if self.wants("gcc") || self.wants("rust") || self.wants("tsc") {
+        if self.wants("gcc")
+            || self.wants("rust")
+            || self.wants("tsc")
+            || self.wants_any(&["java", "maven", "gradle"])
+        {
             if let Some(diagnostic) = parse_colon_location(trimmed, true, TaskSeverity::Error) {
                 diagnostics.push(diagnostic);
                 return diagnostics;
@@ -107,6 +123,12 @@ impl ProblemMatcherEngine {
             }
         }
         if self.matcher.is_empty() {
+            if let Some(diagnostic) = parse_bracket_location(trimmed) {
+                return vec![diagnostic];
+            }
+            if let Some(diagnostic) = parse_cmake_error(trimmed) {
+                return vec![diagnostic];
+            }
             if let Some(diagnostic) = parse_parenthesized_location(trimmed) {
                 return vec![diagnostic];
             }
@@ -122,6 +144,10 @@ impl ProblemMatcherEngine {
 
     fn wants(&self, name: &str) -> bool {
         self.matcher.is_empty() || self.matcher.contains(name)
+    }
+
+    fn wants_any(&self, names: &[&str]) -> bool {
+        self.matcher.is_empty() || names.iter().any(|name| self.matcher.contains(name))
     }
 }
 
@@ -157,6 +183,56 @@ fn parse_arrow_location(line: &str) -> Option<(PathBuf, usize, usize)> {
         captures[2].parse().ok()?,
         captures[3].parse().ok()?,
     ))
+}
+
+fn parse_bracket_location(line: &str) -> Option<TaskDiagnostic> {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern = PATTERN.get_or_init(|| {
+        Regex::new(r"^\s*\[(ERROR|WARNING|INFO|WARN)\]\s+(.+?):\[(\d+),(\d+)\]\s*(.+)$").unwrap()
+    });
+    let captures = pattern.captures(line)?;
+    let path = PathBuf::from(captures[2].trim());
+    if !looks_like_diagnostic_path(&path) {
+        return None;
+    }
+    let message = captures[5].trim();
+    if message.is_empty() {
+        return None;
+    }
+    Some(TaskDiagnostic {
+        path,
+        line: captures[3].parse().ok()?,
+        column: captures[4].parse().ok()?,
+        severity: parse_severity(&captures[1]),
+        message: message.to_owned(),
+    })
+}
+
+fn parse_cmake_error(line: &str) -> Option<TaskDiagnostic> {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern = PATTERN.get_or_init(|| {
+        Regex::new(r"^CMake (Error|Warning) at (.+):(\d+) \(([^)]+)\):\s*(.*)$").unwrap()
+    });
+    let captures = pattern.captures(line.trim())?;
+    let path = PathBuf::from(captures[2].trim());
+    if !looks_like_diagnostic_path(&path) {
+        return None;
+    }
+    let severity = parse_severity(&captures[1]);
+    let command = captures[4].trim();
+    let tail = captures[5].trim();
+    let message = if tail.is_empty() {
+        format!("CMake {} in {}", severity.label(), command)
+    } else {
+        tail.to_owned()
+    };
+    Some(TaskDiagnostic {
+        path,
+        line: captures[3].parse().ok()?,
+        column: 1,
+        severity,
+        message,
+    })
 }
 
 fn parse_parenthesized_location(line: &str) -> Option<TaskDiagnostic> {

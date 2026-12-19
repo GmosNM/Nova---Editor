@@ -211,6 +211,8 @@ Already present in the 0.1 foundation:
 
 **Goal:** make Nova's integrated terminal and task system powerful enough for real build and DevOps workflows.
 
+**Status:** implemented in the current 0.6 development line; automated coverage is in `src/terminal/`, `src/tasks/`, and `src/app/task_center_tests.rs`, and manual checks are in [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md).
+
 ### Terminal
 
 - Terminal profiles with per-profile env vars, working directory, shell arguments, icon, and default profile selection.
@@ -247,6 +249,8 @@ Already present in the 0.1 foundation:
 ## 0.7.0 — Debugging and testing
 
 **Goal:** let developers debug, run tests, and inspect coverage inside Nova.
+
+**Status:** implemented in the current 0.7 development line; automated coverage is in `src/debug/`, `src/testing/`, and `src/app/{debug_ui,test_ui}.rs`, and manual checks are in [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md).
 
 ### Debugger (DAP)
 

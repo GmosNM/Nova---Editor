@@ -52,12 +52,23 @@ pub(super) fn expand_profile_vars(text: &str) -> String {
     result
 }
 
+pub(super) fn expand_profile_template(text: &str, base: Option<&Path>) -> String {
+    let mut expanded = text.to_owned();
+    if let Some(base) = base {
+        let root = base.to_string_lossy();
+        expanded = expanded
+            .replace("${workspaceFolder}", &root)
+            .replace("${workspaceRoot}", &root);
+    }
+    expand_profile_vars(&expanded)
+}
+
 pub(super) fn resolve_profile_cwd(cwd: &str, base: Option<PathBuf>) -> Option<PathBuf> {
     let trimmed = cwd.trim();
     if trimmed.is_empty() {
         return base;
     }
-    let expanded = expand_profile_vars(trimmed);
+    let expanded = expand_profile_template(trimmed, base.as_deref());
     let home = || std::env::var_os("USERPROFILE").map(PathBuf::from);
     let candidate = if let Some(rest) = expanded.strip_prefix('~') {
         let mut path = home()?;
@@ -181,32 +192,27 @@ pub(super) fn shell_integration_command_line(
     }
 }
 
+const BASH_PROMPT_SCRIPT: &str = r#"__nova_prompt_command() {
+    local exit_code=$?
+    printf '\033]133;D;%s\033\\\033]133;A\033\\\033]7;file://%s%s\033\\PS %s> \033]133;B\033\\' "$exit_code" "${HOSTNAME:-localhost}" "$PWD" "$PWD"
+    return $exit_code
+}
+PROMPT_COMMAND=__nova_prompt_command
+PS0="${PS0-}"$'\033]133;C\033\\'
+"#;
+
 pub(super) fn shell_integration_setup(shell: TerminalShell) -> Option<String> {
     match shell {
         TerminalShell::PowerShell | TerminalShell::Pwsh => {
             Some(powershell_integration_script().to_owned())
         }
         TerminalShell::Bash => {
-            let script = r#"__nova_prompt_command() {
-    local exit_code=$?
-    printf '\033]133;D;%s\033\\\033]133;A\033\\\033]7;file://%s%s\033\\PS %s> \033]133;B\033\\' "$exit_code" "${HOSTNAME:-localhost}" "$PWD" "$PWD"
-    return $exit_code
-}
-PROMPT_COMMAND=__nova_prompt_command
-"#;
-            let path = write_shell_script("nova-prompt.sh", script)?;
+            let path = write_shell_script("nova-prompt.sh", BASH_PROMPT_SCRIPT)?;
             let display = path.to_string_lossy().replace('\\', "/");
             Some(format!("source '{display}'"))
         }
         TerminalShell::Wsl => {
-            let script = r#"__nova_prompt_command() {
-    local exit_code=$?
-    printf '\033]133;D;%s\033\\\033]133;A\033\\\033]7;file://%s%s\033\\PS %s> \033]133;B\033\\' "$exit_code" "${HOSTNAME:-localhost}" "$PWD" "$PWD"
-    return $exit_code
-}
-PROMPT_COMMAND=__nova_prompt_command
-"#;
-            let path = write_shell_script("nova-prompt.sh", script)?;
+            let path = write_shell_script("nova-prompt.sh", BASH_PROMPT_SCRIPT)?;
             Some(format!("source '{}'", wsl_mount_path(&path)))
         }
         TerminalShell::Cmd | TerminalShell::Custom => None,

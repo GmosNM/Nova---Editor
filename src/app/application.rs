@@ -124,6 +124,12 @@ impl EditorApp {
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+        if self.debug.needs_poll() || self.test_manager.needs_poll() {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
+        if self.test_manager.watch || self.debug.has_active_sessions() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
         self.schedule_git_overview(ctx);
     }
 }
@@ -160,6 +166,32 @@ impl EditorApp {
         self.request_inlay_hints_if_due();
         self.request_diagnostics_if_due();
         let now = Instant::now();
+        self.debug.poll(now);
+        self.test_manager.poll(now);
+        if self.debug.feedback != self.debug_ui.last_feedback {
+            self.debug_ui.last_feedback = self.debug.feedback.clone();
+            if let Some(feedback) = &self.debug.feedback {
+                self.status = format!("Debug: {feedback}");
+            }
+        }
+        if self.test_manager.feedback != self.test_ui.last_feedback {
+            self.test_ui.last_feedback = self.test_manager.feedback.clone();
+            if let Some(feedback) = &self.test_manager.feedback {
+                self.status = feedback.clone();
+            }
+        }
+        let selected_debug_frame = self
+            .debug
+            .selected_frame()
+            .filter(|_| self.debug.is_paused())
+            .map(|frame| frame.id);
+        if selected_debug_frame.is_some() && selected_debug_frame != self.debug_ui.last_revealed_frame {
+            self.debug_ui.last_revealed_frame = selected_debug_frame;
+            self.debug.sidebar_open = true;
+            self.debug_reveal_selected_frame();
+        } else if selected_debug_frame.is_none() {
+            self.debug_ui.last_revealed_frame = None;
+        }
         if self.lsp_change_pending {
             ctx.request_repaint_after(
                 self.lsp_change_ready
@@ -374,6 +406,10 @@ impl EditorApp {
             || self.lsp_tools.edit_preview.is_some()
             || self.lsp_tools.hierarchy.open
             || self.lsp_tools.language_status_open
+            || self.debug.pending_safety.is_some()
+            || self.debug.pending_install.is_some()
+            || self.debug_ui.editing_breakpoint.is_some()
+            || self.debug_ui.variable_edit.is_some()
             || self.task_center.modal_open();
         if !modal_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
             if self.explorer.has_keyboard_focus(&ctx) {
@@ -1018,6 +1054,7 @@ impl EditorApp {
         }
         self.show_outline_panel(root_ui, &ctx);
         self.show_ai_chat(root_ui, &ctx);
+        self.show_debug_side_panel(root_ui);
         egui::Panel::bottom("status")
             .default_size(28.0)
             .min_size(28.0)
@@ -1139,11 +1176,11 @@ impl EditorApp {
                         ));
                     }
                     let reserve = if status_window_width < 900.0 {
-                        200.0
+                        240.0
                     } else if self.workspace.root().is_some() {
-                        390.0
+                        480.0
                     } else {
-                        215.0
+                        300.0
                     };
                     let status_width = (ui.available_width() - reserve).max(0.0);
                     if self.mode == Mode::Command {
@@ -1174,6 +1211,8 @@ impl EditorApp {
                         }
                         self.show_git_status_buttons(ui, &ctx);
                         self.show_task_status_buttons(ui, &ctx);
+                        self.show_test_status_buttons(ui);
+                        self.show_debug_status_button(ui);
                         if status_window_width >= 720.0 {
                             ui.label(
                                 RichText::new(format!("Ln {}, Col {}", self.row + 1, self.col + 1))
@@ -1360,6 +1399,8 @@ impl EditorApp {
             self.show_hierarchy(&ctx);
         }
         self.show_task_ui(&ctx);
+        self.show_debug_windows(&ctx);
+        self.show_test_explorer(&ctx);
         self.schedule_pending_work(&ctx, Instant::now());
         if ctx.input(|input| !input.events.is_empty()) {
             ctx.request_repaint();

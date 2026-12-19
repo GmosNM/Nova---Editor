@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod debug;
 mod git;
 mod language;
 mod lsp;
@@ -12,6 +13,7 @@ mod syntax;
 mod tabs;
 mod tasks;
 mod terminal;
+mod testing;
 mod workspace;
 
 pub(crate) use app::{Palette, highlight_color};

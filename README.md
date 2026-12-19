@@ -4,7 +4,7 @@ Nova is a fast, local-first text editor for Windows, written in Rust.
 
 It combines a modern code editor, language-server intelligence, Git tools, an integrated terminal, and optional AI assistance in one lightweight app.
 
-**Status:** active development (0.3 development line). See [ROADMAP.md](ROADMAP.md) for the plan to 1.0.
+**Status:** active development (0.7 development line). See [ROADMAP.md](ROADMAP.md) for the plan to 1.0.
 
 ## Quick start
 
@@ -82,11 +82,47 @@ Press ``Ctrl+` `` to open the terminal.
 
 - Full interactive shell sessions with tabs and split panes
 - Windows PowerShell by default; choose PowerShell 7, Command Prompt, Git Bash, WSL, or a custom shell in Settings
+- Terminal profiles with per-profile environment variables, working directory, shell arguments, icon, color, remote/WSL warning, and default profile selection; `${workspaceFolder}`, `${workspaceRoot}`, `%VAR%`, and `${env:VAR}` expand in profile values
+- Shell integration for PowerShell, cmd, Git Bash, and WSL with prompt markers, command boundaries, exit codes, and working-directory tracking
 - ANSI colors, scrollback, alternate screens, and clipboard support
 - Path completion: type something like `cd f` or `cd src\`, then use Up/Down and Tab
 - Ctrl+click URLs to open them in your browser
 - Ctrl+click `path:line:column` text to open it in the editor
 - Arrow and Tab keys stay in the terminal instead of moving focus to buttons
+- **Terminal: Environment Diagnostics** from the command palette or Terminal Manager reports executable resolution, working directory, shell integration, profile environment keys, PATH availability, remote/WSL filesystem warnings, and live session state
+
+### Run tasks
+
+Open the **Task Center** from the command palette to manage workspace tasks, run configurations, output, history, and parsed problems.
+
+- Define tasks in workspace settings with command, arguments, working directory, environment, shell, group, background mode, dependencies, pre-launch tasks, and problem matcher
+- Built-in detection for Cargo, npm/pnpm/yarn/bun, Python, Go, Maven, Gradle, .NET, CMake, and Make projects
+- Variables such as `${workspaceFolder}`, `${file}`, `${fileBasename}`, `${fileDirname}`, `${input:name}`, and `${env:VAR}` plus dependency chains and input prompts
+- Run configurations for run, test, lint, and bench workflows with optional auto-save before tasks
+- Problem matchers turn compiler and linter output into clickable diagnostics for Rust, TypeScript/ESLint, Python, Go, C/C++, Java/Maven/Gradle, CMake, and MSBuild
+- Task commands run inside the embedded terminal; completion badges appear when a task finishes while unfocused
+
+### Debug code (DAP)
+
+Open the Debug sidebar from the status bar or run **Debug: Toggle debug sidebar**. Nova starts debug adapters with the Debug Adapter Protocol, shows threads, call stacks, lazy-expanded variables, watches, an evaluate console, loaded sources, breakpoints, and adapter logs, and supports multiple concurrent sessions with a session picker.
+
+- Launch and attach configurations generated for Cargo, Python, Node/TypeScript, Go, C/C++, and .NET when an adapter is available; **Refresh adapters** re-discovers installed adapters and missing adapters show an install prompt with a managed command you can copy or run in the terminal
+- Line breakpoints, function breakpoints, and exception filters; edit line breakpoints for conditions, hit counts, and logpoints
+- Continue, pause, step over/into/out, restart, stop, set-next-statement, and run-to-cursor where the adapter supports it
+- Inline values, hover evaluation, variable editing, and a debug console while paused
+- Breakpoints persist per workspace in `.nova/breakpoints.json`; source-map path mappings translate local breakpoint paths and adapter stack-frame paths
+- Attach and privileged launch configurations require confirmation; workspace trust gates debug starts and adapter installation
+
+### Test and measure coverage
+
+Open the **Test Explorer** from the status bar or command palette. Run tests from the Explorer, editor code lens, or gutter markers.
+
+- Detects Cargo tests, pytest/unittest, Jest/Vitest, Go test, and .NET tests; add generic command-based test suites in `.nova/settings.json`
+- Tree grouped by framework, file, and suite with filters, status icons, durations, and failure details including expected/actual diffs, clickable stack frames, and captured output
+- Run or debug a single test, file, folder, suite, or framework; rerun failed tests
+- Enable **Coverage** to collect line and branch coverage from Cargo (`cargo llvm-cov` LCOV), Go coverprofiles, and custom suites that emit LCOV/Go coverage output, then inspect the heatmap in the Coverage tab and jump to uncovered lines
+- Enable **Watch** to rerun the last scope after debounced workspace edits
+- **Export JUnit** writes `.nova/test-results.xml` for CI systems
 
 ### Use AI chat (optional)
 
@@ -124,6 +160,11 @@ AI can answer questions, propose complete-file edits, create or update workspace
 | Workspace symbols | `Ctrl+T` |
 | Run project | `Ctrl+Shift+R` |
 | Test project | `Ctrl+Shift+T` |
+| Start/continue debugging | `F5` |
+| Stop / restart debugging | `Shift+F5` / `Ctrl+Shift+F5` |
+| Step over / into / out | `Alt+F10` / `F11` / `Shift+F11` |
+| Run to cursor | `Shift+F9` |
+| Toggle / edit breakpoint | `Ctrl+F9` / `Alt+F9` |
 | Add cursor above/below | `Ctrl+Alt+Up/Down` |
 | Duplicate line | `Ctrl+Shift+D` |
 | Move line up/down | `Alt+Up/Down` |

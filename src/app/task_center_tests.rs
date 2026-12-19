@@ -717,6 +717,28 @@ fn task_center_editor_prompt_manager_and_status_bar_render_headless() {
     assert!(manager_text.contains("default profile: cmd-dev"), "{manager_text}");
     editor.task_center.terminal_manager_open = false;
 
+    editor.task_center.terminal_diagnostics_open = true;
+    let diagnostics_text = render_task_ui(&mut editor, &ctx);
+    assert!(
+        diagnostics_text.contains("Terminal Environment Diagnostics"),
+        "{diagnostics_text}"
+    );
+    assert!(diagnostics_text.contains("Executable"), "{diagnostics_text}");
+    assert!(
+        diagnostics_text.contains("Shell integration"),
+        "{diagnostics_text}"
+    );
+    assert!(
+        diagnostics_text.contains("Profile environment"),
+        "{diagnostics_text}"
+    );
+    assert!(
+        diagnostics_text.contains("Live terminal sessions"),
+        "{diagnostics_text}"
+    );
+    assert!(diagnostics_text.contains("Cmd Dev"), "{diagnostics_text}");
+    editor.task_center.terminal_diagnostics_open = false;
+
     editor.task_center.runner.unread_completions = 2;
     let raw = ui_raw_input();
     let status_text = {

@@ -45,7 +45,7 @@ impl EditorApp {
         let click_line_height = self.editor_line_height();
         let fold_row = response.interact_pointer_pos().and_then(|pos| {
             if pos.x < rect.left()
-                || pos.x >= rect.left() + 18.0
+                || pos.x >= rect.left() + GUTTER_FOLD_WIDTH
                 || pointer_in_minimap
                 || pos.y < content_top
             {
@@ -63,6 +63,69 @@ impl EditorApp {
                 .map(|segment| segment.row)
         });
         let clicked_fold = clicked && fold_row.is_some_and(|row| self.toggle_function_fold(row));
+        let click_target = if clicked && !pointer_in_minimap {
+            response.interact_pointer_pos().and_then(|pos| {
+                if pos.y < content_top {
+                    return None;
+                }
+                let visual_row = self.visual_row_at_y(
+                    pos.y,
+                    content_top,
+                    click_line_height,
+                    wrapped_for_hit.len(),
+                )?;
+                (visual_row < wrapped_for_hit.len())
+                    .then(|| self.wrapped_segment(&wrapped_for_hit, visual_row).row)
+                    .map(|row| (pos, row))
+            })
+        } else {
+            None
+        };
+        let breakpoint_gutter_row = click_target
+            .filter(|(pos, _)| {
+                pos.x >= rect.left() + GUTTER_BREAKPOINT_LEFT
+                    && pos.x < rect.left() + GUTTER_TEST_LEFT
+            })
+            .map(|(_, row)| row);
+        let test_gutter_row = click_target
+            .filter(|(pos, _)| {
+                pos.x >= rect.left() + GUTTER_TEST_LEFT
+                    && pos.x < rect.left() + GUTTER_NUMBER_LEFT
+            })
+            .map(|(_, row)| row);
+        let lens_click = click_target.and_then(|(pos, row)| {
+            let minimap_width = self
+                .editor_minimap_rect(rect)
+                .map_or(0.0, |minimap| minimap.width());
+            let lens_right = rect.right() - minimap_width - 8.0;
+            let lens_left = lens_right - 84.0;
+            if pos.x < lens_left || pos.x > lens_right {
+                return None;
+            }
+            let path = self.file.as_deref()?;
+            self.test_has_test_at_line(path, row + 1)
+                .then(|| (row, pos.x > lens_right - 42.0))
+        });
+        if let Some(row) = breakpoint_gutter_row
+            && let Some(path) = self.file.clone()
+        {
+            let edit = ctx.input(|input| input.modifiers.alt || input.modifiers.ctrl);
+            self.debug_toggle_breakpoint_at_line(&path, row + 1, edit);
+        }
+        if let Some(row) = test_gutter_row
+            && let Some(path) = self.file.clone()
+        {
+            let debug = ctx.input(|input| input.modifiers.alt || input.modifiers.ctrl);
+            self.test_gutter_click(&path, row, debug);
+        }
+        if let Some((row, debug)) = lens_click
+            && let Some(path) = self.file.clone()
+        {
+            self.test_gutter_click(&path, row, debug);
+        }
+        let clicked_editor_decor = breakpoint_gutter_row.is_some()
+            || test_gutter_row.is_some()
+            || lens_click.is_some();
         if response.drag_started() && !pointer_in_minimap {
             response.request_focus();
             if let Some(pos) = response.interact_pointer_pos() {
@@ -87,7 +150,7 @@ impl EditorApp {
                     self.extend_mouse_selection(pos, rect);
                 }
             }
-        } else if clicked && !clicked_fold && !pointer_in_minimap {
+        } else if clicked && !clicked_fold && !clicked_editor_decor && !pointer_in_minimap {
             response.request_focus();
             let mut active_tab_changed = false;
             if let Some(is_left) = self.split_render_side
@@ -325,6 +388,7 @@ impl EditorApp {
         };
         let hover_time = ctx.input(|input| input.time);
         self.update_mouse_hover(hover_target, hover_anchor, hover_time);
+        self.debug_update_hover(hover_target, self.mouse_hover_started_at, hover_time);
         if self.mouse_hover_target.is_some()
             && !self.mouse_hover_requested
             && let Some(started_at) = self.mouse_hover_started_at
@@ -505,6 +569,28 @@ impl EditorApp {
                 "lsp-hover",
                 hover_pos,
                 "Hover",
+                &hover,
+                self.hover_popup_offset,
+                &mut self.syntax_highlighter,
+                &self.palette,
+            );
+            self.hover_popup_rect = Some(popup.rect);
+            self.hover_popup_offset = popup.offset;
+            self.hover_popup_max_offset = popup.max_offset;
+        } else if let Some(hover) = self.debug.hover_text() {
+            let hover_pos = self.hover_popup_anchor.map_or(popup_pos, |anchor| {
+                Pos2::new(
+                    (anchor.x + 14.0)
+                        .clamp(screen.left(), (screen.right() - 440.0).max(screen.left())),
+                    (anchor.y + 14.0)
+                        .clamp(screen.top(), (screen.bottom() - 260.0).max(screen.top())),
+                )
+            });
+            let popup = show_lsp_text(
+                ctx,
+                "debug-hover",
+                hover_pos,
+                "Debug",
                 &hover,
                 self.hover_popup_offset,
                 &mut self.syntax_highlighter,
@@ -891,6 +977,70 @@ impl EditorApp {
         } else {
             Vec::new()
         };
+        let active_path = self.file.clone();
+        let file_breakpoints: Vec<(usize, bool, bool, bool, bool, bool)> = active_path
+            .as_deref()
+            .map(|path| {
+                self.debug
+                    .breakpoints
+                    .source
+                    .iter()
+                    .filter(|breakpoint| crate::debug::same_path(&breakpoint.path, path))
+                    .map(|breakpoint| {
+                        (
+                            breakpoint.line,
+                            breakpoint.enabled,
+                            breakpoint.verified,
+                            breakpoint.is_logpoint(),
+                            breakpoint.is_conditional(),
+                            breakpoint.is_hit_count(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut line_test_status: HashMap<usize, crate::testing::TestStatus> = HashMap::new();
+        if let Some(path) = active_path.as_deref() {
+            for test in &self.test_manager.tests {
+                if crate::debug::same_path(&test.file, path) {
+                    let status = self
+                        .test_manager
+                        .result_for(&test.id)
+                        .map(|result| result.status)
+                        .unwrap_or(crate::testing::TestStatus::NotRun);
+                    line_test_status
+                        .entry(test.line)
+                        .and_modify(|existing| *existing = aggregate_test_status(*existing, status))
+                        .or_insert(status);
+                }
+            }
+        }
+        let coverage_status_by_line: HashMap<usize, crate::testing::CoverageStatus> = active_path
+            .as_deref()
+            .and_then(|path| self.test_manager.coverage.file(path))
+            .map(|file| {
+                file.lines
+                    .iter()
+                    .map(|(line, coverage)| (*line, coverage.status()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let debug_stop_line = if self.debug.is_paused() {
+            active_path.as_deref().and_then(|path| {
+                self.debug
+                    .selected_frame()
+                    .filter(|frame| {
+                        frame
+                            .source
+                            .as_deref()
+                            .is_some_and(|source| crate::debug::same_path(source, path))
+                    })
+                    .map(|frame| frame.line)
+            })
+        } else {
+            None
+        };
+        let lens_font = FontId::proportional(10.5);
         {
             let ruler_right = rect.right() - minimap_width;
             let ruler_scroll = if self.word_wrap { 0 } else { self.scroll_col };
@@ -1006,6 +1156,38 @@ impl EditorApp {
                 painter.rect_filled(line_rect, 0.0, self.palette.surface);
                 painter.rect_filled(
                     Rect::from_min_size(line_rect.min, Vec2::new(2.0, line_height)),
+                    0.0,
+                    self.palette.accent,
+                );
+            }
+            if let Some(coverage) = coverage_status_by_line.get(&(row + 1)) {
+                let (color, alpha) = match coverage {
+                    crate::testing::CoverageStatus::Covered => (self.palette.insert, 26),
+                    crate::testing::CoverageStatus::Partial => (self.palette.warning, 40),
+                    crate::testing::CoverageStatus::Uncovered => (self.palette.error, 48),
+                    crate::testing::CoverageStatus::None => (self.palette.muted, 0),
+                };
+                if alpha > 0 {
+                    painter.rect_filled(
+                        line_rect,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
+                    );
+                }
+            }
+            if debug_stop_line == Some(row + 1) {
+                painter.rect_filled(
+                    line_rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(
+                        self.palette.accent.r(),
+                        self.palette.accent.g(),
+                        self.palette.accent.b(),
+                        22,
+                    ),
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(line_rect.min, Vec2::new(3.0, line_height)),
                     0.0,
                     self.palette.accent,
                 );
@@ -1182,6 +1364,65 @@ impl EditorApp {
                         Stroke::new(1.5, self.palette.muted),
                     ));
                 }
+                if let Some(&(_, enabled, verified, logpoint, conditional, hit_count)) =
+                    file_breakpoints.iter().find(|breakpoint| breakpoint.0 == row + 1)
+                {
+                    let color = if !enabled {
+                        self.palette.muted
+                    } else if logpoint {
+                        self.palette.accent
+                    } else if verified {
+                        self.palette.error
+                    } else {
+                        self.palette.warning
+                    };
+                    let center = Pos2::new(
+                        rect.left() + (GUTTER_BREAKPOINT_LEFT + GUTTER_TEST_LEFT) * 0.5,
+                        y + line_height * 0.5,
+                    );
+                    if logpoint {
+                        let radius = 4.5;
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                center + Vec2::new(0.0, -radius),
+                                center + Vec2::new(radius, 0.0),
+                                center + Vec2::new(0.0, radius),
+                                center + Vec2::new(-radius, 0.0),
+                            ],
+                            color,
+                            Stroke::NONE,
+                        ));
+                    } else if !enabled || !verified {
+                        painter.circle_stroke(center, 4.0, Stroke::new(1.5, color));
+                    } else {
+                        painter.circle_filled(center, 4.0, color);
+                    }
+                    if (conditional || hit_count) && enabled && !logpoint {
+                        painter.circle_filled(center, 1.5, self.palette.bg);
+                    }
+                }
+                if let Some(status) = line_test_status.get(&(row + 1)) {
+                    let color = match status {
+                        crate::testing::TestStatus::Passed => self.palette.insert,
+                        crate::testing::TestStatus::Failed
+                        | crate::testing::TestStatus::Errored => self.palette.error,
+                        crate::testing::TestStatus::Running => self.palette.accent,
+                        crate::testing::TestStatus::Skipped => self.palette.warning,
+                        crate::testing::TestStatus::NotRun => self.palette.muted,
+                    };
+                    let center = Pos2::new(
+                        rect.left() + (GUTTER_TEST_LEFT + GUTTER_NUMBER_LEFT) * 0.5,
+                        y + line_height * 0.5,
+                    );
+                    if matches!(
+                        status,
+                        crate::testing::TestStatus::NotRun | crate::testing::TestStatus::Skipped
+                    ) {
+                        painter.circle_stroke(center, 3.0, Stroke::new(1.2, color));
+                    } else {
+                        painter.circle_filled(center, 3.2, color);
+                    }
+                }
                 let number = (row + 1).to_string();
                 painter.text(
                     Pos2::new(line_number_right, y + 2.0),
@@ -1251,6 +1492,90 @@ impl EditorApp {
                     font.clone(),
                     self.palette.muted,
                 );
+            }
+            if debug_stop_line == Some(row + 1)
+                && !self.split_render_inactive
+                && segment.end_col == line_char_len
+                && let Some(path) = active_path.as_deref()
+            {
+                let values = self.debug.inline_values_for(path, row + 1);
+                if !values.is_empty() {
+                    let segment_width = visual_column(line, segment.end_col)
+                        .saturating_sub(visual_column(line, segment.start_col))
+                        .saturating_sub(scroll_col);
+                    let total_hint_shift = inlay_shift_before(&segment_hints, usize::MAX);
+                    let x = text_left
+                        + 12.0
+                        + (segment_width as f32 + total_hint_shift as f32 + 1.5) * char_width;
+                    let text = format!("  {}", values.join("  "));
+                    let galley = painter.layout_no_wrap(text, font.clone(), self.palette.accent);
+                    let pill = Rect::from_min_size(Pos2::new(x, y + 2.0), galley.size())
+                        .expand2(Vec2::splat(2.0));
+                    painter.rect_filled(pill, 3.0, self.palette.panel);
+                    painter.rect_stroke(
+                        pill,
+                        3.0,
+                        Stroke::new(1.0, self.palette.border),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(Pos2::new(x, y + 2.0), galley, self.palette.accent);
+                }
+            }
+            if line_test_status.contains_key(&(row + 1))
+                && segment.end_col == line_char_len
+                && !self.folded_functions.contains(&row)
+            {
+                let lens_right = rect.right() - minimap_width - 8.0;
+                let lens_left = lens_right - 84.0;
+                if lens_left > text_left + 40.0 {
+                    let run_rect = Rect::from_min_max(
+                        Pos2::new(lens_left, y + 1.0),
+                        Pos2::new(lens_right - 42.0, y + line_height - 1.0),
+                    );
+                    let debug_rect = Rect::from_min_max(
+                        Pos2::new(lens_right - 42.0, y + 1.0),
+                        Pos2::new(lens_right, y + line_height - 1.0),
+                    );
+                    let pointer_pos = ctx.input(|input| input.pointer.hover_pos());
+                    let run_hovered = !self.split_render_inactive
+                        && pointer_pos.is_some_and(|pos| run_rect.contains(pos));
+                    let debug_hovered = !self.split_render_inactive
+                        && pointer_pos.is_some_and(|pos| debug_rect.contains(pos));
+                    let accent_alpha = Color32::from_rgba_unmultiplied(
+                        self.palette.accent.r(),
+                        self.palette.accent.g(),
+                        self.palette.accent.b(),
+                        36,
+                    );
+                    if run_hovered {
+                        painter.rect_filled(run_rect, 3.0, accent_alpha);
+                    }
+                    if debug_hovered {
+                        painter.rect_filled(debug_rect, 3.0, accent_alpha);
+                    }
+                    painter.text(
+                        run_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Run",
+                        lens_font.clone(),
+                        if run_hovered {
+                            self.palette.accent
+                        } else {
+                            self.palette.muted
+                        },
+                    );
+                    painter.text(
+                        debug_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "Debug",
+                        lens_font.clone(),
+                        if debug_hovered {
+                            self.palette.accent
+                        } else {
+                            self.palette.muted
+                        },
+                    );
+                }
             }
             if let Some(diagnostic) =
                 inline_diagnostic(&pane_diagnostics, segment, line_char_len)
@@ -1580,5 +1905,25 @@ impl EditorApp {
                 );
             }
         }
+    }
+}
+
+fn aggregate_test_status(
+    current: crate::testing::TestStatus,
+    next: crate::testing::TestStatus,
+) -> crate::testing::TestStatus {
+    use crate::testing::TestStatus;
+    if matches!(current, TestStatus::Errored) || matches!(next, TestStatus::Errored) {
+        TestStatus::Errored
+    } else if matches!(current, TestStatus::Failed) || matches!(next, TestStatus::Failed) {
+        TestStatus::Failed
+    } else if matches!(current, TestStatus::Running) || matches!(next, TestStatus::Running) {
+        TestStatus::Running
+    } else if matches!(current, TestStatus::Passed) || matches!(next, TestStatus::Passed) {
+        TestStatus::Passed
+    } else if matches!(current, TestStatus::Skipped) || matches!(next, TestStatus::Skipped) {
+        TestStatus::Skipped
+    } else {
+        TestStatus::NotRun
     }
 }

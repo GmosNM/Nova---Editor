@@ -53,6 +53,10 @@ pub struct WorkspaceSettings {
     pub tasks: Vec<TaskDefinition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_configurations: Vec<RunConfiguration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_configurations: Vec<crate::debug::LaunchConfiguration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_suites: Vec<crate::testing::TestSuiteConfig>,
 }
 
 fn merge_json_objects(base: &mut serde_json::Map<String, serde_json::Value>, overlay: &serde_json::Map<String, serde_json::Value>) {
@@ -149,6 +153,32 @@ impl WorkspaceSettings {
                     *existing = configuration.clone();
                 } else {
                     self.run_configurations.push(configuration.clone());
+                }
+            }
+        }
+        if !higher.launch_configurations.is_empty() {
+            for configuration in &higher.launch_configurations {
+                if let Some(existing) = self
+                    .launch_configurations
+                    .iter_mut()
+                    .find(|candidate| candidate.name.eq_ignore_ascii_case(&configuration.name))
+                {
+                    *existing = configuration.clone();
+                } else {
+                    self.launch_configurations.push(configuration.clone());
+                }
+            }
+        }
+        if !higher.test_suites.is_empty() {
+            for suite in &higher.test_suites {
+                if let Some(existing) = self
+                    .test_suites
+                    .iter_mut()
+                    .find(|candidate| candidate.name.eq_ignore_ascii_case(&suite.name))
+                {
+                    *existing = suite.clone();
+                } else {
+                    self.test_suites.push(suite.clone());
                 }
             }
         }

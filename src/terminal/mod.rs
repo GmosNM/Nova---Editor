@@ -1,5 +1,6 @@
 mod ansi;
 mod completion;
+mod diagnostics;
 mod emulator;
 mod input;
 mod links;
@@ -91,6 +92,7 @@ pub struct TerminalSessionInfo {
     pub color: String,
     pub remote: bool,
     pub shell_label: String,
+    pub shell_integration: bool,
     pub working_directory: Option<PathBuf>,
     pub alive: bool,
     pub running_command: Option<String>,
@@ -170,5 +172,7 @@ use session::*;
 use shell::*;
 use widgets::*;
 
+pub use diagnostics::{TerminalDiagnosticLevel, terminal_environment_report};
+pub(crate) use diagnostics::resolve_program_in;
 pub use links::open_external_url;
 pub(crate) use session::create_process_job;

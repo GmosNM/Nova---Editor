@@ -1426,3 +1426,213 @@ fn cmd_shell_integration_marks_prompt_boundaries_and_cwd_without_leaks() {
     assert!(record.duration_ms.is_some());
     drop(session);
 }
+
+#[test]
+fn profile_templates_expand_workspace_variables_for_cwd_and_env() {
+    use crate::settings::{TerminalProfile, TerminalShell};
+    let root = std::env::temp_dir().join(format!(
+        "nova-terminal-template-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let sub_canonical = normalize_terminal_path(std::fs::canonicalize(&sub).unwrap());
+    let root_text = root.display().to_string();
+    let mut config = TerminalConfig::default();
+    config.shell_integration = false;
+    config.profiles = vec![TerminalProfile {
+        id: "templated".into(),
+        name: "Templated".into(),
+        shell: TerminalShell::Cmd,
+        cwd: "${workspaceFolder}\\sub".into(),
+        env: BTreeMap::from([
+            ("NOVA_WS".into(), "${workspaceFolder}".into()),
+            ("NOVA_WS_ROOT".into(), "${workspaceRoot}".into()),
+            ("NOVA_WS_SUB".into(), "${workspaceFolder}\\sub".into()),
+        ]),
+        ..TerminalProfile::default()
+    }];
+    config.default_profile = "templated".into();
+    let session =
+        PtySession::new_with_profile(1, Some(root.clone()), &config, Some("templated"));
+    assert!(session.alive);
+    assert_eq!(
+        session.working_directory.as_deref(),
+        Some(sub_canonical.as_path())
+    );
+    assert_eq!(
+        session.profile_env.get("NOVA_WS").map(String::as_str),
+        Some(root_text.as_str())
+    );
+    assert_eq!(
+        session.profile_env.get("NOVA_WS_ROOT").map(String::as_str),
+        Some(root_text.as_str())
+    );
+    assert_eq!(
+        session.profile_env.get("NOVA_WS_SUB").map(String::as_str),
+        Some(format!("{root_text}\\sub").as_str())
+    );
+    assert_eq!(
+        expand_profile_template("${workspaceFolder}|${workspaceRoot}", Some(&root)),
+        format!("{root_text}|{root_text}")
+    );
+    drop(session);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn bash_and_wsl_shell_integration_emit_command_start_marker() {
+    let bash = shell_integration_setup(TerminalShell::Bash).unwrap();
+    assert!(bash.starts_with("source '"));
+    assert!(bash.ends_with("/nova-prompt.sh'"));
+    let script_path = std::env::temp_dir()
+        .join("nova-shell-integration")
+        .join("nova-prompt.sh");
+    let script = std::fs::read_to_string(&script_path).unwrap();
+    assert!(script.contains("PROMPT_COMMAND=__nova_prompt_command"));
+    assert!(script.contains("PS0="));
+    assert!(script.contains(r"\033]133;C\033\\"));
+    assert!(script.contains(r"\033]133;D;%s\033\\"));
+    assert!(script.contains(r"\033]7;file://"));
+    let wsl = shell_integration_setup(TerminalShell::Wsl).unwrap();
+    assert!(wsl.starts_with("source '/mnt/"), "{wsl}");
+    assert!(wsl.ends_with("/nova-prompt.sh'"), "{wsl}");
+}
+
+#[test]
+fn resolve_program_in_uses_path_pathext_and_direct_paths() {
+    let root = std::env::temp_dir().join(format!(
+        "nova-terminal-resolve-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let tools = root.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let tool = tools.join("novatool.exe");
+    std::fs::write(&tool, "stub").unwrap();
+    let script = tools.join("run.cmd");
+    std::fs::write(&script, "@echo off").unwrap();
+
+    assert_eq!(
+        resolve_program_in(
+            "novatool",
+            &format!("\"{}\";missing", tools.display()),
+            ".exe;.bat",
+            None
+        ),
+        Some(tool.clone())
+    );
+    assert_eq!(
+        resolve_program_in("\"novatool\"", tools.to_string_lossy().as_ref(), ".exe", None)
+            .as_deref()
+            .map(|path| path.to_string_lossy().to_ascii_lowercase()),
+        Some(tool.to_string_lossy().to_ascii_lowercase())
+    );
+    assert_eq!(
+        resolve_program_in("run.cmd", "", ".exe", Some(&tools))
+            .as_deref()
+            .map(|path| path.to_string_lossy().to_string()),
+        Some(script.to_string_lossy().to_string())
+    );
+    assert_eq!(resolve_program_in("run", "", ".cmd", None), None);
+    assert_eq!(
+        resolve_program_in(
+            &tools.join("run").to_string_lossy(),
+            "",
+            ".cmd",
+            None
+        )
+        .as_deref()
+        .map(|path| path.to_string_lossy().to_string()),
+        Some(script.to_string_lossy().to_string())
+    );
+    assert_eq!(resolve_program_in("missing-tool-xyz", tools.to_string_lossy().as_ref(), ".EXE", None), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn terminal_environment_report_surfaces_profile_diagnostics() {
+    use crate::settings::{TerminalProfile, TerminalShell};
+    let root = std::env::temp_dir().join(format!(
+        "nova-terminal-report-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let sub = root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let sub_canonical = normalize_terminal_path(std::fs::canonicalize(&sub).unwrap());
+    let executable = root.join("nova-diag-shell.exe");
+    std::fs::write(&executable, "stub").unwrap();
+    let command = format!("{} --flag", executable.display());
+    let mut config = TerminalConfig::default();
+    config.shell_integration = false;
+    config.profiles = vec![TerminalProfile {
+        id: "diag".into(),
+        name: "Diag".into(),
+        shell: TerminalShell::Custom,
+        custom_command: command.clone(),
+        cwd: "${workspaceFolder}\\sub".into(),
+        env: BTreeMap::from([(
+            "NOVA_DIAG_TOKEN".into(),
+            "supersecret-env-value".into(),
+        )]),
+        remote: true,
+        ..TerminalProfile::default()
+    }];
+    config.default_profile = "diag".into();
+    let report = terminal_environment_report(&config, None, Some(root.clone()));
+    assert_eq!(report.profile_id, "diag");
+    assert_eq!(report.profile_name, "Diag");
+    let item = |label: &str| {
+        report
+            .items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("missing item {label}: {:?}", report.items))
+    };
+    assert_eq!(item("Executable").level, TerminalDiagnosticLevel::Ok);
+    assert_eq!(item("Executable").value, executable.display().to_string());
+    assert_eq!(item("Working directory").level, TerminalDiagnosticLevel::Ok);
+    assert_eq!(
+        item("Working directory").value,
+        sub_canonical.display().to_string()
+    );
+    assert_eq!(item("Shell integration").level, TerminalDiagnosticLevel::Info);
+    assert_eq!(item("Shell integration").value, "Disabled");
+    assert!(item("Profile environment").value.contains("NOVA_DIAG_TOKEN"));
+    assert!(!format!("{report:?}").contains("supersecret-env-value"));
+    assert_eq!(item("Filesystem boundary").level, TerminalDiagnosticLevel::Warning);
+    assert!(item("Filesystem boundary").value.contains("remote"));
+    assert!(report.items.iter().any(|item| item.label == "Startup hint"));
+    assert!(report.items.iter().any(|item| item.label == "PATH"));
+    assert_eq!(item("Profile configuration").level, TerminalDiagnosticLevel::Ok);
+
+    let mut broken = config.clone();
+    broken.profiles[0].remote = false;
+    broken.profiles[0].custom_command = "nova-missing-shell-binary-xyz.exe".into();
+    let broken_report = terminal_environment_report(&broken, Some("diag"), Some(root.clone()));
+    let executable_item = broken_report
+        .items
+        .iter()
+        .find(|item| item.label == "Executable")
+        .unwrap();
+    assert_eq!(executable_item.level, TerminalDiagnosticLevel::Error);
+    assert!(executable_item.value.contains("Not found"));
+    assert!(
+        executable_item
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Hint:"))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

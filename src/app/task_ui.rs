@@ -118,6 +118,9 @@ impl EditorApp {
         if self.task_center.terminal_manager_open {
             self.show_terminal_manager(ctx);
         }
+        if self.task_center.terminal_diagnostics_open {
+            self.show_terminal_diagnostics(ctx);
+        }
     }
 
     fn task_feedback_label(&self, ui: &mut egui::Ui) {
@@ -862,7 +865,7 @@ impl EditorApp {
                     ui.add(
                         egui::TextEdit::singleline(&mut editor.draft.problem_matcher)
                             .desired_width(180.0)
-                            .hint_text("$rustc / $tsc / $gcc / $msbuild"),
+                            .hint_text("$rustc / $tsc / $gcc / $java / $cmake / $msbuild"),
                     );
                 });
                 ui.horizontal(|ui| {

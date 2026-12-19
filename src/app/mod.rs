@@ -52,6 +52,8 @@ mod git_workbench_tabs;
 mod task_actions;
 mod task_runner;
 mod task_ui;
+mod debug_ui;
+mod test_ui;
 mod terminal_manager_ui;
 mod terminal_settings_ui;
 
@@ -124,7 +126,10 @@ const SEARCH_CURRENT_MATCH: Color32 = Color32::from_rgb(150, 100, 30);
 const CHAR_WIDTH: f32 = 9.6;
 const LINE_HEIGHT: f32 = 21.0;
 const WHEEL_SCROLL_MULTIPLIER: f32 = 3.0;
-const GUTTER_NUMBER_LEFT: f32 = 19.0;
+const GUTTER_FOLD_WIDTH: f32 = 18.0;
+const GUTTER_BREAKPOINT_LEFT: f32 = 18.0;
+const GUTTER_TEST_LEFT: f32 = 30.0;
+const GUTTER_NUMBER_LEFT: f32 = 42.0;
 const GUTTER_NUMBER_GAP: f32 = 18.0;
 const GUTTER_CODE_PADDING: f32 = 12.0;
 const GUTTER_MIN_DIGITS: usize = 4;
@@ -529,6 +534,10 @@ struct EditorApp {
     workspace_state: workspace_ui::WorkspaceState,
     lsp_tools: LspToolsState,
     task_center: TaskCenterState,
+    debug: crate::debug::DebugManager,
+    debug_ui: debug_ui::DebugUiState,
+    test_manager: crate::testing::TestManager,
+    test_ui: test_ui::TestUiState,
 }
 
 impl Deref for EditorApp {
@@ -732,6 +741,10 @@ impl EditorApp {
             workspace_state: workspace_ui::WorkspaceState::default(),
             lsp_tools: LspToolsState::default(),
             task_center: task_state,
+            debug: crate::debug::DebugManager::new(),
+            debug_ui: debug_ui::DebugUiState::default(),
+            test_manager: crate::testing::TestManager::new(),
+            test_ui: test_ui::TestUiState::default(),
         }
     }
 
@@ -979,6 +992,11 @@ impl EditorApp {
         self.workspace_settings = layered;
         self.apply_effective_config();
         self.task_refresh_tasks_on_workspace_change();
+        let root = self.workspace.root().map(Path::to_path_buf);
+        self.debug
+            .sync_workspace(root.clone(), &self.workspace_settings.launch_configurations);
+        self.test_manager
+            .sync_workspace(root, &self.workspace_settings.test_suites);
     }
 
     fn open_search(&mut self) {
@@ -1080,6 +1098,8 @@ impl EditorApp {
         self.hover_popup_offset = Vec2::ZERO;
         self.hover_popup_max_offset = Vec2::ZERO;
         self.lsp.clear_hover();
+        self.debug.clear_hover();
+        self.debug_ui.hover_key = None;
     }
 
     fn dismiss_mouse_hover_until_pointer_moves(&mut self) {
@@ -1112,6 +1132,7 @@ impl EditorApp {
             return;
         };
         if !self.mouse_hover_requested
+            && !self.debug.is_paused()
             && self
                 .mouse_hover_started_at
                 .is_some_and(|started_at| time - started_at >= 0.45)

@@ -93,7 +93,7 @@ impl PtySession {
                     profile.cwd.trim()
                 ));
             }
-            base_directory
+            base_directory.clone()
         });
         let warning = if profile.uses_remote_filesystem() {
             let root = config.wsl_mount_root.trim();
@@ -109,19 +109,31 @@ impl PtySession {
         };
         let shell = profile.shell;
         let custom_shell = if shell == TerminalShell::Custom {
-            profile.custom_command.clone()
+            expand_profile_template(&profile.custom_command, base_directory.as_deref())
         } else {
-            config.custom_command.clone()
+            expand_profile_template(&config.custom_command, base_directory.as_deref())
         };
         let shell_label = shell_display_name(shell, &custom_shell);
-        let mut command_line = profile.command_line_with(config);
+        let mut command_line = expand_profile_template(
+            &profile.command_line_with(config),
+            base_directory.as_deref(),
+        );
         let mut integration_via_launch = false;
         if config.shell_integration {
             let (line, via_launch) = shell_integration_command_line(shell, command_line);
             command_line = line;
             integration_via_launch = via_launch;
         }
-        let mut env = profile.env.clone();
+        let mut env = profile
+            .env
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    expand_profile_template(value, base_directory.as_deref()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         if config.shell_integration {
             env.insert("NOVA_SHELL_INTEGRATION".into(), "1".into());
             env.insert("NOVA_TERMINAL_PROFILE".into(), profile.id.clone());

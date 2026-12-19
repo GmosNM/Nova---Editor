@@ -86,6 +86,7 @@ impl Terminal {
                 color: session.profile_color.clone(),
                 remote: session.remote,
                 shell_label: session.shell_label.clone(),
+                shell_integration: session.shell_integration,
                 working_directory: session.working_directory.clone(),
                 alive: session.alive,
                 running_command: session.running_command.clone(),

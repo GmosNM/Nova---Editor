@@ -44,6 +44,7 @@ pub(super) enum Action {
     StopTask,
     TaskHistory,
     TerminalManager,
+    TerminalDiagnostics,
     Settings,
     Terminal,
     Format,
@@ -144,6 +145,27 @@ pub(super) enum Action {
     CallHierarchy,
     TypeHierarchy,
     RestartLanguageServer,
+    DebugToggleSidebar,
+    DebugStartContinue,
+    DebugPause,
+    DebugStop,
+    DebugRestart,
+    DebugStepOver,
+    DebugStepInto,
+    DebugStepOut,
+    DebugRunToCursor,
+    DebugToggleBreakpoint,
+    DebugEditBreakpoint,
+    DebugBreakpoints,
+    TestExplorer,
+    TestRunAll,
+    TestRerunFailed,
+    TestRunFile,
+    TestDebug,
+    TestToggleWatch,
+    TestToggleCoverage,
+    TestExportJunit,
+    TestNextUncovered,
 }
 
 #[derive(Clone, Copy)]
@@ -192,6 +214,7 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "settings", label: "Editor: Settings", default_shortcut: "", scope: Global, action: Action::Settings },
         CommandDef { id: "terminal", label: "Terminal: Toggle", default_shortcut: "Ctrl+`", scope: Global, action: Action::Terminal },
         CommandDef { id: "terminal_manager", label: "Terminal: Manage Profiles and Sessions", default_shortcut: "", scope: Global, action: Action::TerminalManager },
+        CommandDef { id: "terminal_diagnostics", label: "Terminal: Environment Diagnostics", default_shortcut: "", scope: Global, action: Action::TerminalDiagnostics },
         CommandDef { id: "format_document", label: "Language: Format document", default_shortcut: "Alt+Shift+F", scope: Editor, action: Action::Format },
         CommandDef { id: "format_selection", label: "Language: Format selection", default_shortcut: "", scope: Editor, action: Action::FormatSelection },
         CommandDef { id: "fix_all", label: "Language: Fix all (source action)", default_shortcut: "", scope: Editor, action: Action::FixAll },
@@ -292,6 +315,27 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "call_hierarchy", label: "Language: Show call hierarchy", default_shortcut: "", scope: Editor, action: Action::CallHierarchy },
         CommandDef { id: "type_hierarchy", label: "Language: Show type hierarchy", default_shortcut: "", scope: Editor, action: Action::TypeHierarchy },
         CommandDef { id: "restart_language_server", label: "Language: Restart language server", default_shortcut: "", scope: Global, action: Action::RestartLanguageServer },
+        CommandDef { id: "debug_toggle_sidebar", label: "Debug: Toggle debug sidebar", default_shortcut: "", scope: Global, action: Action::DebugToggleSidebar },
+        CommandDef { id: "debug_start_continue", label: "Debug: Start / Continue", default_shortcut: "F5", scope: Global, action: Action::DebugStartContinue },
+        CommandDef { id: "debug_pause", label: "Debug: Pause", default_shortcut: "", scope: Global, action: Action::DebugPause },
+        CommandDef { id: "debug_stop", label: "Debug: Stop", default_shortcut: "Shift+F5", scope: Global, action: Action::DebugStop },
+        CommandDef { id: "debug_restart", label: "Debug: Restart", default_shortcut: "Ctrl+Shift+F5", scope: Global, action: Action::DebugRestart },
+        CommandDef { id: "debug_step_over", label: "Debug: Step over", default_shortcut: "Alt+F10", scope: Global, action: Action::DebugStepOver },
+        CommandDef { id: "debug_step_into", label: "Debug: Step into", default_shortcut: "F11", scope: Global, action: Action::DebugStepInto },
+        CommandDef { id: "debug_step_out", label: "Debug: Step out", default_shortcut: "Shift+F11", scope: Global, action: Action::DebugStepOut },
+        CommandDef { id: "debug_run_to_cursor", label: "Debug: Run to cursor", default_shortcut: "Shift+F9", scope: Editor, action: Action::DebugRunToCursor },
+        CommandDef { id: "debug_toggle_breakpoint", label: "Debug: Toggle breakpoint at cursor", default_shortcut: "Ctrl+F9", scope: Editor, action: Action::DebugToggleBreakpoint },
+        CommandDef { id: "debug_edit_breakpoint", label: "Debug: Edit breakpoint at cursor (condition, hit count, logpoint)", default_shortcut: "Alt+F9", scope: Editor, action: Action::DebugEditBreakpoint },
+        CommandDef { id: "debug_breakpoints", label: "Debug: Show breakpoints", default_shortcut: "", scope: Global, action: Action::DebugBreakpoints },
+        CommandDef { id: "test_explorer", label: "Testing: Show Test Explorer", default_shortcut: "", scope: Global, action: Action::TestExplorer },
+        CommandDef { id: "test_run_all", label: "Testing: Run all tests", default_shortcut: "", scope: Global, action: Action::TestRunAll },
+        CommandDef { id: "test_rerun_failed", label: "Testing: Rerun failed tests", default_shortcut: "", scope: Global, action: Action::TestRerunFailed },
+        CommandDef { id: "test_run_file", label: "Testing: Run tests in current file", default_shortcut: "", scope: Global, action: Action::TestRunFile },
+        CommandDef { id: "test_debug", label: "Testing: Debug selected test or current file", default_shortcut: "", scope: Global, action: Action::TestDebug },
+        CommandDef { id: "test_toggle_watch", label: "Testing: Toggle watch mode", default_shortcut: "", scope: Global, action: Action::TestToggleWatch },
+        CommandDef { id: "test_toggle_coverage", label: "Testing: Toggle coverage", default_shortcut: "", scope: Global, action: Action::TestToggleCoverage },
+        CommandDef { id: "test_export_junit", label: "Testing: Export JUnit XML", default_shortcut: "", scope: Global, action: Action::TestExportJunit },
+        CommandDef { id: "test_next_uncovered", label: "Testing: Go to next uncovered line", default_shortcut: "", scope: Global, action: Action::TestNextUncovered },
     ];
     for &(label, kind) in CaseTransform::ALL {
         let id = match kind {
@@ -743,6 +787,11 @@ impl EditorApp {
                     self.task_center.terminal_manager_open = true;
                     self.task_center.task_feedback = None;
                 }
+                Action::TerminalDiagnostics => {
+                    self.task_center.terminal_diagnostics_open = true;
+                    self.task_center.terminal_diagnostics_profile = None;
+                    self.task_center.task_feedback = None;
+                }
                 Action::Settings => {
                     self.settings_draft = self.base_config.clone();
                     self.workspace_settings_draft = self.workspace_settings.clone();
@@ -944,6 +993,27 @@ impl EditorApp {
                     self.request_hierarchy(lsp_state::HierarchyKind::Type);
                 }
                 Action::RestartLanguageServer => self.restart_language_server(),
+                Action::DebugToggleSidebar => self.debug_toggle_sidebar(),
+                Action::DebugStartContinue => self.debug_start_or_continue(),
+                Action::DebugPause => self.debug_pause_session(),
+                Action::DebugStop => self.debug_stop_session(),
+                Action::DebugRestart => self.debug_restart_session(),
+                Action::DebugStepOver => self.debug_step_over(),
+                Action::DebugStepInto => self.debug_step_into(),
+                Action::DebugStepOut => self.debug_step_out(),
+                Action::DebugRunToCursor => self.debug_run_to_cursor(),
+                Action::DebugToggleBreakpoint => self.debug_toggle_breakpoint_at_cursor(),
+                Action::DebugEditBreakpoint => self.debug_edit_breakpoint_at_cursor(),
+                Action::DebugBreakpoints => self.debug_open_breakpoints(),
+                Action::TestExplorer => self.test_open_explorer(),
+                Action::TestRunAll => self.test_run_all(),
+                Action::TestRerunFailed => self.test_rerun_failed(),
+                Action::TestRunFile => self.test_run_current_file(),
+                Action::TestDebug => self.test_debug_selected_or_current(),
+                Action::TestToggleWatch => self.test_toggle_watch(),
+                Action::TestToggleCoverage => self.test_toggle_coverage(),
+                Action::TestExportJunit => self.test_export_junit(),
+                Action::TestNextUncovered => self.test_next_uncovered(),
             }
         }
 
