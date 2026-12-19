@@ -101,6 +101,27 @@ impl Terminal {
         self.active_session
     }
 
+    pub fn selected_text(&self) -> Option<String> {
+        self.active_session
+            .and_then(|id| self.pty_sessions.iter().find(|session| session.id == id))
+            .and_then(|session| session.selected_text())
+    }
+
+    pub fn active_plain_text(&self) -> Option<String> {
+        self.active_session
+            .and_then(|id| self.pty_sessions.iter().find(|session| session.id == id))
+            .map(|session| session.emulator.plain_text())
+    }
+
+    pub fn tail_text(&self, max_chars: usize) -> Option<String> {
+        let mut text = self.active_plain_text()?;
+        if text.chars().count() > max_chars {
+            let skip = text.chars().count() - max_chars;
+            text = text.chars().skip(skip).collect();
+        }
+        Some(text)
+    }
+
     pub fn create_session_with_profile(&mut self, profile_id: &str) {
         let id = self.next_session_id;
         self.next_session_id += 1;

@@ -2,6 +2,14 @@ use super::*;
 
 impl EditorApp {
     pub(super) fn handle_key(&mut self, key: Key, modifiers: egui::Modifiers, ctx: &egui::Context) {
+        if self.ai_ghost_can_handle_key() && !modifiers.ctrl && !modifiers.alt && !modifiers.shift {
+            if key == Key::Tab && self.ai_ghost_accept() {
+                return;
+            }
+            if key == Key::Escape && self.ai_ghost_reject() {
+                return;
+            }
+        }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("toggle_wrap")) {
             self.base_config.word_wrap = !self.base_config.word_wrap;
             self.scroll_row = 0;

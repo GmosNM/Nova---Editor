@@ -660,6 +660,14 @@ impl EditorApp {
                         self.action_snapshot = None;
                     }
                 }
+                if self
+                    .ai_workspace
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| path.starts_with(root))
+                {
+                    self.ai_workspace.index.dirty = true;
+                }
                 self.request_git_refresh();
                 true
             }

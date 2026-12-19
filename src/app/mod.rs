@@ -1,5 +1,6 @@
 mod ai;
 mod ai_validation;
+mod ai_workspace;
 mod application;
 mod commands;
 mod dialogs;
@@ -530,6 +531,7 @@ struct EditorApp {
     surround_input: String,
     surround_focus_pending: bool,
     ai_chat: ai::AiChatState,
+    ai_workspace: ai_workspace::AiWorkspaceState,
     lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge,
     workspace_state: workspace_ui::WorkspaceState,
     lsp_tools: LspToolsState,
@@ -737,6 +739,7 @@ impl EditorApp {
             surround_input: String::new(),
             surround_focus_pending: false,
             ai_chat: ai::AiChatState::default(),
+            ai_workspace: ai_workspace::AiWorkspaceState::default(),
             lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge::default(),
             workspace_state: workspace_ui::WorkspaceState::default(),
             lsp_tools: LspToolsState::default(),

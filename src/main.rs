@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod ai;
 mod app;
 mod debug;
 mod git;

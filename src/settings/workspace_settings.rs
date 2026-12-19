@@ -2,6 +2,68 @@ use super::*;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
+pub struct WorkspaceAiOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<AiProvider>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redact_secrets: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_opt_in: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inline_completion: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excluded_paths: Option<String>,
+}
+
+impl WorkspaceAiOverrides {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn overlay(&mut self, higher: &WorkspaceAiOverrides) {
+        macro_rules! take {
+            ($($field:ident),* $(,)?) => {
+                $(if higher.$field.is_some() {
+                    self.$field = higher.$field.clone();
+                })*
+            };
+        }
+        take!(
+            provider,
+            endpoint,
+            local_endpoint,
+            model,
+            local_model,
+            temperature,
+            context_tokens,
+            max_tokens,
+            local_only,
+            redact_secrets,
+            memory_opt_in,
+            inline_completion,
+            excluded_paths
+        );
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
 pub struct WorkspaceSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
@@ -49,6 +111,8 @@ pub struct WorkspaceSettings {
     pub lsp_extra_paths: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lsp_server_settings: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai: Option<WorkspaceAiOverrides>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TaskDefinition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -110,6 +174,10 @@ impl WorkspaceSettings {
             lsp_type_checking_mode,
             lsp_extra_paths
         );
+        if let Some(higher_ai) = &higher.ai {
+            let lower_ai = self.ai.get_or_insert_with(WorkspaceAiOverrides::default);
+            lower_ai.overlay(higher_ai);
+        }
         if let Some(overlay) = higher.lsp_server_settings.as_deref() {
             let merged = match (self.lsp_server_settings.as_deref(), overlay.trim()) {
                 (_, "") => self.lsp_server_settings.clone(),
@@ -260,6 +328,47 @@ impl WorkspaceSettings {
         }
         if let Some(extra_paths) = &self.lsp_extra_paths {
             config.lsp.extra_paths = extra_paths.clone();
+        }
+        if let Some(overrides) = &self.ai {
+            if let Some(provider) = overrides.provider {
+                config.ai.set_provider(provider);
+            }
+            if let Some(value) = &overrides.endpoint {
+                config.ai.endpoint = value.clone();
+            }
+            if let Some(value) = &overrides.local_endpoint {
+                config.ai.local_endpoint = value.clone();
+            }
+            if let Some(value) = &overrides.model {
+                config.ai.model = value.clone();
+            }
+            if let Some(value) = &overrides.local_model {
+                config.ai.local_model = value.clone();
+            }
+            if let Some(value) = overrides.temperature {
+                config.ai.temperature = value;
+            }
+            if let Some(value) = overrides.context_tokens {
+                config.ai.context_tokens = value;
+            }
+            if let Some(value) = overrides.max_tokens {
+                config.ai.max_tokens = value;
+            }
+            if let Some(value) = overrides.local_only {
+                config.ai.local_only = value;
+            }
+            if let Some(value) = overrides.redact_secrets {
+                config.ai.redact_secrets = value;
+            }
+            if let Some(value) = overrides.memory_opt_in {
+                config.ai.memory_opt_in = value;
+            }
+            if let Some(value) = overrides.inline_completion {
+                config.ai.inline_completion = value;
+            }
+            if let Some(value) = &overrides.excluded_paths {
+                config.ai.excluded_paths = value.clone();
+            }
         }
         if let Some(server_settings) = self.lsp_server_settings.as_deref() {
             let trimmed = server_settings.trim();

@@ -1534,13 +1534,16 @@ impl EditorApp {
                     }
                     if section(4, "AI", "ai provider copilot qoder sign in command build") {
                         settings_heading(ui, "AI", &self.palette);
+                    let ai_palette = self.palette;
                     ui.label("AI provider");
                     let providers = [
-                        (settings::AiProvider::GitHubCopilot, "GitHub Copilot"),
-                        (settings::AiProvider::Qoder, "Qoder"),
-                        (settings::AiProvider::CustomCommand, "Custom command"),
+                        (settings::AiProvider::GitHubCopilot, "GitHub Copilot CLI"),
+                        (settings::AiProvider::Qoder, "Qoder CLI"),
+                        (settings::AiProvider::CustomCommand, "Custom CLI"),
+                        (settings::AiProvider::OpenAiCompatible, "OpenAI-compatible HTTP"),
+                        (settings::AiProvider::LocalServer, "Local model server"),
                     ];
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for (provider, label) in providers {
                             let active = self.settings_draft.ai.provider == provider;
                             if ui.selectable_label(active, label).clicked() {
@@ -1548,26 +1551,89 @@ impl EditorApp {
                             }
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.label("Command");
-                        let response =
-                            ui.text_edit_singleline(&mut self.settings_draft.ai.command);
-                        add_text_edit_context_menu(
-                            &response,
-                            ui.ctx(),
-                            &self.settings_draft.ai.command,
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Arguments");
-                        let response =
-                            ui.text_edit_singleline(&mut self.settings_draft.ai.arguments);
-                        add_text_edit_context_menu(
-                            &response,
-                            ui.ctx(),
-                            &self.settings_draft.ai.arguments,
-                        );
-                    });
+                    let is_cli = self.settings_draft.ai.provider.is_cli();
+                    let is_http = self.settings_draft.ai.provider.is_http();
+                    if is_cli {
+                        ui.horizontal(|ui| {
+                            ui.label("Command");
+                            let response =
+                                ui.text_edit_singleline(&mut self.settings_draft.ai.command);
+                            add_text_edit_context_menu(
+                                &response,
+                                ui.ctx(),
+                                &self.settings_draft.ai.command,
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Arguments");
+                            let response =
+                                ui.text_edit_singleline(&mut self.settings_draft.ai.arguments);
+                            add_text_edit_context_menu(
+                                &response,
+                                ui.ctx(),
+                                &self.settings_draft.ai.arguments,
+                            );
+                        });
+                    }
+                    if is_http {
+                        if self.settings_draft.ai.provider == settings::AiProvider::LocalServer {
+                            ui.horizontal(|ui| {
+                                ui.label("Local endpoint");
+                                let response = ui.text_edit_singleline(
+                                    &mut self.settings_draft.ai.local_endpoint,
+                                );
+                                add_text_edit_context_menu(
+                                    &response,
+                                    ui.ctx(),
+                                    &self.settings_draft.ai.local_endpoint,
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Local model");
+                                let response =
+                                    ui.text_edit_singleline(&mut self.settings_draft.ai.local_model);
+                                add_text_edit_context_menu(
+                                    &response,
+                                    ui.ctx(),
+                                    &self.settings_draft.ai.local_model,
+                                );
+                            });
+                            ui.label("Local endpoints must be http(s) on localhost or a local network address. Request/response bodies follow the OpenAI chat completions format.");
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label("Endpoint");
+                                let response =
+                                    ui.text_edit_singleline(&mut self.settings_draft.ai.endpoint);
+                                add_text_edit_context_menu(
+                                    &response,
+                                    ui.ctx(),
+                                    &self.settings_draft.ai.endpoint,
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Model");
+                                let response =
+                                    ui.text_edit_singleline(&mut self.settings_draft.ai.model);
+                                add_text_edit_context_menu(
+                                    &response,
+                                    ui.ctx(),
+                                    &self.settings_draft.ai.model,
+                                );
+                            });
+                            ui.label("Uses an OpenAI-compatible /chat/completions endpoint. Set the API key through the provider's environment variable; Nova does not store keys.");
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label("Model (optional)");
+                            let response =
+                                ui.text_edit_singleline(&mut self.settings_draft.ai.model);
+                            add_text_edit_context_menu(
+                                &response,
+                                ui.ctx(),
+                                &self.settings_draft.ai.model,
+                            );
+                        });
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Build/check command (optional)");
                         let response =
@@ -1580,6 +1646,49 @@ impl EditorApp {
                     });
                     ui.label("Custom build commands run in PowerShell at the workspace root and can execute project code.");
                     ui.label("GitHub Copilot CLI default: copilot  -p. Qoder CLI default: qoder  -p. Use {prompt} for a custom argument.");
+                    ui.separator();
+                    settings_heading(ui, "Model and context", &self.palette);
+                    ui.horizontal(|ui| {
+                        ui.label("Temperature");
+                        ui.add(egui::Slider::new(&mut self.settings_draft.ai.temperature, 0.0..=2.0).fixed_decimals(1));
+                    });
+                    self.ai_settings_presets(ui, &ai_palette);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Context tokens");
+                        ui.add(egui::DragValue::new(&mut self.settings_draft.ai.context_tokens).range(2_000..=120_000).speed(250));
+                        ui.label("Max output tokens");
+                        ui.add(egui::DragValue::new(&mut self.settings_draft.ai.max_tokens).range(128..=64_000).speed(128));
+                        ui.label("Timeout (s)");
+                        ui.add(egui::DragValue::new(&mut self.settings_draft.ai.timeout_secs).range(5..=600));
+                        ui.label("Retries");
+                        ui.add(egui::DragValue::new(&mut self.settings_draft.ai.retries).range(0..=5));
+                    });
+                    ui.separator();
+                    settings_heading(ui, "Privacy and safety", &self.palette);
+                    ui.checkbox(&mut self.settings_draft.ai.local_only, "Local-only mode (block remote providers and endpoints)");
+                    ui.checkbox(&mut self.settings_draft.ai.redact_secrets, "Scan and redact secrets before sending context");
+                    ui.checkbox(&mut self.settings_draft.ai.memory_opt_in, "Enable per-workspace AI memory (opt-in, stored locally)");
+                    ui.checkbox(&mut self.settings_draft.ai.inline_completion, "Enable opt-in inline ghost completions");
+                    ui.horizontal(|ui| {
+                        ui.label("Ghost completion debounce (ms)");
+                        ui.add(egui::DragValue::new(&mut self.settings_draft.ai.inline_completion_debounce_ms).range(50..=5_000).speed(25));
+                    });
+                    ui.label("Excluded paths (one glob per line; used for retrieval, attachments, and indexing)");
+                    let excluded_response = ui.add(
+                        egui::TextEdit::multiline(&mut self.settings_draft.ai.excluded_paths)
+                            .desired_rows(3)
+                            .desired_width(460.0)
+                            .hint_text(".env\nsecrets/**"),
+                    );
+                    add_text_edit_context_menu(
+                        &excluded_response,
+                        ui.ctx(),
+                        &self.settings_draft.ai.excluded_paths,
+                    );
+                    ui.label("Nova AI has no telemetry. Requests go only to the selected provider; approvals and apply actions are recorded in .nova/ai/audit.jsonl.");
+                    ui.collapsing("Prompt templates and reusable workflows", |ui| {
+                        self.ai_prompt_templates_ui(ui, &ai_palette);
+                    });
                     match self.settings_draft.ai.provider {
                         settings::AiProvider::GitHubCopilot => {
                             ui.separator();
@@ -1664,7 +1773,9 @@ impl EditorApp {
                             ui.label("Install Qoder CLI: irm https://qoder.com/install.ps1 | iex");
                             ui.label("Qoder CLI may use an existing QODER_PERSONAL_ACCESS_TOKEN before a saved login.");
                         }
-                        settings::AiProvider::CustomCommand => {}
+                        settings::AiProvider::CustomCommand
+                        | settings::AiProvider::OpenAiCompatible
+                        | settings::AiProvider::LocalServer => {}
                     }
                     }
                     if section(5, "Language servers", "language servers lsp type checking pyright python interpreter environment venv") {
@@ -2150,6 +2261,160 @@ impl EditorApp {
                                         .small()
                                         .color(self.palette.muted),
                                 );
+                            }
+                            ui.separator();
+                            let global_ai = self.settings_draft.ai.clone();
+                            let mut ai_overrides = self.workspace_settings_draft.ai.is_some();
+                            if ui
+                                .checkbox(&mut ai_overrides, "AI overrides")
+                                .on_hover_text("Override AI provider, model, and privacy settings for this workspace")
+                                .changed()
+                            {
+                                self.workspace_settings_draft.ai = if ai_overrides {
+                                    Some(settings::WorkspaceAiOverrides::default())
+                                } else {
+                                    None
+                                };
+                            }
+                            if let Some(ai) = self.workspace_settings_draft.ai.as_mut() {
+                                ui.horizontal_wrapped(|ui| {
+                                    let mut enabled = ai.provider.is_some();
+                                    if ui.checkbox(&mut enabled, "Provider").changed() {
+                                        ai.provider = enabled.then_some(global_ai.provider);
+                                    }
+                                    if let Some(value) = ai.provider.as_mut() {
+                                        egui::ComboBox::from_id_salt("workspace-ai-provider")
+                                            .selected_text(value.label())
+                                            .show_ui(ui, |ui| {
+                                                for provider in [
+                                                    settings::AiProvider::GitHubCopilot,
+                                                    settings::AiProvider::Qoder,
+                                                    settings::AiProvider::CustomCommand,
+                                                    settings::AiProvider::OpenAiCompatible,
+                                                    settings::AiProvider::LocalServer,
+                                                ] {
+                                                    ui.selectable_value(value, provider, provider.label());
+                                                }
+                                            });
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    let mut enabled = ai.endpoint.is_some();
+                                    if ui.checkbox(&mut enabled, "Endpoint").changed() {
+                                        ai.endpoint = enabled.then(|| global_ai.endpoint.clone());
+                                    }
+                                    if let Some(value) = ai.endpoint.as_mut() {
+                                        ui.text_edit_singleline(value);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    let mut enabled = ai.local_endpoint.is_some();
+                                    if ui.checkbox(&mut enabled, "Local endpoint").changed() {
+                                        ai.local_endpoint =
+                                            enabled.then(|| global_ai.local_endpoint.clone());
+                                    }
+                                    if let Some(value) = ai.local_endpoint.as_mut() {
+                                        ui.text_edit_singleline(value);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    let mut enabled = ai.model.is_some();
+                                    if ui.checkbox(&mut enabled, "Model").changed() {
+                                        ai.model = enabled.then(|| global_ai.model.clone());
+                                    }
+                                    if let Some(value) = ai.model.as_mut() {
+                                        ui.text_edit_singleline(value);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    let mut enabled = ai.local_model.is_some();
+                                    if ui.checkbox(&mut enabled, "Local model").changed() {
+                                        ai.local_model =
+                                            enabled.then(|| global_ai.local_model.clone());
+                                    }
+                                    if let Some(value) = ai.local_model.as_mut() {
+                                        ui.text_edit_singleline(value);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    let mut enabled = ai.temperature.is_some();
+                                    if ui.checkbox(&mut enabled, "Temperature").changed() {
+                                        ai.temperature =
+                                            enabled.then_some(global_ai.temperature);
+                                    }
+                                    if let Some(value) = ai.temperature.as_mut() {
+                                        ui.add(
+                                            egui::Slider::new(value, 0.0..=2.0)
+                                                .fixed_decimals(1),
+                                        );
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    let mut enabled = ai.context_tokens.is_some();
+                                    if ui.checkbox(&mut enabled, "Context tokens").changed() {
+                                        ai.context_tokens =
+                                            enabled.then_some(global_ai.context_tokens);
+                                    }
+                                    if let Some(value) = ai.context_tokens.as_mut() {
+                                        ui.add(
+                                            egui::DragValue::new(value)
+                                                .range(2_000..=120_000)
+                                                .speed(250),
+                                        );
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    let mut enabled = ai.max_tokens.is_some();
+                                    if ui.checkbox(&mut enabled, "Max output tokens").changed() {
+                                        ai.max_tokens = enabled.then_some(global_ai.max_tokens);
+                                    }
+                                    if let Some(value) = ai.max_tokens.as_mut() {
+                                        ui.add(
+                                            egui::DragValue::new(value)
+                                                .range(128..=64_000)
+                                                .speed(128),
+                                        );
+                                    }
+                                });
+                                for (label, field, global) in [
+                                    ("Local-only mode", &mut ai.local_only, global_ai.local_only),
+                                    (
+                                        "Redact secrets",
+                                        &mut ai.redact_secrets,
+                                        global_ai.redact_secrets,
+                                    ),
+                                    (
+                                        "AI memory opt-in",
+                                        &mut ai.memory_opt_in,
+                                        global_ai.memory_opt_in,
+                                    ),
+                                    (
+                                        "Inline ghost completion",
+                                        &mut ai.inline_completion,
+                                        global_ai.inline_completion,
+                                    ),
+                                ] {
+                                    let mut enabled = field.is_some();
+                                    if ui.checkbox(&mut enabled, label).changed() {
+                                        *field = enabled.then_some(global);
+                                    }
+                                    if let Some(value) = field.as_mut() {
+                                        ui.checkbox(value, "Enabled");
+                                    }
+                                }
+                                let mut enabled = ai.excluded_paths.is_some();
+                                if ui.checkbox(&mut enabled, "Excluded paths").changed() {
+                                    ai.excluded_paths =
+                                        enabled.then(|| global_ai.excluded_paths.clone());
+                                }
+                                if let Some(value) = ai.excluded_paths.as_mut() {
+                                    ui.add(
+                                        egui::TextEdit::multiline(value)
+                                            .desired_rows(2)
+                                            .desired_width(420.0)
+                                            .hint_text(".env\nsecrets/**"),
+                                    );
+                                }
                             }
                         });
                     } else {

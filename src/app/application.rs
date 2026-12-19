@@ -99,6 +99,12 @@ impl EditorApp {
             ctx.request_repaint_after(EXTERNAL_DISK_POLL_INTERVAL.saturating_sub(elapsed));
         }
         if self.ai_chat.pending
+            || self.ai_chat.event_receiver.is_some()
+            || self.ai_workspace.index.is_indexing()
+            || self.ai_workspace.commit.loading
+            || self.ai_workspace.terminal_suggest.loading
+            || self.ai_workspace.ghost.receiver.is_some()
+            || self.ai_workspace.ghost.debounce.is_pending()
             || self.ai_chat.login.pending()
             || self.ai_chat.qoder.loading()
             || self.ai_chat.validation.result.is_some()
@@ -139,6 +145,7 @@ impl EditorApp {
         let ctx = ctx.clone();
         self.flush_lsp_document_sync();
         self.poll_ai_chat();
+        self.poll_ai_workspace(&ctx);
         self.poll_ai_validation();
         self.poll_ai_run();
         self.poll_task_runs(&ctx);

@@ -67,6 +67,22 @@ pub(super) enum Action {
     MarkdownPreview,
     SplitEditor,
     AiChat,
+    AiCancel,
+    AiUndoApply,
+    AiNewThread,
+    AiReindex,
+    AiInlineExplain,
+    AiInlineFixDiagnostic,
+    AiInlineTests,
+    AiInlineDocument,
+    AiInlineRefactor,
+    AiToggleGhostCompletion,
+    AiCommitMessage,
+    AiTools,
+    AiAttachCurrentFile,
+    AiAttachDiagnostics,
+    AiAttachGitDiff,
+    AiAttachTestFailures,
     ExpandSelection,
     ShrinkSelection,
     AddNextOccurrence,
@@ -236,6 +252,22 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "markdown_preview", label: "Markdown: Toggle preview", default_shortcut: "Ctrl+Shift+V", scope: Global, action: Action::MarkdownPreview },
         CommandDef { id: "split_editor", label: "Editor: Toggle split", default_shortcut: "Ctrl+\\", scope: Global, action: Action::SplitEditor },
         CommandDef { id: "ai_chat", label: "AI: Toggle chat", default_shortcut: "", scope: Global, action: Action::AiChat },
+        CommandDef { id: "ai_cancel", label: "AI: Cancel current request", default_shortcut: "", scope: Global, action: Action::AiCancel },
+        CommandDef { id: "ai_undo_apply", label: "AI: Undo last applied edit transaction", default_shortcut: "", scope: Global, action: Action::AiUndoApply },
+        CommandDef { id: "ai_new_thread", label: "AI: New conversation thread", default_shortcut: "", scope: Global, action: Action::AiNewThread },
+        CommandDef { id: "ai_reindex", label: "AI: Reindex workspace for retrieval", default_shortcut: "", scope: Global, action: Action::AiReindex },
+        CommandDef { id: "ai_inline_explain", label: "AI: Explain selection", default_shortcut: "", scope: Editor, action: Action::AiInlineExplain },
+        CommandDef { id: "ai_inline_fix_diagnostic", label: "AI: Fix diagnostic at cursor", default_shortcut: "", scope: Editor, action: Action::AiInlineFixDiagnostic },
+        CommandDef { id: "ai_inline_tests", label: "AI: Generate tests", default_shortcut: "", scope: Editor, action: Action::AiInlineTests },
+        CommandDef { id: "ai_inline_document", label: "AI: Document symbol", default_shortcut: "", scope: Editor, action: Action::AiInlineDocument },
+        CommandDef { id: "ai_inline_refactor", label: "AI: Refactor selection", default_shortcut: "", scope: Editor, action: Action::AiInlineRefactor },
+        CommandDef { id: "ai_toggle_ghost", label: "AI: Toggle inline ghost completion", default_shortcut: "", scope: Global, action: Action::AiToggleGhostCompletion },
+        CommandDef { id: "ai_commit_message", label: "AI: Generate commit message from staged diff", default_shortcut: "", scope: Global, action: Action::AiCommitMessage },
+        CommandDef { id: "ai_tools", label: "AI: Open tools (commit message, replace, terminal)", default_shortcut: "", scope: Global, action: Action::AiTools },
+        CommandDef { id: "ai_attach_file", label: "AI: Attach current file to context", default_shortcut: "", scope: Editor, action: Action::AiAttachCurrentFile },
+        CommandDef { id: "ai_attach_diagnostics", label: "AI: Attach diagnostics to context", default_shortcut: "", scope: Global, action: Action::AiAttachDiagnostics },
+        CommandDef { id: "ai_attach_git_diff", label: "AI: Attach working Git diff to context", default_shortcut: "", scope: Global, action: Action::AiAttachGitDiff },
+        CommandDef { id: "ai_attach_test_failures", label: "AI: Attach test failures to context", default_shortcut: "", scope: Global, action: Action::AiAttachTestFailures },
         CommandDef { id: "expand_selection", label: "Selection: Expand selection", default_shortcut: "Shift+Alt+Right", scope: Editor, action: Action::ExpandSelection },
         CommandDef { id: "shrink_selection", label: "Selection: Shrink selection", default_shortcut: "Shift+Alt+Left", scope: Editor, action: Action::ShrinkSelection },
         CommandDef { id: "add_next_occurrence", label: "Selection: Add next occurrence", default_shortcut: "Ctrl+D", scope: Editor, action: Action::AddNextOccurrence },
@@ -829,6 +861,54 @@ impl EditorApp {
                 Action::MarkdownPreview => self.toggle_markdown_preview(),
                 Action::SplitEditor => self.toggle_split_editor(),
                 Action::AiChat => self.toggle_ai_chat(),
+                Action::AiCancel => {
+                    self.ai_chat.open = true;
+                    self.cancel_ai_request();
+                }
+                Action::AiUndoApply => self.ai_undo_last_apply(),
+                Action::AiNewThread => {
+                    self.ai_chat.open = true;
+                    self.ai_new_thread();
+                }
+                Action::AiReindex => {
+                    self.ai_chat.open = true;
+                    self.rebuild_ai_index();
+                    self.status = self.ai_index_status_label();
+                }
+                Action::AiInlineExplain => {
+                    self.ai_chat.open = true;
+                    self.ai_inline_action(crate::ai::assist::InlineActionKind::ExplainSelection);
+                }
+                Action::AiInlineFixDiagnostic => {
+                    self.ai_chat.open = true;
+                    self.ai_inline_action(crate::ai::assist::InlineActionKind::FixDiagnostic);
+                }
+                Action::AiInlineTests => {
+                    self.ai_chat.open = true;
+                    self.ai_inline_action(crate::ai::assist::InlineActionKind::GenerateTests);
+                }
+                Action::AiInlineDocument => {
+                    self.ai_chat.open = true;
+                    self.ai_inline_action(crate::ai::assist::InlineActionKind::DocumentSymbol);
+                }
+                Action::AiInlineRefactor => {
+                    self.ai_chat.open = true;
+                    self.ai_inline_action(crate::ai::assist::InlineActionKind::RefactorSelection);
+                }
+                Action::AiToggleGhostCompletion => self.ai_toggle_inline_completion(),
+                Action::AiCommitMessage => {
+                    self.ai_chat.open = true;
+                    self.ai_workspace.show_tools = true;
+                    self.ai_start_commit_message();
+                }
+                Action::AiTools => {
+                    self.ai_chat.open = true;
+                    self.ai_workspace.show_tools = true;
+                }
+                Action::AiAttachCurrentFile => self.ai_attach_current_file(),
+                Action::AiAttachDiagnostics => self.ai_attach_diagnostics(),
+                Action::AiAttachGitDiff => self.ai_attach_git_diff(false, None),
+                Action::AiAttachTestFailures => self.ai_attach_test_failures(),
                 Action::ExpandSelection => self.expand_selection(),
                 Action::ShrinkSelection => self.shrink_selection(),
                 Action::AddNextOccurrence => self.add_next_occurrence(),

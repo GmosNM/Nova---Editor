@@ -712,6 +712,9 @@ fn draw_explorer_file_badge(
 impl EditorApp {
     pub(super) fn refresh_explorer(&mut self) {
         self.explorer.directories.clear();
+        if self.ai_workspace.root.is_some() {
+            self.ai_workspace.index.dirty = true;
+        }
         self.request_git_refresh();
     }
 

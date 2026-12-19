@@ -131,6 +131,16 @@ pub(super) struct GitPanel {
     receiver: Option<mpsc::Receiver<Result<GitResult, String>>>,
 }
 
+impl GitPanel {
+    pub(super) fn commit_message(&self) -> &str {
+        &self.commit_message
+    }
+
+    pub(super) fn set_commit_message(&mut self, message: impl Into<String>) {
+        self.commit_message = message.into();
+    }
+}
+
 fn git_command_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     let mut command = Command::new("git");
     command

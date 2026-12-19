@@ -281,6 +281,11 @@ impl EditorApp {
         let mut menu_copy = false;
         let mut menu_paste = false;
         let mut menu_select_all = false;
+        let mut menu_inline = None;
+        let mut menu_attach_file = false;
+        let mut menu_attach_diagnostics = false;
+        let mut menu_attach_diff = false;
+        let mut menu_attach_failures = false;
         response.context_menu(|ui| {
             if ui
                 .add_enabled(has_selection, egui::Button::new("Cut"))
@@ -305,7 +310,71 @@ impl EditorApp {
                 menu_select_all = true;
                 ui.close();
             }
+            ui.separator();
+            ui.menu_button("AI", |ui| {
+                let actions = [
+                    (
+                        crate::ai::assist::InlineActionKind::ExplainSelection,
+                        if has_selection { "Explain selection" } else { "Explain symbol at cursor" },
+                    ),
+                    (
+                        crate::ai::assist::InlineActionKind::RefactorSelection,
+                        "Refactor selection",
+                    ),
+                    (
+                        crate::ai::assist::InlineActionKind::FixDiagnostic,
+                        "Fix diagnostic",
+                    ),
+                    (
+                        crate::ai::assist::InlineActionKind::GenerateTests,
+                        "Generate tests",
+                    ),
+                    (
+                        crate::ai::assist::InlineActionKind::DocumentSymbol,
+                        "Document symbol",
+                    ),
+                ];
+                for (kind, label) in actions {
+                    if ui.button(label).clicked() {
+                        menu_inline = Some(kind);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Attach current file to AI context").clicked() {
+                    menu_attach_file = true;
+                    ui.close();
+                }
+                if ui.button("Attach diagnostics to AI context").clicked() {
+                    menu_attach_diagnostics = true;
+                    ui.close();
+                }
+                if ui.button("Attach Git diff to AI context").clicked() {
+                    menu_attach_diff = true;
+                    ui.close();
+                }
+                if ui.button("Attach test failures to AI context").clicked() {
+                    menu_attach_failures = true;
+                    ui.close();
+                }
+            });
         });
+        if let Some(kind) = menu_inline {
+            self.ai_chat.open = true;
+            self.ai_inline_action(kind);
+        }
+        if menu_attach_file {
+            self.ai_attach_current_file();
+        }
+        if menu_attach_diagnostics {
+            self.ai_attach_diagnostics();
+        }
+        if menu_attach_diff {
+            self.ai_attach_git_diff(false, None);
+        }
+        if menu_attach_failures {
+            self.ai_attach_test_failures();
+        }
         if menu_cut {
             if let Some(text) = self.cut_selection() {
                 ctx.copy_text(text);
@@ -401,6 +470,7 @@ impl EditorApp {
             self.cursor_follow_pending = false;
         }
         self.paint_editor(ui, rect, ctx);
+        self.paint_ai_ghost_completion(ui, rect);
         self.show_lsp_overlays(ctx, rect);
         let split_pane_active = self.split_render_side.is_none_or(|is_left| {
             self.split
