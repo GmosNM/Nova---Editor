@@ -39,6 +39,14 @@ pub(super) fn document_close_message(uri: &str) -> Value {
     })
 }
 
+pub(super) fn document_save_message(uri: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didSave",
+        "params": {"textDocument": {"uri": uri}}
+    })
+}
+
 pub(super) fn send_request(
     stdin: &mut impl Write,
     id: u64,
@@ -337,6 +345,22 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
                     result: Err(error),
                 });
             }
+            PendingRequest::OrganizeImports(uri, token, version) => {
+                let _ = events.send(ClientEvent::OrganizeImports {
+                    uri,
+                    token,
+                    version,
+                    result: Err(error),
+                });
+            }
+            PendingRequest::InlayHints(uri, token, version) => {
+                let _ = events.send(ClientEvent::InlayHints {
+                    uri,
+                    token,
+                    version,
+                    items: Vec::new(),
+                });
+            }
             PendingRequest::QuickFix(uri, token, version) => {
                 let _ = events.send(ClientEvent::QuickFix {
                     uri,
@@ -368,6 +392,7 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
                     result: Err(error),
                 });
             }
+            PendingRequest::PullDiagnostics(..) => {}
             _ => {
                 let _ = events.send(ClientEvent::Error(error));
             }
@@ -439,6 +464,24 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
                 result,
             });
         }
+        PendingRequest::OrganizeImports(uri, token, version) => {
+            let result = parse_code_actions(&result);
+            let _ = events.send(ClientEvent::OrganizeImports {
+                uri,
+                token,
+                version,
+                result,
+            });
+        }
+        PendingRequest::InlayHints(uri, token, version) => {
+            let items = parse_inlay_hints(&result);
+            let _ = events.send(ClientEvent::InlayHints {
+                uri,
+                token,
+                version,
+                items,
+            });
+        }
         PendingRequest::QuickFix(uri, token, version) => {
             let result = parse_code_actions(&result);
             let _ = events.send(ClientEvent::QuickFix {
@@ -488,7 +531,22 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
                 contents,
             });
         }
+        PendingRequest::PullDiagnostics(uri, token, version) => {
+            if let Some(items) = parse_pull_diagnostics(&result) {
+                let _ = events.send(ClientEvent::PulledDiagnostics {
+                    uri,
+                    token,
+                    version,
+                    items,
+                });
+            }
+        }
     }
+}
+
+pub(super) fn parse_pull_diagnostics(result: &Value) -> Option<Vec<Diagnostic>> {
+    let items = result.get("items")?.as_array()?;
+    Some(items.iter().filter_map(parse_diagnostic).collect())
 }
 
 pub(super) fn text_document_position(
@@ -710,6 +768,44 @@ pub(super) fn parse_code_actions(value: &Value) -> Result<Vec<CodeAction>, Strin
                 edits,
                 resolvable,
                 raw: action.clone(),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn parse_inlay_hints(value: &Value) -> Vec<InlayHint> {
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let position = parse_position(item.get("position")?)?;
+            let label = match item.get("label")? {
+                Value::String(text) => text.clone(),
+                Value::Array(parts) => parts
+                    .iter()
+                    .filter_map(|part| part.get("value").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(""),
+                _ => return None,
+            };
+            if label.trim().is_empty() {
+                return None;
+            }
+            Some(InlayHint {
+                line: position.line,
+                character: position.character,
+                label,
+                kind: item.get("kind").and_then(Value::as_u64).unwrap_or(0) as u32,
+                padding_left: item
+                    .get("paddingLeft")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                padding_right: item
+                    .get("paddingRight")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             })
         })
         .collect()

@@ -14,7 +14,7 @@ pub(super) struct ReplaceFilesState {
 }
 
 pub(super) struct ReplacePreview {
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     query: String,
     replacement: String,
     files: Vec<ReplaceFile>,
@@ -137,14 +137,13 @@ mod tests {
 impl EditorApp {
     #[cfg(test)]
     pub(super) fn preview_workspace_replacements(&mut self) -> Result<(), String> {
-        let root = self
-            .workspace
-            .root()
-            .ok_or("Open a workspace folder first")?
-            .to_path_buf();
+        let roots = self.workspace.roots().to_vec();
+        if roots.is_empty() {
+            return Err("Open a workspace folder first".into());
+        }
         let open = self.replacement_open_buffers();
         self.replace_files.preview = Some(build_replace_preview(
-            root,
+            roots,
             self.find_files_query.clone(),
             self.replace_files.replacement.clone(),
             open,
@@ -167,7 +166,7 @@ impl EditorApp {
 }
 
 pub(super) fn build_replace_preview(
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     query: String,
     replacement: String,
     open_buffers: HashMap<PathBuf, String>,
@@ -181,7 +180,9 @@ pub(super) fn build_replace_preview(
         return Err("Replace in Files currently supports single-line replacements".into());
     }
     let mut workspace = Workspace::default();
-    workspace.open(&root).map_err(|error| error.to_string())?;
+    workspace
+        .restore_roots(&roots)
+        .map_err(|error| error.to_string())?;
     let mut files = Vec::new();
     let mut count = 0;
     let mut skipped_binary = 0;
@@ -194,7 +195,7 @@ pub(super) fn build_replace_preview(
         }
         let path = fs::canonicalize(&path)
             .map_err(|error| format!("Cannot resolve {}: {error}", path.display()))?;
-        if !path.starts_with(&root) {
+        if !roots.iter().any(|root| path.starts_with(root)) {
             return Err(format!("File is outside the workspace: {}", path.display()));
         }
         let open = open_buffers.get(&path);
@@ -265,7 +266,7 @@ pub(super) fn build_replace_preview(
         });
     }
     Ok(ReplacePreview {
-        root,
+        roots,
         query,
         replacement,
         files,
@@ -280,7 +281,7 @@ impl EditorApp {
             .preview
             .as_ref()
             .ok_or("Preview the replacements first")?;
-        if self.workspace.root() != Some(preview.root.as_path())
+        if self.workspace.roots() != preview.roots.as_slice()
             || self.find_files_query != preview.query
             || self.replace_files.replacement != preview.replacement
         {
@@ -300,7 +301,12 @@ impl EditorApp {
             }
             let canonical = fs::canonicalize(&file.path)
                 .map_err(|error| format!("Cannot resolve {}: {error}", file.path.display()))?;
-            if canonical != file.path || !canonical.starts_with(&preview.root) {
+            if canonical != file.path
+                || !preview
+                    .roots
+                    .iter()
+                    .any(|root| canonical.starts_with(root))
+            {
                 return Err(format!("File location changed: {}", file.path.display()));
             }
             let disk = fs::read_to_string(&file.path)
@@ -352,9 +358,11 @@ impl EditorApp {
         let original = self.tabs.active_index();
         for (path, content, index, lines) in prepared {
             if let Some(index) = index {
-                self.tabs.switch(index);
+                self.switch_active_tab(index);
             } else {
+                self.store_active_syntax_state();
                 self.tabs.new_tab();
+                self.load_active_syntax_state();
                 *self.tabs.active_mut() = Document::new(Some(path), content, String::new());
             }
             self.reset_search_for_active_document();
@@ -364,7 +372,7 @@ impl EditorApp {
             self.clamp_cursor();
             self.changed();
         }
-        self.tabs.switch(original);
+        self.switch_active_tab(original);
         self.reset_search_for_active_document();
         self.replace_files.preview = None;
         Ok(total)
@@ -396,13 +404,12 @@ impl EditorApp {
             .max_height(280.0)
             .show(ui, |ui| {
                 for file in &mut preview.files {
-                    ui.strong(
-                        file.path
-                            .strip_prefix(&preview.root)
-                            .unwrap_or(&file.path)
-                            .display()
-                            .to_string(),
-                    );
+                    let label = preview
+                        .roots
+                        .iter()
+                        .find_map(|root| file.path.strip_prefix(root).ok())
+                        .unwrap_or(&file.path);
+                    ui.strong(label.display().to_string());
                     for item in &mut file.matches {
                         ui.horizontal(|ui| {
                             ui.checkbox(

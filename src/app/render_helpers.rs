@@ -7,88 +7,121 @@ pub(super) fn paint_code_line(
     font: &FontId,
     scroll_col: usize,
     spans: &[HighlightSpan],
+    hints: &[(usize, String)],
     palette: &Palette,
     char_width: f32,
 ) {
     let chars: Vec<char> = line.chars().collect();
-    let mut next = 0;
+    let mut colors = vec![palette.text; chars.len()];
     for span in spans {
-        let start = span.start.min(chars.len()).max(next);
+        let start = span.start.min(chars.len());
         let end = span.end.min(chars.len());
-        if next < start {
-            paint_text_span(
-                painter,
-                line,
-                &chars,
-                next,
-                start,
-                palette.text,
-                origin,
-                font,
-                scroll_col,
-                char_width,
-            );
-        }
         if start < end {
-            paint_text_span(
-                painter,
-                line,
-                &chars,
-                start,
-                end,
-                highlight_color(span.kind, palette),
-                origin,
-                font,
-                scroll_col,
-                char_width,
-            );
-            next = end;
+            let color = highlight_color(span.kind, palette);
+            for item in &mut colors[start..end] {
+                *item = color;
+            }
         }
     }
-    if next < chars.len() {
-        paint_text_span(
-            painter,
-            line,
-            &chars,
-            next,
-            chars.len(),
-            palette.text,
-            origin,
-            font,
-            scroll_col,
-            char_width,
-        );
+
+    let mut shift = 0usize;
+    let mut hint_index = 0usize;
+    let mut position = 0usize;
+    while position <= chars.len() {
+        while hint_index < hints.len() {
+            let col = hints[hint_index].0.min(chars.len());
+            if col < position {
+                hint_index += 1;
+                continue;
+            }
+            if col != position {
+                break;
+            }
+            let text = &hints[hint_index].1;
+            let visual = visual_column(line, position);
+            painter.text(
+                Pos2::new(
+                    origin.x + (visual as f32 - scroll_col as f32 + shift as f32) * char_width,
+                    origin.y,
+                ),
+                Align2::LEFT_TOP,
+                text,
+                font.clone(),
+                palette.muted,
+            );
+            shift += text.chars().count();
+            hint_index += 1;
+        }
+        if position >= chars.len() {
+            break;
+        }
+        let next_hint = hints
+            .get(hint_index)
+            .map(|(col, _)| (*col).min(chars.len()))
+            .unwrap_or(chars.len());
+        let stop = next_hint.max(position + 1).min(chars.len());
+        let mut run = position;
+        while run < stop {
+            let mut end = run + 1;
+            while end < stop && colors[end] == colors[run] {
+                end += 1;
+            }
+            let start_visual = visual_column(line, run);
+            let end_visual = visual_column(line, end);
+            if end_visual + shift > scroll_col {
+                let text: String = chars[run..end].iter().collect();
+                painter.text(
+                    Pos2::new(
+                        origin.x
+                            + (start_visual as f32 - scroll_col as f32 + shift as f32) * char_width,
+                        origin.y,
+                    ),
+                    Align2::LEFT_TOP,
+                    text,
+                    font.clone(),
+                    colors[run],
+                );
+            }
+            run = end;
+        }
+        position = stop;
     }
 }
 
-pub(super) fn paint_text_span(
-    painter: &egui::Painter,
-    line: &str,
-    chars: &[char],
-    start: usize,
-    end: usize,
-    color: Color32,
-    origin: Pos2,
-    font: &FontId,
-    scroll_col: usize,
-    char_width: f32,
-) {
-    let start_col = visual_column(line, start);
-    let end_col = visual_column(line, end);
-    if end_col <= scroll_col {
-        return;
-    }
-    let text: String = chars[start..end].iter().collect();
-    painter.text(
-        Pos2::new(
-            origin.x + start_col.saturating_sub(scroll_col) as f32 * char_width,
-            origin.y,
-        ),
-        Align2::LEFT_TOP,
-        text,
-        font.clone(),
-        color,
-    );
+pub(super) fn row_inlay_hints(
+    hints: &[lsp::InlayHint],
+    lines: &[String],
+    row: usize,
+) -> Vec<(usize, String)> {
+    let mut result: Vec<(usize, String)> = hints
+        .iter()
+        .filter(|hint| hint.line as usize == row)
+        .map(|hint| {
+            let col = lines
+                .get(row)
+                .map(|line| utf16_column_to_char_index(line, hint.character))
+                .unwrap_or(hint.character as usize);
+            let mut text = String::new();
+            if hint.padding_left {
+                text.push(' ');
+            }
+            text.push_str(&hint.label);
+            if hint.padding_right {
+                text.push(' ');
+            }
+            (col, text)
+        })
+        .collect();
+    result.sort_by_key(|(col, _)| *col);
+    result
+}
+
+pub(super) fn inlay_shift_before(hints: &[(usize, String)], col: usize) -> usize {
+    hints
+        .iter()
+        .filter(|(hint_col, _)| *hint_col < col)
+        .map(|(_, text)| text.chars().count())
+        .sum()
 }
 
 pub(crate) fn highlight_color(kind: HighlightKind, palette: &Palette) -> Color32 {

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -286,6 +286,8 @@ pub struct EditorConfig {
     pub theme: ThemeChoice,
     pub word_wrap: bool,
     pub indent_size: usize,
+    pub format_on_save: bool,
+    pub inlay_hints: bool,
     pub vim_mode: bool,
     pub onboarding_complete: bool,
     pub autosave: bool,
@@ -308,6 +310,8 @@ impl Default for EditorConfig {
             theme: ThemeChoice::Dark,
             word_wrap: false,
             indent_size: 4,
+            format_on_save: true,
+            inlay_hints: true,
             vim_mode: true,
             onboarding_complete: false,
             autosave: true,
@@ -321,9 +325,174 @@ impl Default for EditorConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct WorkspaceSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word_wrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indent_size: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format_on_save: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inlay_hints: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lsp_type_checking_mode: Option<TypeCheckingMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lsp_extra_paths: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lsp_server_settings: Option<String>,
+}
+
+fn merge_json_objects(base: &mut serde_json::Map<String, serde_json::Value>, overlay: &serde_json::Map<String, serde_json::Value>) {
+    for (key, value) in overlay {
+        match (base.get_mut(key), value) {
+            (Some(serde_json::Value::Object(base_object)), serde_json::Value::Object(overlay_object)) => {
+                merge_json_objects(base_object, overlay_object);
+            }
+            _ => {
+                base.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+impl WorkspaceSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn apply_to(&self, base: &EditorConfig) -> EditorConfig {
+        let mut config = base.clone();
+        if let Some(font_size) = self.font_size {
+            config.font_size = font_size;
+        }
+        if let Some(word_wrap) = self.word_wrap {
+            config.word_wrap = word_wrap;
+        }
+        if let Some(indent_size) = self.indent_size {
+            config.indent_size = indent_size;
+        }
+        if let Some(format_on_save) = self.format_on_save {
+            config.format_on_save = format_on_save;
+        }
+        if let Some(inlay_hints) = self.inlay_hints {
+            config.inlay_hints = inlay_hints;
+        }
+        if let Some(mode) = self.lsp_type_checking_mode {
+            config.lsp.type_checking_mode = mode;
+        }
+        if let Some(extra_paths) = &self.lsp_extra_paths {
+            config.lsp.extra_paths = extra_paths.clone();
+        }
+        if let Some(server_settings) = self.lsp_server_settings.as_deref() {
+            let trimmed = server_settings.trim();
+            if !trimmed.is_empty()
+                && let Ok(serde_json::Value::Object(overlay)) =
+                    serde_json::from_str::<serde_json::Value>(trimmed)
+            {
+                let mut merged = serde_json::from_str::<serde_json::Value>(
+                    config.lsp.server_settings.trim(),
+                )
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+                .unwrap_or_default();
+                merge_json_objects(&mut merged, &overlay);
+                if let Ok(serialized) = serde_json::to_string(&merged) {
+                    config.lsp.server_settings = serialized;
+                }
+            }
+        }
+        config
+    }
+}
+
+pub fn workspace_settings_path(root: &Path) -> PathBuf {
+    root.join(".nova").join("settings.json")
+}
+
+pub fn load_workspace_settings(root: &Path) -> Result<Option<WorkspaceSettings>, String> {
+    let path = workspace_settings_path(root);
+    match std::fs::read(&path) {
+        Ok(contents) => serde_json::from_slice(&contents)
+            .map(Some)
+            .map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+static NEXT_SETTINGS_TEMP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn save_workspace_settings(root: &Path, settings: &WorkspaceSettings) -> Result<(), String> {
+    let path = workspace_settings_path(root);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    let contents = serde_json::to_vec_pretty(settings)
+        .map_err(|error| format!("Could not serialize workspace settings: {error}"))?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary_path = None;
+    let mut temporary_file = None;
+    for _ in 0..10 {
+        let candidate = parent.join(format!(
+            ".settings-{}-{}-{}.tmp",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default(),
+            NEXT_SETTINGS_TEMP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temporary_path = Some(candidate);
+                temporary_file = Some(file);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}: {error}", candidate.display())),
+        }
+    }
+    let temporary_path = temporary_path
+        .ok_or_else(|| format!("{}: could not allocate a temporary file", path.display()))?;
+    let mut temporary_file = temporary_file
+        .ok_or_else(|| format!("{}: temporary file was not opened", path.display()))?;
+    let write_result = {
+        use std::io::Write;
+        temporary_file
+            .write_all(&contents)
+            .and_then(|()| temporary_file.sync_all())
+    };
+    drop(temporary_file);
+    let result = write_result
+        .map_err(|error| format!("{}: {error}", temporary_path.display()))
+        .and_then(|()| {
+            std::fs::rename(&temporary_path, &path)
+                .map_err(|error| format!("{}: {error}", path.display()))
+        });
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary_path);
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SessionState {
     pub workspace: Option<PathBuf>,
+    #[serde(default)]
+    pub workspaces: Vec<PathBuf>,
     pub active_index: usize,
     pub documents: Vec<SessionDocument>,
     #[serde(default)]
@@ -427,6 +596,73 @@ mod tests {
 
     fn json_string(value: &str) -> serde_json::Value {
         serde_json::Value::String(value.to_owned())
+    }
+
+    #[test]
+    fn workspace_settings_skip_unset_fields_and_merge_server_json() {
+        let root = std::env::temp_dir().join(format!(
+            "nova-workspace-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let saved = WorkspaceSettings {
+            font_size: Some(19.0),
+            format_on_save: Some(false),
+            inlay_hints: Some(false),
+            lsp_type_checking_mode: Some(TypeCheckingMode::Strict),
+            lsp_extra_paths: Some("libs\nvendor".to_owned()),
+            lsp_server_settings: Some(
+                r#"{"rust-analyzer":{"checkOnSave":false},"pyright":{"analysis":{"diagnosticMode":"workspace"}}}"#
+                    .to_owned(),
+            ),
+            ..Default::default()
+        };
+        save_workspace_settings(&root, &saved).expect("save workspace settings");
+        let raw = std::fs::read_to_string(workspace_settings_path(&root)).unwrap();
+        assert!(raw.contains("font_size"));
+        assert!(!raw.contains("word_wrap"));
+        assert!(!raw.contains("indent_size"));
+        let loaded = load_workspace_settings(&root)
+            .expect("load workspace settings")
+            .expect("settings file exists");
+        assert_eq!(loaded, saved);
+        assert!(!loaded.is_empty());
+
+        let mut base = EditorConfig::default();
+        base.lsp.server_settings =
+            r#"{"rust-analyzer":{"checkOnSave":true,"diagnostics":false},"other":{"keep":1}}"#
+                .to_owned();
+        let applied = loaded.apply_to(&base);
+        assert_eq!(applied.font_size, 19.0);
+        assert_eq!(applied.word_wrap, base.word_wrap);
+        assert_eq!(applied.indent_size, base.indent_size);
+        assert!(!applied.format_on_save);
+        assert!(!applied.inlay_hints);
+        assert_eq!(applied.lsp.type_checking_mode, TypeCheckingMode::Strict);
+        assert_eq!(applied.lsp.extra_paths, "libs\nvendor");
+        let merged: serde_json::Value =
+            serde_json::from_str(&applied.lsp.server_settings).unwrap();
+        assert_eq!(merged["rust-analyzer"]["checkOnSave"], false);
+        assert_eq!(merged["rust-analyzer"]["diagnostics"], false);
+        assert_eq!(merged["other"]["keep"], 1);
+        assert_eq!(
+            merged["pyright"]["analysis"]["diagnosticMode"],
+            "workspace"
+        );
+        save_workspace_settings(&root, &saved).expect("overwrite workspace settings");
+        let entries: Vec<_> = std::fs::read_dir(root.join(".nova"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, ["settings.json"]);
+
+        std::fs::write(workspace_settings_path(&root), "{not json").unwrap();
+        assert!(load_workspace_settings(&root).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

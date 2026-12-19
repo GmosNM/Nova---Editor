@@ -28,7 +28,7 @@ pub use python::{detect_python_environments, resolve_python_environment};
 use server::*;
 #[cfg(test)]
 use uri::normalize_windows_extended_path;
-pub(crate) use uri::path_to_uri;
+pub(crate) use uri::{path_to_uri, path_to_uri_lexical};
 pub use uri::uri_to_path;
 use uri::{canonical_uri, same_uri};
 
@@ -78,6 +78,16 @@ pub struct DocumentEdit {
     pub edits: Vec<(TextEditRange, String)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlayHint {
+    pub line: u32,
+    pub character: u32,
+    pub label: String,
+    pub kind: u32,
+    pub padding_left: bool,
+    pub padding_right: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct CodeAction {
     pub title: String,
@@ -124,6 +134,11 @@ enum ClientCommand {
         version: i32,
         text: String,
     },
+    Save,
+    PullDiagnostics {
+        token: u64,
+        version: i32,
+    },
     Completion {
         token: u64,
         uri: String,
@@ -153,6 +168,18 @@ enum ClientCommand {
     Format {
         token: u64,
         version: i32,
+        tab_size: u32,
+    },
+    OrganizeImports {
+        token: u64,
+        version: i32,
+        start: Position,
+        end: Position,
+    },
+    InlayHints {
+        token: u64,
+        version: i32,
+        end_line: u32,
     },
     QuickFix {
         token: u64,
@@ -193,6 +220,12 @@ enum ClientEvent {
         version: Option<i32>,
         items: Vec<Diagnostic>,
     },
+    PulledDiagnostics {
+        uri: String,
+        token: u64,
+        version: i32,
+        items: Vec<Diagnostic>,
+    },
     Completions {
         token: u64,
         uri: String,
@@ -228,6 +261,18 @@ enum ClientEvent {
         token: u64,
         version: i32,
         result: Result<Vec<DocumentEdit>, String>,
+    },
+    OrganizeImports {
+        uri: String,
+        token: u64,
+        version: i32,
+        result: Result<Vec<CodeAction>, String>,
+    },
+    InlayHints {
+        uri: String,
+        token: u64,
+        version: i32,
+        items: Vec<InlayHint>,
     },
     QuickFix {
         uri: String,
@@ -291,11 +336,14 @@ enum PendingRequest {
     References(String, u64, i32),
     Rename(String, u64, i32),
     Format(String, u64, i32),
+    OrganizeImports(String, u64, i32),
+    InlayHints(String, u64, i32),
     QuickFix(String, u64, i32),
     CodeActionResolve(String, u64, i32),
     DocumentSymbols(String, u64, i32),
     WorkspaceSymbols(String, u64),
     SignatureHelp(String, u64),
+    PullDiagnostics(String, u64, i32),
 }
 
 trait EventSink {
@@ -325,6 +373,12 @@ impl EventSink for WakingEventSender {
     }
 }
 
+#[derive(Default)]
+pub struct WorkspaceDiagnosticEntry {
+    path: Option<PathBuf>,
+    items: Vec<Diagnostic>,
+}
+
 pub struct LspClient {
     uri: Option<String>,
     active_source: Option<String>,
@@ -342,7 +396,9 @@ pub struct LspClient {
     completions: Vec<CompletionItem>,
     completion_prefix: String,
     diagnostics: Vec<Diagnostic>,
-    workspace_diagnostics: HashMap<(Option<PathBuf>, String), Vec<Diagnostic>>,
+    workspace_diagnostics: HashMap<(Option<PathBuf>, String), WorkspaceDiagnosticEntry>,
+    diagnostic_revision: u64,
+    diagnostics_token: u64,
     hover: Option<String>,
     hover_token: u64,
     hover_definition: Option<Location>,
@@ -356,6 +412,9 @@ pub struct LspClient {
     rename: Option<Result<Vec<DocumentEdit>, String>>,
     action_token: u64,
     format_result: Option<Result<Vec<DocumentEdit>, String>>,
+    organize_imports_result: Option<Result<Vec<CodeAction>, String>>,
+    inlay_token: u64,
+    inlay_hints: Vec<InlayHint>,
     quick_fix_result: Option<Result<Vec<CodeAction>, String>>,
     code_action_resolved: Option<Result<Vec<DocumentEdit>, String>>,
     document_symbols_token: u64,
@@ -367,6 +426,7 @@ pub struct LspClient {
     pub state: LspStatus,
     pub status: String,
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -1227,6 +1287,111 @@ mod tests {
         let changed = document_change_message("file:///C:/workspace/main.rs", 2, source);
         assert_eq!(changed["method"], "textDocument/didChange");
         assert_eq!(changed["params"]["contentChanges"][0]["text"], source);
+
+        let saved = document_save_message("file:///C:/workspace/main.rs");
+        assert_eq!(saved["method"], "textDocument/didSave");
+        assert_eq!(
+            saved["params"]["textDocument"]["uri"],
+            "file:///C:/workspace/main.rs"
+        );
+    }
+
+    #[test]
+    fn save_and_pull_diagnostics_refresh_without_accepting_stale_responses() {
+        let uri = "file:///C:/workspace/main.rs";
+        let mut client = LspClient::default();
+        client.uri = Some(uri.into());
+        client.version = 2;
+        client.document_versions.insert(uri.into(), 2);
+        let (commands, command_receiver) = mpsc::channel();
+        let (events, receiver) = mpsc::channel();
+        client.sender = Some(commands);
+        client.receiver = Some(receiver);
+        let diagnostic = |message: &str| Diagnostic {
+            line: 0,
+            end_line: 0,
+            start: 0,
+            end: 1,
+            severity: 1,
+            message: message.into(),
+            raw: Value::Null,
+        };
+
+        assert!(client.request_diagnostics());
+        let token = client.diagnostics_token;
+        match command_receiver.try_recv().unwrap() {
+            ClientCommand::PullDiagnostics {
+                token: pulled,
+                version,
+            } => {
+                assert_eq!(pulled, token);
+                assert_eq!(version, 2);
+            }
+            _ => panic!("expected a diagnostic pull"),
+        }
+        events
+            .send(ClientEvent::PulledDiagnostics {
+                uri: uri.into(),
+                token: token - 1,
+                version: 2,
+                items: vec![diagnostic("stale pull")],
+            })
+            .unwrap();
+        client.poll();
+        assert!(client.diagnostics().is_empty());
+        events
+            .send(ClientEvent::PulledDiagnostics {
+                uri: uri.into(),
+                token,
+                version: 2,
+                items: vec![diagnostic("fresh pull")],
+            })
+            .unwrap();
+        client.poll();
+        assert_eq!(client.diagnostics().len(), 1);
+        assert_eq!(client.diagnostics()[0].message, "fresh pull");
+
+        assert!(client.request_diagnostics());
+        let pull_token = client.diagnostics_token;
+        let _ = command_receiver.try_recv().unwrap();
+        assert!(client.save_document());
+        assert!(matches!(
+            command_receiver.try_recv().unwrap(),
+            ClientCommand::Save
+        ));
+        events
+            .send(ClientEvent::PulledDiagnostics {
+                uri: uri.into(),
+                token: pull_token,
+                version: 2,
+                items: Vec::new(),
+            })
+            .unwrap();
+        client.poll();
+        assert_eq!(client.diagnostics().len(), 1);
+        assert_eq!(client.diagnostics()[0].message, "fresh pull");
+
+        let parsed = parse_pull_diagnostics(&json!({"kind": "full", "items": [{
+            "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}},
+            "severity": 1,
+            "message": "pulled"
+        }]}))
+        .unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parse_pull_diagnostics(&json!({"kind": "unchanged"})).is_none());
+
+        let coalesced = coalesce_commands(vec![
+            ClientCommand::Change {
+                version: 2,
+                text: "a".into(),
+            },
+            ClientCommand::Save,
+            ClientCommand::Change {
+                version: 3,
+                text: "b".into(),
+            },
+        ]);
+        assert_eq!(coalesced.len(), 3);
     }
 
     #[test]
@@ -1437,5 +1602,204 @@ mod tests {
 
         client.change_document("changed");
         assert!(client.workspace_diagnostics.is_empty());
+    }
+
+    #[test]
+    fn switching_documents_keeps_known_diagnostics_until_republish() {
+        let directory = std::env::temp_dir().join(format!(
+            "nova-lsp-retain-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let main_path = directory.join("main.rs");
+        let util_path = directory.join("util.rs");
+        std::fs::write(&main_path, "fn main() {}").unwrap();
+        std::fs::write(&util_path, "fn util() {}").unwrap();
+        let root = directory.canonicalize().unwrap();
+        let main_path = main_path.canonicalize().unwrap();
+        let util_path = util_path.canonicalize().unwrap();
+        let main_uri = path_to_uri(&main_path);
+        let util_uri = path_to_uri(&util_path);
+        let diagnostic = Diagnostic {
+            line: 0,
+            end_line: 0,
+            start: 0,
+            end: 1,
+            severity: 1,
+            message: "problem".into(),
+            raw: Value::Null,
+        };
+        let mut client = LspClient::default();
+        let (commands, _command_receiver) = mpsc::channel();
+        client.sender = Some(commands);
+        client.root = Some(root.clone());
+        client.uri = Some(main_uri.clone());
+        client.version = 1;
+        client.document_versions.insert(main_uri.clone(), 1);
+        client.set_diagnostics_for_path_for_test(&main_path, vec![diagnostic]);
+
+        assert!(client.activate_document_for_test(&util_uri, "rust", "fn util() {}"));
+        assert_eq!(client.workspace_diagnostic_count(&root), 1);
+        assert!(client.activate_document_for_test(&main_uri, "rust", "fn main() {}"));
+        assert_eq!(client.workspace_diagnostic_count(&root), 1);
+        assert_eq!(client.diagnostics().len(), 0);
+        assert_eq!(client.diagnostics_for_path(&main_path).len(), 1);
+        assert_eq!(
+            client.status_diagnostic_count(std::slice::from_ref(&root), Some(&main_path)),
+            1
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn inlay_hints_parse_labels_and_positions() {
+        let hints = parse_inlay_hints(&json!([
+            {
+                "position": {"line": 2, "character": 5},
+                "label": ": i32",
+                "kind": 1,
+                "paddingLeft": true
+            },
+            {
+                "position": {"line": 3, "character": 1},
+                "label": [{"value": ": "}, {"value": "String"}],
+                "paddingRight": true
+            },
+            {
+                "position": {"line": 4, "character": 0},
+                "label": "   "
+            },
+            {"label": "missing position"}
+        ]));
+        assert_eq!(hints.len(), 2);
+        assert_eq!((hints[0].line, hints[0].character), (2, 5));
+        assert_eq!(hints[0].label, ": i32");
+        assert!(hints[0].padding_left);
+        assert!(!hints[0].padding_right);
+        assert_eq!((hints[1].line, hints[1].character), (3, 1));
+        assert_eq!(hints[1].label, ": String");
+        assert!(!hints[1].padding_left);
+        assert!(hints[1].padding_right);
+    }
+
+    #[test]
+    fn organize_imports_and_inlay_hints_parse_and_reject_stale_events() {
+        let uri = "file:///C:/test.rs";
+        let mut client = LspClient::default();
+        let (commands, _receiver) = mpsc::channel();
+        let (events, receiver) = mpsc::channel();
+        client.uri = Some(uri.into());
+        client.sender = Some(commands);
+        client.receiver = Some(receiver);
+        client.version = 2;
+
+        assert!(client.request_organize_imports());
+        let token = client.action_token;
+        let version = client.version;
+        handle_response(
+            PendingRequest::OrganizeImports(uri.into(), token, version),
+            &json!({"result": [{
+                "title": "Organize Imports",
+                "kind": "source.organizeImports",
+                "edit": {"changes": {uri: [{
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                    "newText": "use std::fmt;"
+                }]}}
+            }]}),
+            &events,
+        );
+        client.poll();
+        let actions = client.take_organize_imports().unwrap().unwrap();
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0].kind.contains("organizeImports"));
+        assert_eq!(
+            actions[0].edits.as_ref().unwrap()[0].edits[0].1,
+            "use std::fmt;"
+        );
+
+        assert!(client.request_inlay_hints());
+        let token = client.inlay_token;
+        handle_response(
+            PendingRequest::InlayHints(uri.into(), token, version),
+            &json!({"result": [{
+                "position": {"line": 1, "character": 4},
+                "label": ": bool"
+            }]}),
+            &events,
+        );
+        client.poll();
+        assert_eq!(client.inlay_hints().len(), 1);
+        assert_eq!(client.inlay_hints()[0].label, ": bool");
+
+        events
+            .send(ClientEvent::InlayHints {
+                uri: uri.into(),
+                token,
+                version: version - 1,
+                items: Vec::new(),
+            })
+            .unwrap();
+        client.poll();
+        assert_eq!(client.inlay_hints().len(), 1);
+    }
+
+    #[test]
+    fn status_diagnostic_count_keeps_active_diagnostics_after_edits() {
+        let directory = std::env::temp_dir().join(format!(
+            "nova-lsp-status-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("main.rs");
+        std::fs::write(&file, "fn main() {}").unwrap();
+        let root = directory.canonicalize().unwrap();
+        let active = file.canonicalize().unwrap();
+        let uri = path_to_uri(&file);
+        let diagnostic = Diagnostic {
+            line: 0,
+            end_line: 0,
+            start: 0,
+            end: 1,
+            severity: 1,
+            message: "problem".into(),
+            raw: Value::Null,
+        };
+        let mut client = LspClient::default();
+        let (commands, _receiver) = mpsc::channel();
+        let (events, receiver) = mpsc::channel();
+        client.uri = Some(uri.clone());
+        client.root = Some(root.clone());
+        client.version = 1;
+        client.document_versions.insert(uri.clone(), 1);
+        client.sender = Some(commands);
+        client.receiver = Some(receiver);
+        let before = client.diagnostic_revision();
+        events
+            .send(ClientEvent::Diagnostics {
+                uri,
+                version: Some(1),
+                items: vec![diagnostic.clone(), diagnostic],
+            })
+            .unwrap();
+        client.poll();
+        assert!(client.diagnostic_revision() != before);
+        assert_eq!(
+            client.status_diagnostic_count(std::slice::from_ref(&root), Some(&active)),
+            2
+        );
+        client.change_document("fn main() { }");
+        assert_eq!(
+            client.status_diagnostic_count(std::slice::from_ref(&root), Some(&active)),
+            2
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

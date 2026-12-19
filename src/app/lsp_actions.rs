@@ -31,7 +31,10 @@ impl EditorApp {
             self.open_lsp_definition_in_split(path.clone(), location.position);
             return;
         }
-        match self.tabs.open_path(path.clone()) {
+        self.store_active_syntax_state();
+        let open_result = self.tabs.open_path(path.clone());
+        self.load_active_syntax_state();
+        match open_result {
             Ok(_) => {
                 self.reset_search_for_active_document();
                 self.row = (location.position.line as usize).min(self.lines.len() - 1);
@@ -397,7 +400,7 @@ impl EditorApp {
         snapshot: Option<Vec<(Option<PathBuf>, String)>>,
     ) -> Result<usize, String> {
         if snapshot.as_ref() != Some(&self.document_snapshot()) {
-            return Err("Documents changed while rename was pending; try again".to_owned());
+            return Err("Documents changed before the edit could be applied; try again".to_owned());
         }
         let mut prepared = Vec::new();
         for document in documents {
@@ -406,7 +409,7 @@ impl EditorApp {
                 .is_some_and(|version| !self.lsp.document_version_matches(&document.uri, version))
             {
                 return Err(
-                    "A document changed since the language server computed the rename".to_owned(),
+                    "A document changed since the language server computed the edits".to_owned(),
                 );
             }
             let path = lsp::uri_to_path(&document.uri)
@@ -439,9 +442,11 @@ impl EditorApp {
         let count = prepared.len();
         for (path, result, index, original_content) in prepared {
             if let Some(index) = index {
-                self.tabs.switch(index);
+                self.switch_active_tab(index);
             } else if let Some(content) = original_content {
+                self.store_active_syntax_state();
                 self.tabs.new_tab();
+                self.load_active_syntax_state();
                 *self.tabs.active_mut() = Document::new(Some(path), content, String::new());
             }
             self.reset_search_for_active_document();
@@ -452,7 +457,7 @@ impl EditorApp {
             self.undo_group_active = false;
             self.changed();
         }
-        self.tabs.switch(original);
+        self.switch_active_tab(original);
         self.reset_search_for_active_document();
         Ok(count)
     }

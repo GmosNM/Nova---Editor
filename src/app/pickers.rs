@@ -21,6 +21,15 @@ impl<T: Send + 'static> SearchJob<T> {
         Self { receiver, cancel }
     }
 
+    #[cfg(test)]
+    pub(super) fn pending_for_test() -> Self {
+        let (_sender, receiver) = mpsc::channel();
+        Self {
+            receiver,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     fn poll(&self) -> Option<Result<T, String>> {
         match self.receiver.try_recv() {
             Ok(result) => Some(result),
@@ -69,17 +78,18 @@ impl EditorApp {
         }
     }
 
-    pub(super) fn picker_root(&self) -> io::Result<PathBuf> {
-        self.workspace
-            .root()
-            .map(Path::to_path_buf)
-            .map(Ok)
-            .unwrap_or_else(env::current_dir)
+    pub(super) fn picker_roots(&self) -> io::Result<Vec<PathBuf>> {
+        let roots = self.workspace.roots();
+        if roots.is_empty() {
+            env::current_dir().map(|path| vec![path])
+        } else {
+            Ok(roots.to_vec())
+        }
     }
 
     pub(super) fn open_quick_open(&mut self) {
-        let root = match self.picker_root() {
-            Ok(root) => root,
+        let roots = match self.picker_roots() {
+            Ok(roots) => roots,
             Err(error) => {
                 self.status = format!("Could not find a folder to search: {error}");
                 return;
@@ -87,7 +97,9 @@ impl EditorApp {
         };
         self.quick_open_job = Some(SearchJob::spawn(move |cancel| {
             let mut workspace = Workspace::default();
-            workspace.open(root).map_err(|error| error.to_string())?;
+            workspace
+                .restore_roots(&roots)
+                .map_err(|error| error.to_string())?;
             workspace
                 .files_cancellable(Some(cancel))
                 .map_err(|error| error.to_string())
@@ -116,8 +128,8 @@ impl EditorApp {
     }
 
     pub(super) fn search_workspace_files(&mut self) {
-        let root = match self.picker_root() {
-            Ok(root) => root,
+        let roots = match self.picker_roots() {
+            Ok(roots) => roots,
             Err(error) => {
                 self.status = format!("Could not find a folder to search: {error}");
                 return;
@@ -127,7 +139,9 @@ impl EditorApp {
         self.find_file_results.clear();
         self.find_files_job = Some(SearchJob::spawn(move |cancel| {
             let mut workspace = Workspace::default();
-            workspace.open(root).map_err(|error| error.to_string())?;
+            workspace
+                .restore_roots(&roots)
+                .map_err(|error| error.to_string())?;
             workspace
                 .find_in_files_cancellable(&query, Some(cancel))
                 .map_err(|error| error.to_string())
@@ -135,20 +149,12 @@ impl EditorApp {
     }
 
     pub(super) fn show_quick_open(&mut self, ctx: &egui::Context) {
-        let root = self.workspace.root().map(Path::to_path_buf);
+        let roots = self.workspace.roots().to_vec();
         let mut candidates = self
             .quick_open_files
             .iter()
             .filter_map(|path| {
-                let display = root.as_deref().map_or_else(
-                    || path.display().to_string(),
-                    |root| {
-                        path.strip_prefix(root)
-                            .unwrap_or(path)
-                            .display()
-                            .to_string()
-                    },
-                );
+                let display = workspace_relative_label(&roots, path);
                 fuzzy_match_score(&self.quick_open_query, &display)
                     .map(|score| (score, path.clone(), display))
             })
@@ -178,6 +184,7 @@ impl EditorApp {
                 }
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.quick_open_query)
+                        .id(egui::Id::unique("quick-open-input"))
                         .hint_text("Type to fuzzy search files")
                         .desired_width(460.0),
                 );
@@ -225,10 +232,12 @@ impl EditorApp {
         }
         if !self.quick_open_open {
             self.quick_open_job = None;
+            self.split_picker_pending = false;
         }
     }
 
     pub(super) fn show_find_files(&mut self, ctx: &egui::Context, editor_width: f32) {
+        let roots = self.workspace.roots().to_vec();
         let mut visible = self.find_files_open;
         let mut selected_result = None;
         egui::Window::new("Find in Files")
@@ -278,13 +287,14 @@ impl EditorApp {
                     }
                     if ui.button("Preview replacements").clicked() {
                         self.replace_files.preview = None;
-                        if let Some(root) = self.workspace.root().map(Path::to_path_buf) {
+                        if !roots.is_empty() {
+                            let preview_roots = roots.clone();
                             let query = self.find_files_query.clone();
                             let replacement = self.replace_files.replacement.clone();
                             let open = self.replacement_open_buffers();
                             self.replace_files_job = Some(SearchJob::spawn(move |cancel| {
                                 replace_in_files::build_replace_preview(
-                                    root,
+                                    preview_roots,
                                     query,
                                     replacement,
                                     open,
@@ -307,7 +317,7 @@ impl EditorApp {
                     for result in &self.find_file_results {
                         let label = format!(
                             "{}:{}  {}",
-                            result.path.display(),
+                            workspace_relative_label(&roots, &result.path),
                             result.line + 1,
                             result.preview
                         );

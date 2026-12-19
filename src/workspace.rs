@@ -2,7 +2,10 @@ use std::{
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,44 +25,154 @@ pub struct FileSearchResult {
 
 #[derive(Default)]
 pub struct Workspace {
-    root: Option<PathBuf>,
+    roots: Vec<PathBuf>,
+}
+
+fn is_ignored_directory_name(name: &str) -> bool {
+    matches!(name, ".git" | "target" | "node_modules" | ".venv" | ".nova")
+}
+
+fn canonical_directory(path: &Path) -> io::Result<PathBuf> {
+    let path = fs::canonicalize(path)?;
+    if !path.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "selected path is not a directory",
+        ));
+    }
+    Ok(path)
+}
+
+fn find_matches_in_file(
+    path: &Path,
+    query: &str,
+    limit: usize,
+) -> io::Result<Vec<FileSearchResult>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut results = Vec::new();
+    if contents.is_ascii() && query.is_ascii() {
+        let folded = contents.to_ascii_lowercase();
+        for (line, (text, folded)) in contents.lines().zip(folded.lines()).enumerate() {
+            for (byte, _) in folded.match_indices(query) {
+                results.push(FileSearchResult {
+                    path: path.to_path_buf(),
+                    line,
+                    column: byte,
+                    preview: text.trim().to_owned(),
+                });
+                if results.len() == limit {
+                    return Ok(results);
+                }
+            }
+        }
+    } else {
+        for (line, text) in contents.lines().enumerate() {
+            let folded = text.to_lowercase();
+            for (byte, _) in folded.match_indices(query) {
+                results.push(FileSearchResult {
+                    path: path.to_path_buf(),
+                    line,
+                    column: folded[..byte].chars().count(),
+                    preview: text.trim().to_owned(),
+                });
+                if results.len() == limit {
+                    return Ok(results);
+                }
+            }
+        }
+    }
+    Ok(results)
 }
 
 impl Workspace {
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
     pub fn root(&self) -> Option<&Path> {
-        self.root.as_deref()
+        self.roots.first().map(PathBuf::as_path)
     }
 
     pub fn name(&self) -> Option<&OsStr> {
-        self.root.as_deref().and_then(Path::file_name)
+        self.roots.first().and_then(|root| root.file_name())
     }
 
     pub fn open(&mut self, path: impl AsRef<Path>) -> io::Result<()> {
-        let path = fs::canonicalize(path)?;
-        if !path.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                "selected path is not a directory",
-            ));
-        }
-        self.root = Some(path);
+        let path = canonical_directory(path.as_ref())?;
+        self.roots.clear();
+        self.roots.push(path);
         Ok(())
     }
 
+    pub fn restore_roots(&mut self, roots: &[PathBuf]) -> io::Result<()> {
+        let mut restored = Vec::new();
+        let mut first_error = None;
+        for root in roots {
+            match canonical_directory(root) {
+                Ok(root) => {
+                    if !restored.contains(&root) {
+                        restored.push(root);
+                    }
+                }
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        if restored.is_empty() {
+            return Err(first_error.unwrap_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "saved workspace has no folders",
+                )
+            }));
+        }
+        self.roots = restored;
+        Ok(())
+    }
+
+    pub fn add_root(&mut self, path: impl AsRef<Path>) -> io::Result<bool> {
+        let path = canonical_directory(path.as_ref())?;
+        if self.roots.contains(&path) {
+            return Ok(false);
+        }
+        self.roots.push(path);
+        Ok(true)
+    }
+
+    pub fn remove_root(&mut self, path: &Path) -> bool {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let before = self.roots.len();
+        self.roots.retain(|root| root != &canonical && root != path);
+        self.roots.len() != before
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| path.starts_with(root))
+    }
+
     pub fn entries(&self) -> io::Result<Vec<WorkspaceEntry>> {
-        let Some(root) = self.root.as_deref() else {
+        let Some(root) = self.roots.first() else {
             return Ok(Vec::new());
         };
         self.entries_in(root)
     }
 
     pub fn entries_in(&self, directory: &Path) -> io::Result<Vec<WorkspaceEntry>> {
-        let root = self
-            .root
-            .as_deref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no workspace is open"))?;
+        if self.roots.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no workspace is open"));
+        }
         let directory = fs::canonicalize(directory)?;
-        if !directory.starts_with(root) {
+        if !self.roots.iter().any(|root| directory.starts_with(root)) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "directory is outside the open workspace",
@@ -70,6 +183,9 @@ impl Workspace {
             let entry = result?;
             let file_type = entry.file_type()?;
             let name = entry.file_name().to_string_lossy().into_owned();
+            if file_type.is_dir() && is_ignored_directory_name(&name) {
+                continue;
+            }
             entries.push(WorkspaceEntry {
                 path: entry.path(),
                 name,
@@ -86,38 +202,40 @@ impl Workspace {
     }
 
     pub fn files_cancellable(&self, cancel: Option<&AtomicBool>) -> io::Result<Vec<PathBuf>> {
-        let root = self
-            .root
-            .as_deref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no workspace is open"))?;
+        if self.roots.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no workspace is open"));
+        }
         let mut files = Vec::new();
-        let walker = ignore::WalkBuilder::new(root)
-            .hidden(false)
-            .require_git(false)
-            .filter_entry(|entry| {
-                entry.depth() == 0
-                    || !matches!(
-                        entry.file_name().to_str(),
-                        Some(".git" | "target" | "node_modules" | ".venv")
-                    )
-            })
-            .build();
-        for entry in walker {
-            if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "search cancelled",
-                ));
-            }
-            let entry = entry.map_err(io::Error::other)?;
-            if let Some(error) = entry.error() {
-                return Err(io::Error::other(error.to_string()));
-            }
-            if entry.file_type().is_some_and(|kind| kind.is_file()) {
-                files.push(entry.into_path());
+        for root in &self.roots {
+            let walker = ignore::WalkBuilder::new(root)
+                .hidden(false)
+                .require_git(false)
+                .filter_entry(|entry| {
+                    entry.depth() == 0
+                        || !entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(is_ignored_directory_name)
+                })
+                .build();
+            for entry in walker {
+                if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "search cancelled",
+                    ));
+                }
+                let entry = entry.map_err(io::Error::other)?;
+                if let Some(error) = entry.error() {
+                    return Err(io::Error::other(error.to_string()));
+                }
+                if entry.file_type().is_some_and(|kind| kind.is_file()) {
+                    files.push(entry.into_path());
+                }
             }
         }
         files.sort();
+        files.dedup();
         Ok(files)
     }
 
@@ -135,35 +253,80 @@ impl Workspace {
             return Ok(Vec::new());
         }
         let query = query.to_lowercase();
-        let mut results = Vec::new();
-        for path in self.files_cancellable(cancel)? {
-            if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "search cancelled",
-                ));
-            }
-            let contents = match fs::read_to_string(&path) {
-                Ok(contents) => contents,
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
-                Err(error) => return Err(error),
-            };
-            for (line, text) in contents.lines().enumerate() {
-                let folded = text.to_lowercase();
-                for (byte, _) in folded.match_indices(&query) {
-                    results.push(FileSearchResult {
-                        path: path.clone(),
-                        line,
-                        column: folded[..byte].chars().count(),
-                        preview: text.trim().to_owned(),
-                    });
-                    if results.len() == 500 {
-                        return Ok(results);
-                    }
+        let files = self.files_cancellable(cancel)?;
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .min(8);
+        if files.len() < 64 || workers <= 1 {
+            let mut results = Vec::new();
+            for path in files {
+                if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "search cancelled",
+                    ));
+                }
+                let mut found = find_matches_in_file(&path, &query, 500 - results.len())?;
+                results.append(&mut found);
+                if results.len() == 500 {
+                    break;
                 }
             }
+            return Ok(results);
         }
-        Ok(results)
+
+        let next = AtomicUsize::new(0);
+        let cancelled = AtomicBool::new(false);
+        let first_error: Mutex<Option<(usize, io::Error)>> = Mutex::new(None);
+        let mut matches: Vec<(usize, FileSearchResult)> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                handles.push(scope.spawn(|| {
+                    let mut local = Vec::new();
+                    while local.len() < 500 {
+                        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                            cancelled.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = files.get(index) else {
+                            break;
+                        };
+                        match find_matches_in_file(path, &query, 500 - local.len()) {
+                            Ok(found) => {
+                                local.extend(found.into_iter().map(|result| (index, result)));
+                            }
+                            Err(error) => {
+                                let mut slot = first_error.lock().unwrap();
+                                if slot.as_ref().is_none_or(|(best, _)| index < *best) {
+                                    *slot = Some((index, error));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    local
+                }));
+            }
+            let mut collected = Vec::new();
+            for handle in handles {
+                collected.extend(handle.join().unwrap_or_default());
+            }
+            collected
+        });
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "search cancelled",
+            ));
+        }
+        if let Some((_, error)) = first_error.into_inner().unwrap() {
+            return Err(error);
+        }
+        matches.sort_by_key(|(index, _)| *index);
+        matches.truncate(500);
+        Ok(matches.into_iter().map(|(_, result)| result).collect())
     }
 }
 
@@ -306,6 +469,73 @@ mod tests {
     }
 
     #[test]
+    fn parallel_search_preserves_order_and_unicode_columns() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..80 {
+            let content = if index % 10 == 0 {
+                format!("line {index} Needle here\n")
+            } else {
+                format!("line {index} no match\n")
+            };
+            fs::write(root.join(format!("file-{index:03}.rs")), content).unwrap();
+        }
+        fs::write(root.join("file-089.rs"), "α Needle\n").unwrap();
+        let mut workspace = Workspace::default();
+        workspace.open(&root).unwrap();
+
+        let results = workspace.find_in_files("needle").unwrap();
+
+        let names: Vec<_> = results
+            .iter()
+            .map(|result| result.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let mut expected: Vec<_> = (0..80)
+            .filter(|index| index % 10 == 0)
+            .map(|index| format!("file-{index:03}.rs"))
+            .collect();
+        expected.push("file-089.rs".to_owned());
+        expected.sort();
+        assert_eq!(names, expected);
+        let unicode = results.last().unwrap();
+        assert_eq!(unicode.column, 2);
+        assert_eq!(unicode.preview, "α Needle");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn listings_skip_internal_cache_and_build_directories() {
+        let root = temp_dir();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join(".nova").join("cache").join("tree-sitter")).unwrap();
+        fs::create_dir_all(root.join("target").join("debug")).unwrap();
+        fs::write(root.join("src").join("main.rs"), "needle").unwrap();
+        fs::write(
+            root.join(".nova")
+                .join("cache")
+                .join("tree-sitter")
+                .join("main.json"),
+            "needle",
+        )
+        .unwrap();
+        fs::write(root.join("target").join("debug").join("out.rs"), "needle").unwrap();
+        let mut workspace = Workspace::default();
+        workspace.open(&root).unwrap();
+
+        let entries = workspace.entries().unwrap();
+        assert_eq!(
+            entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(),
+            ["src"]
+        );
+        let files = workspace.files_cancellable(None).unwrap();
+        assert_eq!(files, [fs::canonicalize(root.join("src").join("main.rs")).unwrap()]);
+        let results = workspace.find_in_files("needle").unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].path.ends_with(Path::new("src").join("main.rs")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn cancelled_walk_stops_without_returning_partial_results() {
         let root = temp_dir();
         fs::create_dir(&root).unwrap();
@@ -398,5 +628,40 @@ mod tests {
         tabs.switch(0);
         assert_eq!(tabs.active().lines, ["unsaved draft"]);
         fs::remove_dir_all(root).expect("remove test workspace");
+    }
+
+    #[test]
+    fn restore_roots_skips_missing_folders_and_deduplicates() {
+        let first = temp_dir();
+        let second = temp_dir();
+        let missing = temp_dir();
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let mut workspace = Workspace::default();
+
+        workspace
+            .restore_roots(&[
+                first.clone(),
+                missing.clone(),
+                first.clone(),
+                second.clone(),
+            ])
+            .expect("restore should keep valid folders");
+
+        assert_eq!(
+            workspace.roots(),
+            [
+                fs::canonicalize(&first).unwrap(),
+                fs::canonicalize(&second).unwrap()
+            ]
+        );
+        assert!(workspace.restore_roots(&[missing.clone()]).is_err());
+        assert_eq!(
+            workspace.roots().len(),
+            2,
+            "failed restore must keep existing roots"
+        );
+        fs::remove_dir_all(first).unwrap();
+        fs::remove_dir_all(second).unwrap();
     }
 }

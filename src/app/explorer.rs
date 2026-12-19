@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct ExplorerState {
-    root: Option<PathBuf>,
+    roots: Vec<PathBuf>,
     active_file: Option<PathBuf>,
-    root_open: bool,
+    collapsed_roots: HashSet<PathBuf>,
     expanded: HashSet<PathBuf>,
     directories: HashMap<PathBuf, Result<Vec<WorkspaceEntry>, String>>,
     operation: Option<ExplorerOperation>,
@@ -57,6 +57,11 @@ impl ExplorerState {
 }
 
 enum TreeRow {
+    Root {
+        path: PathBuf,
+        name: String,
+        collapsed: bool,
+    },
     Entry {
         entry: WorkspaceEntry,
         depth: usize,
@@ -74,11 +79,10 @@ enum PendingRow {
 }
 
 impl ExplorerState {
-    fn sync(&mut self, root: Option<&Path>, active_file: Option<&Path>) {
-        if self.root.as_deref() != root {
+    fn sync_roots(&mut self, roots: &[PathBuf], active_file: Option<&Path>) {
+        if self.roots != roots {
             *self = Self {
-                root: root.map(Path::to_path_buf),
-                root_open: true,
+                roots: roots.to_vec(),
                 ..Self::default()
             };
         }
@@ -86,8 +90,8 @@ impl ExplorerState {
             return;
         }
         self.active_file = active_file.map(Path::to_path_buf);
-        if let (Some(root), Some(file)) = (root, active_file)
-            && file.starts_with(root)
+        if let Some(file) = active_file
+            && let Some(root) = roots.iter().find(|root| file.starts_with(root))
         {
             let mut parent = file.parent();
             while let Some(path) = parent {
@@ -100,19 +104,22 @@ impl ExplorerState {
         }
     }
 
+    #[cfg(test)]
+    fn sync(&mut self, root: Option<&Path>, active_file: Option<&Path>) {
+        let roots: Vec<PathBuf> = root.map(Path::to_path_buf).into_iter().collect();
+        self.sync_roots(&roots, active_file);
+    }
+
     fn toggle(&mut self, path: &Path) {
         if !self.expanded.remove(path) {
             self.expanded.insert(path.to_path_buf());
         }
     }
 
-    fn rows(&mut self, workspace: &Workspace) -> Vec<TreeRow> {
-        let Some(root) = self.root.clone().filter(|_| self.root_open) else {
-            return Vec::new();
-        };
+    fn rows_for_root(&mut self, workspace: &Workspace, root: &Path) -> Vec<TreeRow> {
         let mut rows = Vec::new();
         let mut pending = vec![PendingRow::Directory {
-            path: root.clone(),
+            path: root.to_path_buf(),
             depth: 0,
         }];
         while let Some(item) = pending.pop() {
@@ -128,12 +135,7 @@ impl ExplorerState {
                 }
                 PendingRow::Directory { path, depth } => {
                     let result = self.directories.entry(path.clone()).or_insert_with(|| {
-                        let entries = if path == root {
-                            workspace.entries()
-                        } else {
-                            workspace.entries_in(&path)
-                        };
-                        entries.map_err(|error| error.to_string())
+                        workspace.entries_in(&path).map_err(|error| error.to_string())
                     });
                     match result {
                         Ok(entries) if entries.is_empty() => rows.push(TreeRow::Message {
@@ -160,6 +162,40 @@ impl ExplorerState {
         }
         rows
     }
+
+    fn visible_rows(&mut self, workspace: &Workspace) -> Vec<TreeRow> {
+        let roots = self.roots.clone();
+        let mut rows = Vec::new();
+        for root in roots {
+            let collapsed = self.collapsed_roots.contains(&root);
+            let name = root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| root.display().to_string());
+            rows.push(TreeRow::Root {
+                path: root.clone(),
+                name,
+                collapsed,
+            });
+            if !collapsed {
+                rows.extend(self.rows_for_root(workspace, &root));
+            }
+        }
+        rows
+    }
+
+    #[cfg(test)]
+    fn rows(&mut self, workspace: &Workspace) -> Vec<TreeRow> {
+        let Some(root) = self.roots.first().cloned() else {
+            return Vec::new();
+        };
+        self.rows_for_root(workspace, &root)
+    }
+}
+
+enum WorkspaceTreeAction {
+    AddFolder,
+    RemoveFolder(PathBuf),
 }
 
 impl EditorApp {
@@ -169,11 +205,11 @@ impl EditorApp {
     }
 
     pub(super) fn show_explorer(&mut self, ui: &mut egui::Ui) -> (bool, bool) {
-        let root = self.workspace.root().map(Path::to_path_buf);
+        let roots = self.workspace.roots().to_vec();
         self.explorer.focus_ids.clear();
         self.explorer.root_id = None;
         let active_file = self.file.clone();
-        self.explorer.sync(root.as_deref(), active_file.as_deref());
+        self.explorer.sync_roots(&roots, active_file.as_deref());
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(12.0);
@@ -184,18 +220,12 @@ impl EditorApp {
                     .color(self.palette.muted),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.workspace.root().is_some() {
-                    let root = self.workspace.root().map(Path::to_path_buf);
-                    if let Some(root) = root {
-                        if ui.small_button("+D").on_hover_text("New folder").clicked() {
-                            self.explorer
-                                .begin_operation(ExplorerOperation::NewFolder(root.clone()));
-                        }
-                        if ui.small_button("+F").on_hover_text("New file").clicked() {
-                            self.explorer
-                                .begin_operation(ExplorerOperation::NewFile(root));
-                        }
-                    }
+                if ui
+                    .small_button("↻")
+                    .on_hover_text("Refresh explorer")
+                    .clicked()
+                {
+                    self.refresh_explorer();
                 }
                 if ui
                     .small_button("−")
@@ -205,18 +235,28 @@ impl EditorApp {
                     self.explorer.expanded.clear();
                 }
                 if ui
-                    .small_button("↻")
-                    .on_hover_text("Refresh explorer")
+                    .small_button("+W")
+                    .on_hover_text("Add folder to workspace")
                     .clicked()
                 {
-                    self.refresh_explorer();
+                    self.add_workspace_folder();
+                }
+                if let Some(root) = roots.first().cloned() {
+                    if ui.small_button("+D").on_hover_text("New folder").clicked() {
+                        self.explorer
+                            .begin_operation(ExplorerOperation::NewFolder(root.clone()));
+                    }
+                    if ui.small_button("+F").on_hover_text("New file").clicked() {
+                        self.explorer
+                            .begin_operation(ExplorerOperation::NewFile(root));
+                    }
                 }
             });
         });
         ui.add_space(6.0);
         ui.separator();
 
-        let Some(root) = root else {
+        let Some(root) = roots.first().cloned() else {
             ui.add_space(16.0);
             ui.label(
                 RichText::new("No folder open")
@@ -229,51 +269,9 @@ impl EditorApp {
             return (open_workspace, open_file);
         };
 
-        let root_name = self
-            .workspace
-            .name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| root.display().to_string());
-        let root_label = format!(
-            "{}  {}",
-            if self.explorer.root_open {
-                "▾"
-            } else {
-                "▸"
-            },
-            root_name
-        );
-        let root_response = ui
-            .add_sized(
-                [ui.available_width(), 26.0],
-                egui::Button::new(RichText::new(root_label).strong().color(self.palette.text))
-                    .frame(false),
-            )
-            .on_hover_text(
-                root.display()
-                    .to_string()
-                    .trim_start_matches("\\\\?\\")
-                    .to_owned(),
-            );
-        self.explorer.root_id = Some(root_response.id);
-        self.explorer.focus_ids.insert(root_response.id);
-        root_response.context_menu(|ui| {
-            if ui.button("New file").clicked() {
-                self.explorer
-                    .begin_operation(ExplorerOperation::NewFile(root.clone()));
-                ui.close();
-            }
-            if ui.button("New folder").clicked() {
-                self.explorer
-                    .begin_operation(ExplorerOperation::NewFolder(root.clone()));
-                ui.close();
-            }
-        });
-        if root_response.clicked() {
-            self.explorer.root_open = !self.explorer.root_open;
-        }
-        let rows = self.explorer.rows(&self.workspace);
+        let rows = self.explorer.visible_rows(&self.workspace);
         let mut selected = None;
+        let mut pending_workspace_action = None;
         let available = ui.available_rect_before_wrap();
         let rows_bottom = (available.top() + rows.len() as f32 * 24.0).min(available.bottom());
         let empty_rect = egui::Rect::from_min_max(
@@ -296,13 +294,79 @@ impl EditorApp {
                     .begin_operation(ExplorerOperation::NewFolder(root.clone()));
                 ui.close();
             }
+            if ui.button("Add folder to workspace...").clicked() {
+                pending_workspace_action = Some(WorkspaceTreeAction::AddFolder);
+                ui.close();
+            }
         });
+        let tree_salt = self.explorer.roots.clone();
         egui::ScrollArea::vertical()
-            .id_salt(("explorer-tree", &root))
+            .id_salt(("explorer-tree", tree_salt))
             .auto_shrink([false, false])
             .show_rows(ui, 24.0, rows.len(), |ui, range| {
                 for row in &rows[range] {
                     match row {
+                        TreeRow::Root {
+                            path,
+                            name,
+                            collapsed,
+                        } => {
+                            let root_path = path.clone();
+                            let label = format!(
+                                "{}  {}",
+                                if *collapsed { "▸" } else { "▾" },
+                                name
+                            );
+                            let root_response = ui
+                                .add_sized(
+                                    [ui.available_width(), 24.0],
+                                    egui::Button::new(
+                                        RichText::new(label).strong().color(self.palette.text),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text(
+                                    path.display()
+                                        .to_string()
+                                        .trim_start_matches("\\\\?\\")
+                                        .to_owned(),
+                                );
+                            if self.explorer.root_id.is_none() {
+                                self.explorer.root_id = Some(root_response.id);
+                            }
+                            self.explorer.focus_ids.insert(root_response.id);
+                            root_response.context_menu(|ui| {
+                                if ui.button("New file").clicked() {
+                                    self.explorer.begin_operation(
+                                        ExplorerOperation::NewFile(root_path.clone()),
+                                    );
+                                    ui.close();
+                                }
+                                if ui.button("New folder").clicked() {
+                                    self.explorer.begin_operation(
+                                        ExplorerOperation::NewFolder(root_path.clone()),
+                                    );
+                                    ui.close();
+                                }
+                                if ui.button("Add folder to workspace...").clicked() {
+                                    pending_workspace_action =
+                                        Some(WorkspaceTreeAction::AddFolder);
+                                    ui.close();
+                                }
+                                if ui.button("Remove folder from workspace").clicked() {
+                                    pending_workspace_action =
+                                        Some(WorkspaceTreeAction::RemoveFolder(root_path.clone()));
+                                    ui.close();
+                                }
+                            });
+                            if root_response.clicked() {
+                                if *collapsed {
+                                    self.explorer.collapsed_roots.remove(path);
+                                } else {
+                                    self.explorer.collapsed_roots.insert(path.clone());
+                                }
+                            }
+                        }
                         TreeRow::Entry { entry, depth } => {
                             let selected_file = active_file.as_ref() == Some(&entry.path);
                             let decoration = if entry.is_dir {
@@ -489,6 +553,13 @@ impl EditorApp {
                     }
                 }
             });
+        match pending_workspace_action {
+            Some(WorkspaceTreeAction::AddFolder) => self.add_workspace_folder(),
+            Some(WorkspaceTreeAction::RemoveFolder(path)) => {
+                self.remove_workspace_folder(&path)
+            }
+            None => {}
+        }
         if let Some(entry) = selected {
             if entry.is_dir {
                 self.explorer.toggle(&entry.path);
@@ -558,10 +629,13 @@ impl EditorApp {
             | ExplorerOperation::Rename(path)
             | ExplorerOperation::Delete(path) => path,
         };
-        let root = self
-            .workspace
-            .root()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no workspace is open"))?;
+        let roots = self.workspace.roots().to_vec();
+        if roots.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no workspace is open",
+            ));
+        }
         if fs::symlink_metadata(source)?.file_type().is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -569,16 +643,23 @@ impl EditorApp {
             ));
         }
         let canonical = fs::canonicalize(source)?;
-        if !canonical.starts_with(root)
-            || (canonical == root
-                && matches!(
-                    operation,
-                    ExplorerOperation::Rename(_) | ExplorerOperation::Delete(_)
-                ))
-        {
+        let inside = roots.iter().any(|root| canonical.starts_with(root));
+        let is_root = roots.iter().any(|root| canonical == *root);
+        if !inside {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "path is outside the workspace",
+            ));
+        }
+        if is_root
+            && matches!(
+                operation,
+                ExplorerOperation::Rename(_) | ExplorerOperation::Delete(_)
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "workspace folders cannot be renamed or deleted",
             ));
         }
         let open_in_path: Vec<(usize, bool)> = self
@@ -779,7 +860,7 @@ mod tests {
         rows.into_iter()
             .filter_map(|row| match row {
                 TreeRow::Entry { entry, depth } => Some((entry.name, depth)),
-                TreeRow::Message { .. } => None,
+                TreeRow::Root { .. } | TreeRow::Message { .. } => None,
             })
             .collect()
     }

@@ -196,23 +196,23 @@ pub(super) fn diagnostic_version_is_current(
 }
 
 pub(super) fn store_workspace_diagnostics(
-    diagnostics: &mut HashMap<(Option<PathBuf>, String), Vec<Diagnostic>>,
+    diagnostics: &mut HashMap<(Option<PathBuf>, String), WorkspaceDiagnosticEntry>,
     root: Option<PathBuf>,
     uri: String,
     items: Vec<Diagnostic>,
 ) {
-    let key = (root, canonical_uri(&uri));
+    let canonical = canonical_uri(&uri);
+    let key = (root, canonical.clone());
     if items.is_empty() {
         diagnostics.remove(&key);
     } else {
-        if let Some(root) = key.0.as_deref()
-            && !uri_to_path(&uri)
-                .and_then(|path| path.canonicalize().ok())
-                .is_some_and(|path| path.starts_with(root))
-        {
-            return;
-        }
-        diagnostics.insert(key, items);
+        let path = uri_to_path(&canonical).map(|path| {
+            path.canonicalize().unwrap_or(path)
+        });
+        diagnostics.insert(
+            key,
+            WorkspaceDiagnosticEntry { path, items },
+        );
     }
 }
 
@@ -222,6 +222,7 @@ pub(super) fn coalesce_commands(
     let mut result: Vec<Option<ClientCommand>> = Vec::new();
     let mut last_change = None;
     let mut last_completion = None;
+    let mut last_inlay = None;
     for command in commands {
         match &command {
             ClientCommand::Change { .. } => {
@@ -229,6 +230,9 @@ pub(super) fn coalesce_commands(
                     result[index] = None;
                 }
                 if let Some(index) = last_completion.take() {
+                    result[index] = None;
+                }
+                if let Some(index) = last_inlay.take() {
                     result[index] = None;
                 }
                 last_change = Some(result.len());
@@ -243,11 +247,23 @@ pub(super) fn coalesce_commands(
                 if let Some(index) = last_completion.take() {
                     result[index] = None;
                 }
+                if let Some(index) = last_inlay.take() {
+                    result[index] = None;
+                }
                 last_change = None;
+            }
+            ClientCommand::InlayHints { .. } => {
+                if let Some(index) = last_inlay.take() {
+                    result[index] = None;
+                }
+                last_inlay = Some(result.len());
+                last_change = None;
+                last_completion = None;
             }
             _ => {
                 last_change = None;
                 last_completion = None;
+                last_inlay = None;
             }
         }
         result.push(Some(command));
@@ -399,7 +415,9 @@ pub(super) fn run_lsp_worker(
                             "activeParameterSupport": true
                         }
                     },
-                    "publishDiagnostics": {"relatedInformation": true}
+                    "inlayHint": {"dynamicRegistration": false},
+                    "diagnostic": {"dynamicRegistration": false, "relatedDocumentSupport": false},
+                    "publishDiagnostics": {"relatedInformation": true, "versionSupport": true}
                 },
                 "workspace": {
                     "workspaceFolders": true,
@@ -516,6 +534,28 @@ pub(super) fn run_lsp_worker(
                     let _ = events.send(ClientEvent::Error(format!(
                         "could not update {server_name}: {error}"
                     )));
+                }
+            }
+            Ok(ClientCommand::Save) => {
+                if let Err(error) = send_message(&mut stdin, &document_save_message(&active_uri))
+                {
+                    let _ = events.send(ClientEvent::Error(format!(
+                        "could not notify {server_name} of save: {error}"
+                    )));
+                }
+            }
+            Ok(ClientCommand::PullDiagnostics { token, version }) => {
+                let id = next_id;
+                next_id += 1;
+                pending.insert(
+                    id,
+                    PendingRequest::PullDiagnostics(active_uri.clone(), token, version),
+                );
+                let params = json!({"textDocument": {"uri": active_uri}});
+                if let Err(error) = send_request(&mut stdin, id, "textDocument/diagnostic", params)
+                {
+                    let _ = events.send(ClientEvent::Error(error.to_string()));
+                    pending.remove(&id);
                 }
             }
             Ok(ClientCommand::SwitchDocument {
@@ -649,15 +689,70 @@ pub(super) fn run_lsp_worker(
                     pending.remove(&id);
                 }
             }
-            Ok(ClientCommand::Format { token, version }) => {
+            Ok(ClientCommand::Format {
+                token,
+                version,
+                tab_size,
+            }) => {
                 let id = next_id;
                 next_id += 1;
                 pending.insert(
                     id,
                     PendingRequest::Format(active_uri.clone(), token, version),
                 );
-                let params = json!({"textDocument":{"uri":active_uri},"options":{"tabSize":4,"insertSpaces":true}});
+                let params = json!({"textDocument":{"uri":active_uri},"options":{"tabSize":tab_size,"insertSpaces":true}});
                 if let Err(error) = send_request(&mut stdin, id, "textDocument/formatting", params)
+                {
+                    let _ = events.send(ClientEvent::Error(error.to_string()));
+                    pending.remove(&id);
+                }
+            }
+            Ok(ClientCommand::OrganizeImports {
+                token,
+                version,
+                start,
+                end,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                pending.insert(
+                    id,
+                    PendingRequest::OrganizeImports(active_uri.clone(), token, version),
+                );
+                let params = json!({
+                    "textDocument": {"uri": active_uri},
+                    "range": {"start": {"line": start.line, "character": start.character}, "end": {"line": end.line, "character": end.character}},
+                    "context": {
+                        "diagnostics": [],
+                        "triggerKind": 1,
+                        "only": ["source.organizeImports"]
+                    }
+                });
+                if let Err(error) = send_request(&mut stdin, id, "textDocument/codeAction", params)
+                {
+                    let _ = events.send(ClientEvent::Error(error.to_string()));
+                    pending.remove(&id);
+                }
+            }
+            Ok(ClientCommand::InlayHints {
+                token,
+                version,
+                end_line,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                pending.insert(
+                    id,
+                    PendingRequest::InlayHints(active_uri.clone(), token, version),
+                );
+                let params = json!({
+                    "textDocument": {"uri": active_uri},
+                    "range": {
+                        "start": {"line": 0, "character": 0},
+                        "end": {"line": end_line, "character": 0}
+                    }
+                });
+                if let Err(error) = send_request(&mut stdin, id, "textDocument/inlayHint", params)
                 {
                     let _ = events.send(ClientEvent::Error(error.to_string()));
                     pending.remove(&id);

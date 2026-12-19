@@ -1496,6 +1496,7 @@ pub(super) struct AiChatState {
     pub input: String,
     pub messages: Vec<settings::AiChatMessage>,
     pub pending: bool,
+    pub pending_from_lsp: bool,
     pending_started: Option<Instant>,
     pub thinking: String,
     pub include_selection: bool,
@@ -1536,11 +1537,12 @@ impl EditorApp {
             return;
         }
         self.config.ai.set_provider(provider);
+        self.base_config.ai.set_provider(provider);
         if self.settings_open {
             self.settings_draft.ai.set_provider(provider);
         }
         if let Some(directory) = self.config_dir.as_deref()
-            && let Err(error) = save_editor_config(directory, &self.config)
+            && let Err(error) = save_editor_config(directory, &self.base_config)
         {
             self.status = format!(
                 "AI provider set to {}, but could not save settings: {error}",
@@ -1764,6 +1766,7 @@ impl EditorApp {
             content: display_question.to_owned(),
         });
         self.ai_chat.pending = true;
+        self.ai_chat.pending_from_lsp = false;
         self.ai_chat.pending_started = Some(Instant::now());
         self.ai_chat.thinking.clear();
         let ai = self.config.ai.clone();
@@ -1835,6 +1838,11 @@ impl EditorApp {
                 });
         if let Some(result) = received {
             self.drain_ai_thinking();
+            let from_lsp = std::mem::take(&mut self.ai_chat.pending_from_lsp);
+            let succeeded = result.as_ref().is_ok_and(|answer| {
+                let trimmed = answer.trim();
+                !trimmed.is_empty() && answer.len() <= 256 * 1024
+            });
             self.ai_chat.pending = false;
             self.ai_chat.pending_started = None;
             self.ai_chat.receiver = None;
@@ -1870,6 +1878,14 @@ impl EditorApp {
                         role: settings::AiChatRole::Assistant,
                         content: format!("Error: {error}"),
                     });
+                }
+            }
+            if from_lsp {
+                if succeeded {
+                    self.ai_chat.open = true;
+                } else {
+                    self.lsp_diagnostics.auto_fix_cooldown_until =
+                        Some(Instant::now() + Duration::from_secs(30));
                 }
             }
         }
@@ -2212,7 +2228,7 @@ impl EditorApp {
                 .find(|(_, document)| document.file.as_deref() == Some(change.path.as_path()))
                 .map(|(index, _)| index);
             if let Some(index) = open_index {
-                self.tabs.switch(index);
+                self.switch_active_tab(index);
                 self.reset_search_for_active_document();
                 self.undo_group_active = false;
                 self.record_undo();
@@ -2232,10 +2248,9 @@ impl EditorApp {
             }
             applied += 1;
         }
-        self.tabs.switch(original_active);
+        self.switch_active_tab(original_active);
         self.reset_search_for_active_document();
         self.focus_initialized = false;
-        self.sync_lsp_document();
         self.refresh_explorer();
         self.ai_chat.review = None;
         if errors.is_empty() {

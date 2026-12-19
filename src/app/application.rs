@@ -12,7 +12,42 @@ impl eframe::App for EditorApp {
             self.ai_chat.qoder.fetch(&command);
         }
         self.poll_search_jobs(&ctx);
+        let previous_lsp_state = self.lsp.state;
+        let previous_lsp_diagnostics = self.lsp.diagnostic_revision();
         self.lsp.poll();
+        if (self.lsp.state != previous_lsp_state
+            || self.lsp.diagnostic_revision() != previous_lsp_diagnostics)
+            && self.config.inlay_hints
+            && self.lsp.has_active_document()
+        {
+            self.inlay_hints_dirty = true;
+            self.inlay_hints_ready = Some(Instant::now() + Duration::from_millis(120));
+        }
+        self.flush_lsp_change_if_due();
+        self.request_inlay_hints_if_due();
+        self.request_diagnostics_if_due();
+        let now = Instant::now();
+        if self.lsp_change_pending {
+            ctx.request_repaint_after(
+                self.lsp_change_ready
+                    .map(|ready| ready.saturating_duration_since(now))
+                    .unwrap_or(Duration::ZERO),
+            );
+        }
+        if self.inlay_hints_dirty && self.config.inlay_hints {
+            ctx.request_repaint_after(
+                self.inlay_hints_ready
+                    .map(|ready| ready.saturating_duration_since(now))
+                    .unwrap_or(Duration::ZERO),
+            );
+        }
+        if self.diagnostics_dirty {
+            ctx.request_repaint_after(
+                self.diagnostics_ready
+                    .map(|ready| ready.saturating_duration_since(now))
+                    .unwrap_or(Duration::ZERO),
+            );
+        }
         self.sync_lsp_diagnostics();
         self.poll_git_panel(&ctx);
         self.poll_git_overview(&ctx);
@@ -55,12 +90,109 @@ impl eframe::App for EditorApp {
             }
         }
         if let Some(result) = self.lsp.take_format() {
-            self.status = match result.and_then(|edits| self.apply_editor_action(edits)) {
-                Ok(0) => "Document is already formatted".to_owned(),
-                Ok(_) => "Document formatted".to_owned(),
-                Err(error) => format!("Format failed: {error}"),
-            };
+            let pending_save = self.format_on_save_pending.take();
+            let outcome = result.and_then(|edits| self.apply_editor_action(edits));
+            match outcome {
+                Ok(0) => {
+                    self.status = if pending_save.is_some() {
+                        "Saved (already formatted)".to_owned()
+                    } else {
+                        "Document is already formatted".to_owned()
+                    };
+                }
+                Ok(_) => match pending_save {
+                    Some(path) => {
+                        let previous = self.tabs.active_index();
+                        let target = self
+                            .tabs
+                            .iter()
+                            .find(|(_, document)| document.file.as_ref() == Some(&path))
+                            .map(|(index, _)| index);
+                        let mut saved = false;
+                        if let Some(index) = target {
+                            let switched = index != previous;
+                            if switched {
+                                self.switch_active_tab(index);
+                            }
+                            saved = self.save_to_path_with_format(path.clone(), false);
+                            if saved {
+                                self.status = format!("Saved and formatted {}", path.display());
+                            }
+                            if switched {
+                                self.switch_active_tab(previous);
+                                self.reset_search_for_active_document();
+                            }
+                        }
+                        if !saved && self.status.starts_with("Saved ") {
+                            self.status = format!("Saved {}", path.display());
+                        }
+                        if target.is_none() {
+                            self.status = "Document formatted".to_owned();
+                        }
+                    }
+                    None => self.status = "Document formatted".to_owned(),
+                },
+                Err(error) => {
+                    self.status = if pending_save.is_some() {
+                        format!("Saved (format failed: {error})")
+                    } else {
+                        format!("Format failed: {error}")
+                    };
+                }
+            }
             self.action_snapshot = None;
+        }
+        if let Some(result) = self.lsp.take_organize_imports() {
+            match result {
+                Ok(actions) => {
+                    let action = actions
+                        .iter()
+                        .find(|action| {
+                            action.kind.to_ascii_lowercase().contains("organizeimports")
+                                && (action.edits.is_ok() || action.resolvable)
+                        })
+                        .or_else(|| actions.iter().find(|action| action.edits.is_ok()))
+                        .or_else(|| actions.first());
+                    match action {
+                        Some(action) if action.resolvable => {
+                            if self.lsp.resolve_code_action(action) {
+                                self.status = format!("Organizing imports: {}", action.title);
+                            } else {
+                                self.action_snapshot = None;
+                                self.status = "Organize imports requires an active language server"
+                                    .to_owned();
+                            }
+                        }
+                        Some(action) => match action.edits.clone() {
+                            Ok(edits) => {
+                                self.status = match self.apply_editor_action(edits) {
+                                    Ok(0) => "Imports are already organized".to_owned(),
+                                    Ok(count) => {
+                                        format!("Organized imports in {count} file(s)")
+                                    }
+                                    Err(error) => {
+                                        self.action_snapshot = None;
+                                        format!("Organize imports failed: {error}")
+                                    }
+                                };
+                            }
+                            Err(error) => {
+                                self.action_snapshot = None;
+                                self.status = format!("Organize imports failed: {error}");
+                            }
+                        },
+                        None => {
+                            self.action_snapshot = None;
+                            self.status =
+                                "No organize imports action is available for this file".to_owned();
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.action_snapshot = None;
+                    self.status = format!("Organize imports failed: {error}");
+                }
+            }
         }
         if let Some(result) = self.lsp.take_quick_fix() {
             match result {
@@ -174,6 +306,7 @@ impl eframe::App for EditorApp {
         };
         if !self.search.input_focused
             && !self.terminal.input_focused
+            && !self.terminal.search_focused
             && !self.ai_chat.input_focused
             && !self.goto_open
             && !self.settings_open
@@ -211,7 +344,10 @@ impl eframe::App for EditorApp {
             self.close_active_tab();
         } else if shortcuts[2] {
             let backwards = ctx.input(|input| input.modifiers.shift);
+            self.store_active_syntax_state();
             self.tabs.switch_relative(if backwards { -1 } else { 1 });
+            self.load_active_syntax_state();
+            self.adopt_active_tab_in_split();
             self.focus_initialized = false;
             self.reset_search_for_active_document();
         }
@@ -392,7 +528,6 @@ impl eframe::App for EditorApp {
                                     }
                                     self.focus_initialized = false;
                                     self.reset_search_for_active_document();
-                                    self.sync_lsp_document();
                                 }
                                 if close_response.clicked() {
                                     close_tab = Some(index);
@@ -415,7 +550,8 @@ impl eframe::App for EditorApp {
                             self.open_command_palette();
                         }
                         if toolbar_button(ui, "Settings", &self.palette).clicked() {
-                            self.settings_draft = self.config.clone();
+                            self.settings_draft = self.base_config.clone();
+                            self.workspace_settings_draft = self.workspace_settings.clone();
                             self.settings_open = true;
                         }
                         if toolbar_button(
@@ -525,6 +661,7 @@ impl eframe::App for EditorApp {
             }
         } else {
             self.terminal.input_focused = false;
+            self.terminal.search_focused = false;
         }
         if terminal_was_open && !self.terminal.open {
             self.focus_initialized = false;
@@ -638,7 +775,7 @@ impl eframe::App for EditorApp {
                                 "TS: parsing {}",
                                 self.syntax_stats.in_flight
                             )
-                        } else if self.syntax_stats.skipped_large_documents > 0 {
+                        } else if self.large_document_mode {
                             "TS: large-file mode".to_owned()
                         } else {
                             format!(
@@ -689,7 +826,10 @@ impl eframe::App for EditorApp {
                             ui.add_space(16.0);
                             ui.label(RichText::new("UTF-8").small().color(self.palette.muted));
                         }
-                        let diagnostic_count = self.workspace.root().map(|root| self.lsp.workspace_diagnostic_count(root)).unwrap_or(0);
+                        let diagnostic_count = self.lsp.status_diagnostic_count(
+                            self.workspace.roots(),
+                            self.file.as_deref(),
+                        );
                         if diagnostic_count > 0 {
                             ui.add_space(12.0);
                             if ui

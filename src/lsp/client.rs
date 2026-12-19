@@ -1,5 +1,19 @@
 use super::*;
 
+fn uri_matches_fast(left: &str, right: &str) -> bool {
+    left == right
+        || (left.starts_with("file://")
+            && right.starts_with("file://")
+            && left.eq_ignore_ascii_case(right))
+}
+
+fn paths_match(left: &Path, right: &Path) -> bool {
+    left == right
+        || left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
 impl Default for LspClient {
     fn default() -> Self {
         Self {
@@ -20,6 +34,8 @@ impl Default for LspClient {
             completion_prefix: String::new(),
             diagnostics: Vec::new(),
             workspace_diagnostics: HashMap::new(),
+            diagnostic_revision: 0,
+            diagnostics_token: 0,
             hover: None,
             hover_token: 0,
             hover_definition: None,
@@ -33,6 +49,9 @@ impl Default for LspClient {
             rename: None,
             action_token: 0,
             format_result: None,
+            organize_imports_result: None,
+            inlay_token: 0,
+            inlay_hints: Vec::new(),
             quick_fix_result: None,
             code_action_resolved: None,
             document_symbols_token: 0,
@@ -59,19 +78,26 @@ impl LspClient {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_inlay_hints_for_test(&mut self, items: Vec<InlayHint>) {
+        self.inlay_hints = items;
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_diagnostics_for_test(&mut self, items: Vec<Diagnostic>) {
         self.diagnostics = items;
+        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
     }
 
     #[cfg(test)]
     pub(crate) fn set_diagnostics_for_path_for_test(&mut self, path: &Path, items: Vec<Diagnostic>) {
         let uri = path_to_uri(path);
-        let key = (self.root.clone(), canonical_uri(&uri));
-        if items.is_empty() {
-            self.workspace_diagnostics.remove(&key);
-        } else {
-            self.workspace_diagnostics.insert(key, items);
-        }
+        store_workspace_diagnostics(
+            &mut self.workspace_diagnostics,
+            self.root.clone(),
+            uri,
+            items,
+        );
+        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
     }
 
     #[cfg(test)]
@@ -80,6 +106,16 @@ impl LspClient {
         self.uri = Some("file:///C:/test.rs".to_owned());
         self.sender = Some(sender);
         receiver
+    }
+
+    #[cfg(test)]
+    pub(crate) fn activate_document_for_test(
+        &mut self,
+        uri: &str,
+        language_id: &str,
+        source: &str,
+    ) -> bool {
+        self.activate_document(uri.to_owned(), language_id, source)
     }
 
     pub fn open_document(
@@ -148,10 +184,11 @@ impl LspClient {
         self.configuration = LspConfiguration::default();
 
         self.clear_active_document_state();
+        self.workspace_diagnostics.clear();
+        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
         self.last_error = None;
         self.last_server_log = None;
 
-        self.clear_active_document_state();
         self.uri = Some(uri.clone());
         self.active_source = Some(source.to_owned());
         self.root = root.clone();
@@ -238,12 +275,17 @@ impl LspClient {
         self.rename = None;
         self.action_token += 1;
         self.format_result = None;
+        self.organize_imports_result = None;
+        self.inlay_token += 1;
+        self.inlay_hints.clear();
         self.quick_fix_result = None;
         self.code_action_resolved = None;
         self.document_symbols_token += 1;
         self.workspace_symbols_token += 1;
         self.document_symbols = None;
         self.workspace_symbols = None;
+        self.diagnostics_token += 1;
+        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
     }
 
     pub(super) fn next_document_version(&mut self, uri: &str) -> i32 {
@@ -256,8 +298,6 @@ impl LspClient {
     fn activate_document(&mut self, uri: String, language_id: &str, source: &str) -> bool {
         self.clear_active_document_state();
         let version = self.next_document_version(&uri);
-        self.workspace_diagnostics
-            .remove(&(self.root.clone(), canonical_uri(&uri)));
         let Some(sender) = self.sender.as_ref() else {
             return false;
         };
@@ -290,12 +330,15 @@ impl LspClient {
             return;
         };
         self.version = self.version.saturating_add(1);
+        self.diagnostics_token += 1;
         if let Some(uri) = self.uri.as_ref() {
             self.document_versions.insert(uri.clone(), self.version);
             self.workspace_diagnostics
                 .remove(&(self.root.clone(), canonical_uri(uri)));
         }
         self.active_source = Some(source.to_owned());
+        self.inlay_token += 1;
+        self.inlay_hints.clear();
         if sender
             .send(ClientCommand::Change {
                 version: self.version,
@@ -386,6 +429,10 @@ impl LspClient {
     }
 
     pub fn request_format(&mut self) -> bool {
+        self.request_format_with_tab_size(4)
+    }
+
+    pub fn request_format_with_tab_size(&mut self, tab_size: u32) -> bool {
         if self.uri.is_none() || self.sender.is_none() {
             return false;
         }
@@ -394,8 +441,75 @@ impl LspClient {
         self.send(ClientCommand::Format {
             token: self.action_token,
             version: self.version,
+            tab_size: tab_size.clamp(1, 16),
         });
         true
+    }
+
+    pub fn request_organize_imports(&mut self) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        self.action_token += 1;
+        self.organize_imports_result = None;
+        let end_line = self
+            .active_source
+            .as_deref()
+            .map(|source| source.lines().count().max(1) as u32)
+            .unwrap_or(1);
+        self.send(ClientCommand::OrganizeImports {
+            token: self.action_token,
+            version: self.version,
+            start: Position::default(),
+            end: Position {
+                line: end_line,
+                character: 0,
+            },
+        });
+        true
+    }
+
+    pub fn save_document(&mut self) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        self.diagnostics_token += 1;
+        self.send(ClientCommand::Save);
+        true
+    }
+
+    pub fn request_diagnostics(&mut self) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        self.diagnostics_token += 1;
+        self.send(ClientCommand::PullDiagnostics {
+            token: self.diagnostics_token,
+            version: self.version,
+        });
+        true
+    }
+
+    pub fn request_inlay_hints(&mut self) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        self.inlay_token += 1;
+        let end_line = self
+            .active_source
+            .as_deref()
+            .map(|source| source.lines().count().max(1) as u32)
+            .unwrap_or(1);
+        self.send(ClientCommand::InlayHints {
+            token: self.inlay_token,
+            version: self.version,
+            end_line,
+        });
+        true
+    }
+
+    pub fn inlay_hints(&self) -> &[InlayHint] {
+        &self.inlay_hints
     }
 
     pub fn request_quick_fix(&mut self, position: Position) -> bool {
@@ -527,6 +641,31 @@ impl LspClient {
                             uri,
                             items,
                         );
+                        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+                    }
+                }
+                Ok(ClientEvent::PulledDiagnostics {
+                    uri,
+                    token,
+                    version,
+                    items,
+                }) => {
+                    if token == self.diagnostics_token
+                        && self
+                            .uri
+                            .as_deref()
+                            .is_some_and(|active| same_uri(active, &uri))
+                        && version == self.version
+                        && diagnostic_version_is_current(&self.document_versions, &uri, Some(version))
+                    {
+                        self.diagnostics = items.clone();
+                        store_workspace_diagnostics(
+                            &mut self.workspace_diagnostics,
+                            self.root.clone(),
+                            uri,
+                            items,
+                        );
+                        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
                     }
                 }
                 Ok(ClientEvent::Completions {
@@ -615,6 +754,39 @@ impl LspClient {
                         Err("Document changed while formatting was pending".to_owned())
                     });
                 }
+                Ok(ClientEvent::OrganizeImports {
+                    uri,
+                    token,
+                    version,
+                    result,
+                }) if self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active| same_uri(active, &uri))
+                    && token == self.action_token =>
+                {
+                    self.organize_imports_result = Some(if version == self.version {
+                        result
+                    } else {
+                        Err("Document changed while organizing imports".to_owned())
+                    });
+                }
+                Ok(ClientEvent::InlayHints {
+                    uri,
+                    token,
+                    version,
+                    items,
+                }) => {
+                    if token == self.inlay_token
+                        && self
+                            .uri
+                            .as_deref()
+                            .is_some_and(|active| same_uri(active, &uri))
+                        && version == self.version
+                    {
+                        self.inlay_hints = items;
+                    }
+                }
                 Ok(ClientEvent::QuickFix {
                     uri,
                     token,
@@ -679,6 +851,7 @@ impl LspClient {
                     self.workspace_symbols = Some(result);
                 }
                 Ok(ClientEvent::Format { .. }
+                    | ClientEvent::OrganizeImports { .. }
                     | ClientEvent::QuickFix { .. }
                     | ClientEvent::CodeActionResolved { .. }
                     | ClientEvent::DocumentSymbols { .. }
@@ -739,34 +912,90 @@ impl LspClient {
         &self.diagnostics
     }
 
+    pub fn diagnostic_revision(&self) -> u64 {
+        self.diagnostic_revision
+    }
+
+    pub fn active_path_matches(&self, path: &Path) -> bool {
+        let uri = path_to_uri_lexical(path);
+        self.uri
+            .as_deref()
+            .is_some_and(|active| uri_matches_fast(active, &uri))
+    }
+
     pub fn diagnostics_for_path(&self, path: &Path) -> Vec<Diagnostic> {
-        let uri = path_to_uri(path);
-        for ((_, cached_uri), items) in &self.workspace_diagnostics {
-            if same_uri(cached_uri, &uri) {
-                return items.clone();
+        for entry in self.workspace_diagnostics.values() {
+            if entry
+                .path
+                .as_deref()
+                .is_some_and(|cached| paths_match(cached, path))
+            {
+                return entry.items.clone();
+            }
+        }
+        let uri = path_to_uri_lexical(path);
+        for ((_, cached_uri), entry) in &self.workspace_diagnostics {
+            if uri_matches_fast(cached_uri, &uri) {
+                return entry.items.clone();
             }
         }
         if self
             .uri
             .as_deref()
-            .is_some_and(|active| same_uri(active, &uri))
+            .is_some_and(|active| uri_matches_fast(active, &uri))
         {
             return self.diagnostics.clone();
         }
         Vec::new()
     }
 
+    pub fn status_diagnostic_count(&self, roots: &[PathBuf], active: Option<&Path>) -> usize {
+        if roots.is_empty() && active.is_none() {
+            return 0;
+        }
+        let mut count: usize = 0;
+        let mut active_count = None;
+        for entry in self.workspace_diagnostics.values() {
+            let cached = entry.path.as_deref();
+            let in_roots = cached
+                .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)));
+            let is_active = cached
+                .zip(active)
+                .is_some_and(|(cached, active)| paths_match(cached, active));
+            if in_roots && !is_active {
+                count = count.saturating_add(entry.items.len());
+            }
+            if is_active && active_count.is_none() {
+                active_count = Some(entry.items.len());
+            }
+        }
+        let Some(active) = active else {
+            return count;
+        };
+        if active_count.is_none() {
+            let uri = path_to_uri_lexical(active);
+            let active_matches = self
+                .uri
+                .as_deref()
+                .is_some_and(|active_uri| uri_matches_fast(active_uri, &uri));
+            if active_matches {
+                active_count = Some(self.diagnostics.len());
+            }
+        }
+        count.saturating_add(active_count.unwrap_or(0))
+    }
+
     pub fn workspace_diagnostics(&self, root: &Path) -> Vec<(PathBuf, Diagnostic)> {
         let mut results = Vec::new();
-        for ((worker_root, uri), items) in &self.workspace_diagnostics {
+        for ((worker_root, _), entry) in &self.workspace_diagnostics {
             if worker_root.as_deref() != Some(root) {
                 continue;
             }
-            let Some(path) = uri_to_path(uri).and_then(|path| path.canonicalize().ok()) else {
+            let Some(path) = entry.path.as_ref() else {
                 continue;
             };
             if path.starts_with(root) {
-                results.extend(items.iter().cloned().map(|item| (path.clone(), item)));
+                results.extend(entry.items.iter().cloned().map(|item| (path.clone(), item)));
             }
         }
         results.sort_by(|left, right| {
@@ -782,7 +1011,45 @@ impl LspClient {
         self.workspace_diagnostics
             .iter()
             .filter(|((worker_root, _), _)| worker_root.as_deref() == Some(root))
-            .map(|(_, items)| items.len())
+            .map(|(_, entry)| entry.items.len())
+            .sum()
+    }
+
+    pub fn diagnostics_in_roots(&self, roots: &[PathBuf]) -> Vec<(PathBuf, Diagnostic)> {
+        if roots.is_empty() {
+            return Vec::new();
+        }
+        let mut results = Vec::new();
+        for entry in self.workspace_diagnostics.values() {
+            let Some(path) = entry.path.as_ref() else {
+                continue;
+            };
+            if roots.iter().any(|root| path.starts_with(root)) {
+                results.extend(entry.items.iter().cloned().map(|item| (path.clone(), item)));
+            }
+        }
+        results.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then(left.1.line.cmp(&right.1.line))
+                .then(left.1.start.cmp(&right.1.start))
+        });
+        results
+    }
+
+    pub fn diagnostic_count_in_roots(&self, roots: &[PathBuf]) -> usize {
+        if roots.is_empty() {
+            return 0;
+        }
+        self.workspace_diagnostics
+            .values()
+            .filter(|entry| {
+                entry
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)))
+            })
+            .map(|entry| entry.items.len())
             .sum()
     }
 
@@ -846,6 +1113,9 @@ impl LspClient {
     }
     pub fn take_format(&mut self) -> Option<Result<Vec<DocumentEdit>, String>> {
         self.format_result.take()
+    }
+    pub fn take_organize_imports(&mut self) -> Option<Result<Vec<CodeAction>, String>> {
+        self.organize_imports_result.take()
     }
     pub fn take_quick_fix(&mut self) -> Option<Result<Vec<CodeAction>, String>> {
         self.quick_fix_result.take()

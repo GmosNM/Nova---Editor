@@ -142,11 +142,39 @@ impl EditorApp {
         let segment = wrapped[visual_row];
         let x = (pos.x - rect.left() - GUTTER_WIDTH - 12.0).max(0.0);
         let char_width = self.editor_char_width();
-        let visual_col = visual_column(&self.lines[segment.row], segment.start_col)
+        let line = &self.lines[segment.row];
+        let target = visual_column(line, segment.start_col)
             + (if self.word_wrap { 0 } else { self.scroll_col })
             + (x / char_width).floor() as usize;
-        let col = char_index_at_visual_col(&self.lines[segment.row], visual_col)
-            .clamp(segment.start_col, segment.end_col);
+        let col = if self.config.inlay_hints && !self.split_render_inactive {
+            let hints: Vec<(usize, String)> =
+                row_inlay_hints(self.lsp.inlay_hints(), &self.lines, segment.row)
+                    .into_iter()
+                    .filter(|(col, _)| {
+                        *col >= segment.start_col
+                            && (*col < segment.end_col
+                                || (*col == segment.end_col
+                                    && segment.end_col == line.chars().count()))
+                    })
+                    .map(|(col, text)| (col - segment.start_col, text))
+                    .collect();
+            let mut col = segment.start_col;
+            while col < segment.end_col {
+                let next = col + 1;
+                let next_visual = visual_column(line, next)
+                    + inlay_shift_before(&hints, next - segment.start_col);
+                if next_visual <= target {
+                    col = next;
+                } else {
+                    break;
+                }
+            }
+            col
+        } else {
+            let visual_col = target;
+            char_index_at_visual_col(&self.lines[segment.row], visual_col)
+                .clamp(segment.start_col, segment.end_col)
+        };
         CursorPosition {
             row: segment.row,
             col,

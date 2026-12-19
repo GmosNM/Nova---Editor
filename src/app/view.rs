@@ -1,9 +1,6 @@
 use super::*;
 use crate::app::editing::normalized_cursor_position;
-use std::thread;
-
-const LARGE_DOCUMENT_MAX_LINES: usize = 50_000;
-const LARGE_DOCUMENT_MAX_BYTES: usize = 4 * 1024 * 1024;
+use std::{collections::HashMap, thread};
 
 impl EditorApp {
     pub(super) fn show_editor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -44,6 +41,7 @@ impl EditorApp {
             }
         } else if clicked && !clicked_fold {
             response.request_focus();
+            let mut active_tab_changed = false;
             if let Some(is_left) = self.split_render_side
                 && let Some(split) = &mut self.split
             {
@@ -58,10 +56,14 @@ impl EditorApp {
                     .iter()
                     .find(|(_, document)| document.recovery_name == pane_id)
                     .map(|(index, _)| index);
-                if let Some(index) = pane_index {
-                    self.activate_split_tab(index);
+                if let Some(index) = pane_index
+                    && self.tabs.active_index() != index
+                {
+                    active_tab_changed = self.activate_split_tab(index);
                 }
-                self.sync_lsp_document();
+            }
+            if active_tab_changed {
+                self.reset_search_for_active_document();
             }
             let ctrl_click = ctx.input(|input| input.modifiers.ctrl);
             if ctrl_click {
@@ -94,7 +96,9 @@ impl EditorApp {
             }
         }
         if !self.focus_initialized {
-            response.request_focus();
+            if !self.terminal.input_focused && !self.terminal.search_focused {
+                response.request_focus();
+            }
             self.focus_initialized = true;
         }
 
@@ -122,12 +126,14 @@ impl EditorApp {
             && !self.welcome_open
             && !self.explorer.operation_open()
             && !self.terminal.input_focused
+            && !self.terminal.search_focused
             && !self.ai_chat.input_focused
             && !self.quick_open_open
             && !self.find_files_open
             && !self.rename_open
             && !self.references_open
             && !self.goto_open
+            && !self.open_folder_open
             && !self.settings_open
             && !self.recent_open
             && !self.diagnostics_open
@@ -278,17 +284,49 @@ impl EditorApp {
                 .is_some_and(|split| split.active_left == is_left)
         });
         if split_pane_active
+            && !self.editor_focus_blocked(ctx)
             && (self.editor_focus_pending
                 || (self.mode == Mode::Insert
                     && !self.search.open
                     && !self.search.input_focused
                     && !self.terminal.input_focused
+                    && !self.terminal.search_focused
                     && !self.ai_chat.input_focused))
         {
             response.request_focus();
             self.editor_focus_pending = false;
         }
         lock_focus_arrows(ctx, response.id);
+    }
+
+    fn editor_focus_blocked(&self, ctx: &egui::Context) -> bool {
+        self.search.open
+            || self.reviewing_ai_change()
+            || self.close_tab_pending.is_some()
+            || (self.markdown_preview && self.is_markdown())
+            || self.explorer.has_keyboard_focus(ctx)
+            || self.welcome_open
+            || self.explorer.operation_open()
+            || self.search.input_focused
+            || self.terminal.input_focused
+            || self.terminal.search_focused
+            || self.ai_chat.input_focused
+            || self.quick_open_open
+            || self.find_files_open
+            || self.rename_open
+            || self.references_open
+            || self.goto_open
+            || self.open_folder_open
+            || self.settings_open
+            || self.recent_open
+            || self.diagnostics_open
+            || self.quick_fixes_open
+            || self.symbols_open
+            || self.rename_preview.is_some()
+            || self.lsp_setup_open
+            || self.commands.open
+            || self.git_panel.open
+            || self.git_push_confirmation_open()
     }
 
     pub(super) fn show_lsp_overlays(&mut self, ctx: &egui::Context, rect: Rect) {
@@ -310,11 +348,27 @@ impl EditorApp {
         let cursor_column = visual_column(&self.lines[self.row], self.col).saturating_sub(
             visual_column(&self.lines[self.row], cursor_segment.start_col),
         );
+        let cursor_hint_shift: usize = if self.config.inlay_hints {
+            row_inlay_hints(self.lsp.inlay_hints(), &self.lines, self.row)
+                .into_iter()
+                .filter(|(col, _)| {
+                    *col >= cursor_segment.start_col
+                        && *col < self.col
+                        && (*col < cursor_segment.end_col
+                            || *col == cursor_segment.end_col
+                                && cursor_segment.end_col == self.lines[self.row].chars().count())
+                })
+                .map(|(_, text)| text.chars().count())
+                .sum()
+        } else {
+            0
+        };
         let cursor_x = rect.left()
             + GUTTER_WIDTH
             + 12.0
             + (cursor_column.saturating_sub(if self.word_wrap { 0 } else { self.scroll_col })
-                as f32)
+                as f32
+                + cursor_hint_shift as f32)
                 * char_width;
         let cursor_y = rect.top()
             + 12.0
@@ -422,11 +476,21 @@ impl EditorApp {
     pub(super) fn refresh_syntax_cache(&mut self) {
         if let Some(receiver) = self.syntax_cache_receiver.as_ref() {
             let mut update = None;
-            while let Ok(candidate) = receiver.try_recv() {
-                update = Some(candidate);
+            let mut disconnected = false;
+            loop {
+                match receiver.try_recv() {
+                    Ok(candidate) => update = Some(candidate),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
             }
             if let Some(update) = update {
                 self.syntax_cache_in_flight = false;
+                self.syntax_cache_receiver = None;
+                self.syntax_stats.in_flight = self.syntax_stats.in_flight.saturating_sub(1);
                 if update.source == self.lines.join("\n") {
                     match update.folds {
                         Ok(folds) => {
@@ -445,18 +509,20 @@ impl EditorApp {
                             self.syntax_spans = spans;
                         }
                         Err(error) => {
-                            self.syntax_spans = vec![Vec::new(); self.lines.len()];
+                            self.syntax_spans.clear();
                             self.status = format!("Syntax highlighting failed: {error}");
                         }
                     }
                     self.syntax_dirty = false;
-                    self.syntax_stats.skipped_large_documents =
-                        self.syntax_stats.skipped_large_documents.saturating_add(1);
                     self.syntax_stats.parsed_documents =
                         self.syntax_stats.parsed_documents.saturating_add(1);
-                    self.syntax_stats.in_flight = self.syntax_stats.in_flight.saturating_sub(1);
                     self.syntax_stats.last_parse_ms = update.parse_ms;
                 }
+            } else if disconnected {
+                self.syntax_cache_in_flight = false;
+                self.syntax_cache_receiver = None;
+                self.syntax_stats.in_flight = self.syntax_stats.in_flight.saturating_sub(1);
+                self.syntax_dirty = true;
             }
         }
 
@@ -470,18 +536,12 @@ impl EditorApp {
         }
         self.syntax_refresh_ready = None;
 
-        if self.lines.len() > LARGE_DOCUMENT_MAX_LINES
-            || self
-                .lines
-                .iter()
-                .map(|line| line.len())
-                .sum::<usize>()
-                .saturating_add(self.lines.len().saturating_sub(1))
-                > LARGE_DOCUMENT_MAX_BYTES
-        {
+        if self.is_large_document() {
             self.function_folds.clear();
-            self.syntax_spans = vec![Vec::new(); self.lines.len()];
+            self.syntax_spans.clear();
             self.syntax_dirty = false;
+            self.syntax_stats.skipped_large_documents =
+                self.syntax_stats.skipped_large_documents.saturating_add(1);
             return;
         }
 
@@ -546,9 +606,7 @@ impl EditorApp {
     }
 
     pub(super) fn paint_editor(&mut self, ui: &egui::Ui, rect: Rect, ctx: &egui::Context) {
-        if !self.split_render_inactive {
-            self.refresh_syntax_cache();
-        }
+        self.refresh_syntax_cache();
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, self.palette.bg);
         let text_left = rect.left() + GUTTER_WIDTH;
@@ -559,16 +617,77 @@ impl EditorApp {
         let font = FontId::monospace(self.editor_font_size());
         let wrapped = self.wrapped_lines(rect.width());
         let bracket_pair = matching_bracket_pair(&self.lines, self.cursor_position());
-        let pane_diagnostics = self
-            .file
-            .as_deref()
-            .map(|path| self.lsp.diagnostics_for_path(path))
-            .unwrap_or_else(|| self.lsp.diagnostics().to_vec());
+        let inlay_by_row: HashMap<u32, Vec<(usize, String)>> = if self.config.inlay_hints
+            && !self.split_render_inactive
+        {
+            let mut grouped: HashMap<u32, Vec<(usize, String)>> = HashMap::new();
+            let mut rows: Vec<usize> = self
+                .lsp
+                .inlay_hints()
+                .iter()
+                .map(|hint| hint.line as usize)
+                .filter(|row| *row < self.lines.len())
+                .collect();
+            rows.sort_unstable();
+            rows.dedup();
+            for row in rows {
+                grouped.insert(
+                    row as u32,
+                    row_inlay_hints(self.lsp.inlay_hints(), &self.lines, row),
+                );
+            }
+            grouped
+        } else {
+            HashMap::new()
+        };
         self.scroll_row = self.scroll_row.min(wrapped.len().saturating_sub(1));
+        let owned_diagnostics;
+        let pane_diagnostics: &[Diagnostic] = if let Some(path) = self.file.as_deref() {
+            if self.lsp.active_path_matches(path) {
+                self.lsp.diagnostics()
+            } else {
+                owned_diagnostics = self.lsp.diagnostics_for_path(path);
+                &owned_diagnostics
+            }
+        } else {
+            self.lsp.diagnostics()
+        };
         for visual_row in self.scroll_row..(self.scroll_row + visible_rows).min(wrapped.len()) {
             let segment = wrapped[visual_row];
             let row = segment.row;
             let line = &self.lines[row];
+            let line_char_len = line.chars().count();
+            let segment_hints: Vec<(usize, String)> = if self.folded_functions.contains(&row) {
+                Vec::new()
+            } else {
+                inlay_by_row
+                    .get(&(row as u32))
+                    .map(|hints| {
+                        hints
+                            .iter()
+                            .filter(|(col, _)| {
+                                *col >= segment.start_col
+                                    && (*col < segment.end_col
+                                        || (*col == segment.end_col
+                                            && segment.end_col == line_char_len))
+                            })
+                            .map(|(col, text)| (col - segment.start_col, text.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let segment_hint_shift =
+                |col: usize| inlay_shift_before(&segment_hints, col) as f32 * char_width;
+            let scroll_col = if self.word_wrap { 0 } else { self.scroll_col };
+            let display_x = |col: usize| {
+                let column = visual_column(line, col)
+                    .saturating_sub(visual_column(line, segment.start_col))
+                    .saturating_sub(scroll_col);
+                text_left
+                    + 12.0
+                    + column as f32 * char_width
+                    + segment_hint_shift(col - segment.start_col)
+            };
             let start_byte = self.byte_index(row, segment.start_col);
             let end_byte = self.byte_index(row, segment.end_col);
             let segment_text = &line[start_byte..end_byte];
@@ -592,12 +711,7 @@ impl EditorApp {
                         && position.col >= segment.start_col
                         && position.col < segment.end_col
                     {
-                        let x = text_left
-                            + 12.0
-                            + (visual_column(line, position.col)
-                                - visual_column(line, segment.start_col))
-                                as f32
-                                * char_width;
+                        let x = display_x(position.col);
                         painter.rect_filled(
                             Rect::from_min_size(
                                 Pos2::new(x, y),
@@ -635,17 +749,8 @@ impl EditorApp {
                 let local_start = selection_start.max(segment.start_col);
                 let local_end = selection_end.min(segment.end_col);
                 if local_start < local_end {
-                    let left = text_left
-                        + 12.0
-                        + (visual_column(line, local_start)
-                            - visual_column(line, segment.start_col))
-                            as f32
-                            * char_width;
-                    let mut right = text_left
-                        + 12.0
-                        + (visual_column(line, local_end) - visual_column(line, segment.start_col))
-                            as f32
-                            * char_width;
+                    let left = display_x(local_start);
+                    let mut right = display_x(local_end);
                     if row < end.row && local_end == segment.end_col {
                         right += char_width;
                     }
@@ -656,7 +761,7 @@ impl EditorApp {
                     );
                 }
             }
-            if self.search.open {
+            if self.search.open && !self.split_render_inactive {
                 for (index, found) in self.search.matches.iter().enumerate() {
                     if found.start.row != row
                         || found.end.col <= segment.start_col
@@ -666,17 +771,8 @@ impl EditorApp {
                     }
                     let match_start = found.start.col.max(segment.start_col);
                     let match_end = found.end.col.min(segment.end_col);
-                    let left = text_left
-                        + 12.0
-                        + (visual_column(line, match_start)
-                            - visual_column(line, segment.start_col))
-                            as f32
-                            * char_width;
-                    let right = text_left
-                        + 12.0
-                        + (visual_column(line, match_end) - visual_column(line, segment.start_col))
-                            as f32
-                            * char_width;
+                    let left = display_x(match_start);
+                    let right = display_x(match_end);
                     painter.rect_filled(
                         Rect::from_min_max(Pos2::new(left, y), Pos2::new(right, y + line_height)),
                         0.0,
@@ -744,16 +840,17 @@ impl EditorApp {
                 &font,
                 if self.word_wrap { 0 } else { self.scroll_col },
                 &local_spans,
+                &segment_hints,
                 &self.palette,
                 char_width,
             );
             if self.folded_functions.contains(&row)
-                && segment.end_col == line.chars().count()
-                && inline_diagnostic(&pane_diagnostics, segment, line.chars().count()).is_none()
+                && segment.end_col == line_char_len
+                && inline_diagnostic(&pane_diagnostics, segment, line_char_len).is_none()
             {
                 let column = visual_column(line, segment.end_col)
                     .saturating_sub(visual_column(line, segment.start_col))
-                    .saturating_sub(if self.word_wrap { 0 } else { self.scroll_col });
+                    .saturating_sub(scroll_col);
                 painter.text(
                     Pos2::new(
                         text_left + 12.0 + (column as f32 + 2.0) * char_width,
@@ -766,14 +863,15 @@ impl EditorApp {
                 );
             }
             if let Some(diagnostic) =
-                inline_diagnostic(&pane_diagnostics, segment, line.chars().count())
+                inline_diagnostic(&pane_diagnostics, segment, line_char_len)
             {
-                let segment_width =
-                    visual_column(line, segment.end_col) - visual_column(line, segment.start_col);
-                let scroll_col = if self.word_wrap { 0 } else { self.scroll_col };
+                let segment_width = visual_column(line, segment.end_col)
+                    .saturating_sub(visual_column(line, segment.start_col))
+                    .saturating_sub(scroll_col);
+                let total_hint_shift = inlay_shift_before(&segment_hints, usize::MAX);
                 let x = text_left
                     + 12.0
-                    + (segment_width.saturating_sub(scroll_col) as f32 + 2.0) * char_width;
+                    + (segment_width as f32 + total_hint_shift as f32 + 2.0) * char_width;
                 paint_inline_diagnostic(
                     &painter,
                     diagnostic,
@@ -800,16 +898,8 @@ impl EditorApp {
                 if start_col >= end_col {
                     continue;
                 }
-                let left = text_left
-                    + 12.0
-                    + (visual_column(line, start_col) - visual_column(line, segment.start_col))
-                        as f32
-                        * char_width;
-                let right = text_left
-                    + 12.0
-                    + (visual_column(line, end_col) - visual_column(line, segment.start_col))
-                        as f32
-                        * char_width;
+                let left = display_x(start_col);
+                let right = display_x(end_col);
                 painter.line_segment(
                     [
                         Pos2::new(left, y + line_height - 2.0),
@@ -820,80 +910,126 @@ impl EditorApp {
             }
         }
 
-        let cursor_visual_row = self.visual_row_for_cursor(&wrapped);
-        let segment = wrapped[cursor_visual_row];
-        let cursor_visual_col = visual_column(&self.lines[self.row], self.col)
-            .saturating_sub(visual_column(&self.lines[self.row], segment.start_col));
-        let cursor_x = text_left
-            + 12.0
-            + (cursor_visual_col.saturating_sub(if self.word_wrap { 0 } else { self.scroll_col }))
-                as f32
-                * char_width;
-        let cursor_y =
-            text_top + cursor_visual_row.saturating_sub(self.scroll_row) as f32 * line_height;
-        let blink = ((ctx.input(|input| input.time) * 2.0) as u64).is_multiple_of(2);
-        if blink {
-            if self.mode == Mode::Insert {
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        Pos2::new(cursor_x, cursor_y + 1.0),
-                        Vec2::new(2.0, line_height - 2.0),
-                    ),
-                    0.0,
-                    self.palette.insert,
-                );
-            } else if self.mode == Mode::Normal || self.mode == Mode::VisualLine {
-                let cursor_rect = Rect::from_min_size(
-                    Pos2::new(cursor_x, cursor_y + 1.0),
-                    Vec2::new(char_width, line_height - 2.0),
-                );
-                painter.rect_filled(cursor_rect, 1.0, self.palette.accent);
-                if let Some(ch) = self.lines[self.row].chars().nth(self.col) {
-                    painter.text(
-                        Pos2::new(cursor_x, cursor_y + 2.0),
-                        Align2::LEFT_TOP,
-                        ch.to_string(),
-                        font.clone(),
-                        self.palette.bg,
-                    );
-                }
-            }
-            for position in &self.extra_cursors {
-                let visual_row = wrapped
-                    .iter()
-                    .position(|segment| {
-                        segment.row == position.row
-                            && position.col >= segment.start_col
-                            && (position.col < segment.end_col
-                                || segment.end_col == self.line_len(position.row))
+        if !self.split_render_inactive {
+            let cursor_visual_row = self.visual_row_for_cursor(&wrapped);
+            let segment = wrapped[cursor_visual_row];
+            let cursor_visual_col = visual_column(&self.lines[self.row], self.col)
+                .saturating_sub(visual_column(&self.lines[self.row], segment.start_col));
+            let cursor_x = text_left
+                + 12.0
+                + (cursor_visual_col
+                    .saturating_sub(if self.word_wrap { 0 } else { self.scroll_col }))
+                    as f32
+                    * char_width;
+            let cursor_inlay_shift: usize = if self.config.inlay_hints
+                && !self.folded_functions.contains(&self.row)
+            {
+                let line_len = self.lines[self.row].chars().count();
+                row_inlay_hints(self.lsp.inlay_hints(), &self.lines, self.row)
+                    .into_iter()
+                    .filter(|(col, _)| {
+                        *col >= segment.start_col
+                            && (*col < segment.end_col
+                                || (*col == segment.end_col && segment.end_col == line_len))
                     })
-                    .unwrap_or(cursor_visual_row);
-                let visual_col = visual_column(&self.lines[position.row], position.col)
-                    .saturating_sub(visual_column(
-                        &self.lines[position.row],
-                        wrapped[visual_row].start_col,
-                    ));
-                let x = text_left
-                    + 12.0
-                    + (visual_col.saturating_sub(if self.word_wrap { 0 } else { self.scroll_col }))
-                        as f32
-                        * char_width;
-                let y = text_top + visual_row.saturating_sub(self.scroll_row) as f32 * line_height;
+                    .filter(|(col, _)| *col < self.col)
+                    .map(|(_, text)| text.chars().count())
+                    .sum()
+            } else {
+                0
+            };
+            let cursor_x = cursor_x + cursor_inlay_shift as f32 * char_width;
+            let cursor_y =
+                text_top + cursor_visual_row.saturating_sub(self.scroll_row) as f32 * line_height;
+            let blink = ((ctx.input(|input| input.time) * 2.0) as u64).is_multiple_of(2);
+            if blink {
                 if self.mode == Mode::Insert {
                     painter.rect_filled(
-                        Rect::from_min_size(Pos2::new(x, y + 1.0), Vec2::new(2.0, line_height - 2.0)),
+                        Rect::from_min_size(
+                            Pos2::new(cursor_x, cursor_y + 1.0),
+                            Vec2::new(2.0, line_height - 2.0),
+                        ),
                         0.0,
                         self.palette.insert,
                     );
-                } else {
-                    painter.rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(x, y + 1.0),
-                            Vec2::new(char_width, line_height - 2.0),
-                        ),
-                        1.0,
-                        self.palette.accent,
+                } else if self.mode == Mode::Normal || self.mode == Mode::VisualLine {
+                    let cursor_rect = Rect::from_min_size(
+                        Pos2::new(cursor_x, cursor_y + 1.0),
+                        Vec2::new(char_width, line_height - 2.0),
                     );
+                    painter.rect_filled(cursor_rect, 1.0, self.palette.accent);
+                    if let Some(ch) = self.lines[self.row].chars().nth(self.col) {
+                        painter.text(
+                            Pos2::new(cursor_x, cursor_y + 2.0),
+                            Align2::LEFT_TOP,
+                            ch.to_string(),
+                            font.clone(),
+                            self.palette.bg,
+                        );
+                    }
+                }
+                for position in &self.extra_cursors {
+                    let visual_row = wrapped
+                        .iter()
+                        .position(|segment| {
+                            segment.row == position.row
+                                && position.col >= segment.start_col
+                                && (position.col < segment.end_col
+                                    || segment.end_col == self.line_len(position.row))
+                        })
+                        .unwrap_or(cursor_visual_row);
+                    let extra_segment = wrapped[visual_row];
+                    let visual_col = visual_column(&self.lines[position.row], position.col)
+                        .saturating_sub(visual_column(
+                            &self.lines[position.row],
+                            extra_segment.start_col,
+                        ));
+                    let extra_hint_shift: usize = if self.config.inlay_hints
+                        && !self.folded_functions.contains(&position.row)
+                    {
+                        let extra_line_len = self.lines[position.row].chars().count();
+                        row_inlay_hints(self.lsp.inlay_hints(), &self.lines, position.row)
+                            .into_iter()
+                            .filter(|(col, _)| {
+                                *col >= extra_segment.start_col
+                                    && (*col < extra_segment.end_col
+                                        || (*col == extra_segment.end_col
+                                            && extra_segment.end_col == extra_line_len))
+                            })
+                            .filter(|(col, _)| *col < position.col)
+                            .map(|(_, text)| text.chars().count())
+                            .sum()
+                    } else {
+                        0
+                    };
+                    let x = text_left
+                        + 12.0
+                        + (visual_col
+                            .saturating_sub(if self.word_wrap { 0 } else { self.scroll_col })
+                            as f32
+                            + extra_hint_shift as f32)
+                            * char_width;
+                    let y =
+                        text_top + visual_row.saturating_sub(self.scroll_row) as f32 * line_height;
+                    if self.mode == Mode::Insert {
+                        painter.rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(x, y + 1.0),
+                                Vec2::new(2.0, line_height - 2.0),
+                            ),
+                            0.0,
+                            self.palette.insert,
+                        );
+                    } else {
+                        painter.rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(x, y + 1.0),
+                                Vec2::new(char_width, line_height - 2.0),
+                            ),
+                            1.0,
+                            self.palette.accent,
+                        );
+                    }
                 }
             }
         }

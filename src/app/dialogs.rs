@@ -1,5 +1,18 @@
 use super::*;
 
+fn diagnostic_bucket(severity: u32) -> usize {
+    (severity.clamp(1, 4) - 1) as usize
+}
+
+fn diagnostic_severity_label(severity: u32) -> &'static str {
+    match severity.clamp(1, 4) {
+        1 => "Error",
+        2 => "Warning",
+        3 => "Info",
+        _ => "Hint",
+    }
+}
+
 impl EditorApp {
     pub(super) fn show_welcome(&mut self, ctx: &egui::Context) {
         let mut done = false;
@@ -23,8 +36,9 @@ impl EditorApp {
         if done || ctx.input(|input| input.key_pressed(Key::Escape)) {
             self.welcome_open = false;
             self.config.onboarding_complete = true;
+            self.base_config.onboarding_complete = true;
             if let Some(directory) = self.config_dir.as_deref() {
-                if let Err(error) = save_editor_config(directory, &self.config) {
+                if let Err(error) = save_editor_config(directory, &self.base_config) {
                     self.status = format!("Could not save welcome preference: {error}");
                 }
             } else {
@@ -332,39 +346,110 @@ impl EditorApp {
     pub(super) fn show_diagnostics(&mut self, ctx: &egui::Context) {
         let mut visible = self.diagnostics_open;
         let mut selected = None;
-        egui::Window::new("Workspace diagnostics")
+        let roots = self.workspace.roots().to_vec();
+        let active = self
+            .file
+            .as_ref()
+            .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()));
+        let mut filters = self.problems_filters;
+        let mut workspace_scope = self.problems_workspace_scope;
+        let mut all = self.lsp.diagnostics_in_roots(&roots);
+        if let Some(active_path) = active.as_ref() {
+            all.retain(|(path, _)| path != active_path);
+            all.extend(
+                self.lsp
+                    .diagnostics_for_path(active_path)
+                    .into_iter()
+                    .map(|diagnostic| (active_path.clone(), diagnostic)),
+            );
+            all.sort_by(|left, right| {
+                left.0
+                    .cmp(&right.0)
+                    .then(left.1.line.cmp(&right.1.line))
+                    .then(left.1.start.cmp(&right.1.start))
+                    .then(left.1.severity.cmp(&right.1.severity))
+            });
+        }
+        egui::Window::new("Problems")
             .open(&mut visible)
-            .default_size([600.0, 300.0])
+            .default_size([720.0, 360.0])
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Scope");
+                    ui.selectable_value(&mut workspace_scope, false, "Active file");
+                    ui.selectable_value(&mut workspace_scope, true, "All workspace folders");
+                });
+                let scoped: Vec<&(PathBuf, Diagnostic)> = all
+                    .iter()
+                    .filter(|(path, _)| {
+                        workspace_scope || active.as_deref().is_some_and(|active| active == path)
+                    })
+                    .collect();
+                let mut counts = [0usize; 4];
+                for (_, diagnostic) in &scoped {
+                    counts[diagnostic_bucket(diagnostic.severity)] += 1;
+                }
+                let names = ["Errors", "Warnings", "Info", "Hints"];
+                ui.horizontal_wrapped(|ui| {
+                    for index in 0..4 {
+                        let label = format!("{} ({})", names[index], counts[index]);
+                        if ui
+                            .add(egui::Button::selectable(filters[index], label))
+                            .clicked()
+                        {
+                            filters[index] = !filters[index];
+                        }
+                    }
+                });
+                ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.label("Diagnostics published by language servers; unopened files may not be analyzed.");
-                    let diagnostics = self.workspace.root().map(|root| self.lsp.workspace_diagnostics(root)).unwrap_or_default();
-                    if diagnostics.is_empty() {
-                        ui.label("No workspace diagnostics reported. Open a workspace and a supported file.");
-                    }
-                    for (path, diagnostic) in diagnostics {
+                    let mut shown = 0usize;
+                    for (path, diagnostic) in &scoped {
+                        let bucket = diagnostic_bucket(diagnostic.severity);
+                        if !filters[bucket] {
+                            continue;
+                        }
+                        shown += 1;
                         let label = format!(
                             "{}:{}:{}  {}  {}",
-                            self.workspace.root().and_then(|root| path.strip_prefix(root).ok()).unwrap_or(&path).display(),
+                            workspace_relative_label(&roots, path),
                             diagnostic.line + 1,
                             diagnostic.start + 1,
-                            match diagnostic.severity {
-                                1 => "Error",
-                                2 => "Warning",
-                                3 => "Info",
-                                _ => "Hint",
-                            },
+                            diagnostic_severity_label(diagnostic.severity),
                             diagnostic.message
                         );
-                        if ui.selectable_label(false, label).clicked() {
-                            selected = Some((path, diagnostic.line, diagnostic.start));
+                        let color = match diagnostic_bucket(diagnostic.severity) {
+                            0 => Color32::from_rgb(240, 96, 96),
+                            1 => Color32::from_rgb(232, 180, 88),
+                            2 => Color32::from_rgb(112, 168, 240),
+                            _ => self.palette.muted,
+                        };
+                        if ui
+                            .selectable_label(false, RichText::new(label).color(color))
+                            .clicked()
+                        {
+                            selected = Some((path.clone(), diagnostic.line, diagnostic.start));
+                        }
+                    }
+                    if shown == 0 {
+                        if all.is_empty() {
+                            ui.label("No workspace diagnostics reported. Open a workspace and a supported file.");
+                        } else {
+                            ui.label("No problems match the current filters.");
                         }
                     }
                 });
             });
+        self.problems_filters = filters;
+        self.problems_workspace_scope = workspace_scope;
         if let Some((path, line, col)) = selected {
-            match self.tabs.open_path(path) {
+            self.store_active_syntax_state();
+            let open_result = self.tabs.open_path(path);
+            self.load_active_syntax_state();
+            match open_result {
                 Ok(_) => {
+                    self.adopt_active_tab_in_split();
                     self.reset_search_for_active_document();
                     self.row = (line as usize).min(self.lines.len() - 1);
                     self.col = utf16_column_to_char_index(&self.lines[self.row], col);
@@ -418,6 +503,11 @@ impl EditorApp {
                         egui::Slider::new(&mut self.settings_draft.indent_size, 1..=8)
                             .text("Indentation (spaces)"),
                     );
+                    ui.checkbox(
+                        &mut self.settings_draft.format_on_save,
+                        "Format on save (requires a language server)",
+                    );
+                    ui.checkbox(&mut self.settings_draft.inlay_hints, "Inlay hints");
                     ui.checkbox(&mut self.settings_draft.vim_mode, "Vim editing mode");
                     ui.separator();
                     ui.label("AI provider");
@@ -685,6 +775,247 @@ impl EditorApp {
                         );
                     }
                     ui.separator();
+                    ui.label(RichText::new("Workspace settings").strong());
+                    if let Some(root) = workspace_root.as_deref() {
+                        ui.label(format!(
+                            "Sparse overrides for this workspace: {}",
+                            settings::workspace_settings_path(root).display()
+                        ));
+                        ui.collapsing("Workspace overrides", |ui| {
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.workspace_settings_draft.font_size.is_some();
+                                if ui
+                                    .checkbox(&mut enabled, "Font size")
+                                    .on_hover_text("Override font size for this workspace")
+                                    .changed()
+                                {
+                                    self.workspace_settings_draft.font_size = if enabled {
+                                        Some(self.settings_draft.font_size)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                if let Some(value) = self.workspace_settings_draft.font_size.as_mut() {
+                                    ui.add(egui::Slider::new(value, 10.0..=19.0).text("workspace"));
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Inherited ({:.0})",
+                                            self.settings_draft.font_size
+                                        ))
+                                        .small()
+                                        .color(self.palette.muted),
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.workspace_settings_draft.word_wrap.is_some();
+                                if ui
+                                    .checkbox(&mut enabled, "Word wrap")
+                                    .on_hover_text("Override word wrap for this workspace")
+                                    .changed()
+                                {
+                                    self.workspace_settings_draft.word_wrap = if enabled {
+                                        Some(self.settings_draft.word_wrap)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                if let Some(value) = self.workspace_settings_draft.word_wrap.as_mut() {
+                                    ui.checkbox(value, "Enabled");
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Inherited ({})",
+                                            if self.settings_draft.word_wrap { "on" } else { "off" }
+                                        ))
+                                        .small()
+                                        .color(self.palette.muted),
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.workspace_settings_draft.indent_size.is_some();
+                                if ui
+                                    .checkbox(&mut enabled, "Indentation")
+                                    .on_hover_text("Override indentation for this workspace")
+                                    .changed()
+                                {
+                                    self.workspace_settings_draft.indent_size = if enabled {
+                                        Some(self.settings_draft.indent_size)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                if let Some(value) = self.workspace_settings_draft.indent_size.as_mut() {
+                                    ui.add(egui::Slider::new(value, 1..=8).text("spaces"));
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Inherited ({})",
+                                            self.settings_draft.indent_size
+                                        ))
+                                        .small()
+                                        .color(self.palette.muted),
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.workspace_settings_draft.format_on_save.is_some();
+                                if ui
+                                    .checkbox(&mut enabled, "Format on save")
+                                    .on_hover_text("Override format on save for this workspace")
+                                    .changed()
+                                {
+                                    self.workspace_settings_draft.format_on_save = if enabled {
+                                        Some(self.settings_draft.format_on_save)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                if let Some(value) = self.workspace_settings_draft.format_on_save.as_mut() {
+                                    ui.checkbox(value, "Enabled");
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Inherited ({})",
+                                            if self.settings_draft.format_on_save { "on" } else { "off" }
+                                        ))
+                                        .small()
+                                        .color(self.palette.muted),
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.workspace_settings_draft.inlay_hints.is_some();
+                                if ui
+                                    .checkbox(&mut enabled, "Inlay hints")
+                                    .on_hover_text("Override inlay hints for this workspace")
+                                    .changed()
+                                {
+                                    self.workspace_settings_draft.inlay_hints = if enabled {
+                                        Some(self.settings_draft.inlay_hints)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                if let Some(value) = self.workspace_settings_draft.inlay_hints.as_mut() {
+                                    ui.checkbox(value, "Enabled");
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Inherited ({})",
+                                            if self.settings_draft.inlay_hints { "on" } else { "off" }
+                                        ))
+                                        .small()
+                                        .color(self.palette.muted),
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Language server type checking");
+                                let current = self.workspace_settings_draft.lsp_type_checking_mode;
+                                egui::ComboBox::from_id_salt("workspace-type-checking")
+                                    .selected_text(
+                                        current
+                                            .map(settings::TypeCheckingMode::label)
+                                            .unwrap_or("Inherit global"),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        if ui
+                                            .selectable_label(current.is_none(), "Inherit global")
+                                            .clicked()
+                                        {
+                                            self.workspace_settings_draft.lsp_type_checking_mode = None;
+                                        }
+                                        for mode in [
+                                            settings::TypeCheckingMode::ServerDefault,
+                                            settings::TypeCheckingMode::Off,
+                                            settings::TypeCheckingMode::Basic,
+                                            settings::TypeCheckingMode::Standard,
+                                            settings::TypeCheckingMode::Strict,
+                                        ] {
+                                            if ui
+                                                .selectable_label(current == Some(mode), mode.label())
+                                                .clicked()
+                                            {
+                                                self.workspace_settings_draft.lsp_type_checking_mode =
+                                                    Some(mode);
+                                            }
+                                        }
+                                    });
+                            });
+                            let mut override_extra =
+                                self.workspace_settings_draft.lsp_extra_paths.is_some();
+                            if ui
+                                .checkbox(&mut override_extra, "Language server extra paths")
+                                .on_hover_text("Override extra paths for this workspace")
+                                .changed()
+                            {
+                                self.workspace_settings_draft.lsp_extra_paths = if override_extra {
+                                    Some(self.settings_draft.lsp.extra_paths.clone())
+                                } else {
+                                    None
+                                };
+                            }
+                            if let Some(extra) = self.workspace_settings_draft.lsp_extra_paths.as_mut() {
+                                let response = ui.add(
+                                    egui::TextEdit::multiline(extra)
+                                        .desired_rows(3)
+                                        .desired_width(460.0)
+                                        .hint_text("libs\nexternal/stubs"),
+                                );
+                                let current = extra.clone();
+                                add_text_edit_context_menu(&response, ui.ctx(), &current);
+                            } else {
+                                ui.label(
+                                    RichText::new("Extra paths: inherited from global settings")
+                                        .small()
+                                        .color(self.palette.muted),
+                                );
+                            }
+                            let mut override_server =
+                                self.workspace_settings_draft.lsp_server_settings.is_some();
+                            if ui
+                                .checkbox(&mut override_server, "Per-server settings (JSON)")
+                                .on_hover_text("Override language server settings for this workspace")
+                                .changed()
+                            {
+                                self.workspace_settings_draft.lsp_server_settings = if override_server {
+                                    Some(self.settings_draft.lsp.server_settings.clone())
+                                } else {
+                                    None
+                                };
+                            }
+                            if let Some(settings_text) =
+                                self.workspace_settings_draft.lsp_server_settings.as_mut()
+                            {
+                                let response = ui.add(
+                                    egui::TextEdit::multiline(settings_text)
+                                        .desired_rows(4)
+                                        .desired_width(460.0)
+                                        .code_editor()
+                                        .hint_text("{\"rust-analyzer\": {\"checkOnSave\": true}}"),
+                                );
+                                let current = settings_text.clone();
+                                add_text_edit_context_menu(&response, ui.ctx(), &current);
+                                ui.label(
+                                    RichText::new("Workspace JSON is merged over the global server settings.")
+                                        .small()
+                                        .color(self.palette.muted),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new("Per-server settings: inherited from global settings")
+                                        .small()
+                                        .color(self.palette.muted),
+                                );
+                            }
+                        });
+                    } else {
+                        ui.label("Open a workspace folder to configure per-workspace overrides.");
+                    }
+                    ui.separator();
                     ui.label(RichText::new("Terminal").strong());
                     ui.label("Shell profile used for new and restarted terminal sessions.");
                     ui.horizontal_wrapped(|ui| {
@@ -774,8 +1105,8 @@ impl EditorApp {
                 });
             });
         if save {
-            let lsp_changed = self.settings_draft.python != self.config.python
-                || self.settings_draft.lsp != self.config.lsp;
+            let previous_lsp = self.config.lsp.clone();
+            let previous_python = self.config.python.clone();
             let keys = serde_json::to_value(&self.settings_draft.keys);
             let valid = keys
                 .ok()
@@ -786,49 +1117,68 @@ impl EditorApp {
                     })
                 })
                 .unwrap_or(false);
-            let server_settings_valid = {
-                let trimmed = self.settings_draft.lsp.server_settings.trim();
+            let server_settings_valid = |text: &str| {
+                let trimmed = text.trim();
                 trimmed.is_empty()
                     || serde_json::from_str::<std::collections::BTreeMap<String, serde_json::Value>>(
                         trimmed,
                     )
                     .is_ok()
             };
+            let workspace_server_valid = self
+                .workspace_settings_draft
+                .lsp_server_settings
+                .as_deref()
+                .is_none_or(server_settings_valid);
             if !valid {
                 self.status = "Invalid shortcut in settings".to_owned();
-            } else if !server_settings_valid {
+            } else if !server_settings_valid(&self.settings_draft.lsp.server_settings) {
                 self.status = "Invalid language server settings JSON".to_owned();
+            } else if !workspace_server_valid {
+                self.status = "Invalid workspace language server settings JSON".to_owned();
             } else if let Some(directory) = self.config_dir.as_deref() {
                 match save_editor_config(directory, &self.settings_draft) {
                     Ok(()) => {
-                        self.config = self.settings_draft.clone();
-                        for (_, document) in self.tabs.iter_mut() {
-                            document.mode = if self.config.vim_mode {
-                                Mode::Normal
-                            } else {
-                                Mode::Insert
-                            };
-                            document.pending = None;
-                            document.command.clear();
-                            clamp_document_cursor(document);
-                        }
-                        self.word_wrap = self.config.word_wrap;
-                        self.terminal
-                            .set_shell_config(self.config.terminal.clone());
-                        self.palette = palette_for(self.config.theme);
-                        let mut visuals = match self.config.theme {
-                            ThemeChoice::Dark => egui::Visuals::dark(),
-                            ThemeChoice::Light => egui::Visuals::light(),
+                        self.base_config = self.settings_draft.clone();
+                        let workspace_root = self.workspace.root().map(Path::to_path_buf);
+                        let workspace_result = match workspace_root.as_deref() {
+                            Some(root) => settings::save_workspace_settings(
+                                root,
+                                &self.workspace_settings_draft,
+                            ),
+                            None => Ok(()),
                         };
-                        visuals.panel_fill = self.palette.panel;
-                        visuals.window_fill = self.palette.panel;
-                        visuals.extreme_bg_color = self.palette.bg;
-                        ctx.set_visuals(visuals);
-                        if lsp_changed {
-                            self.sync_lsp_document();
+                        let apply = |editor: &mut Self| {
+                            editor.apply_effective_config();
+                            let mut visuals = match editor.config.theme {
+                                ThemeChoice::Dark => egui::Visuals::dark(),
+                                ThemeChoice::Light => egui::Visuals::light(),
+                            };
+                            visuals.panel_fill = editor.palette.panel;
+                            visuals.window_fill = editor.palette.panel;
+                            visuals.extreme_bg_color = editor.palette.bg;
+                            ctx.set_visuals(visuals);
+                            if editor.config.lsp != previous_lsp
+                                || editor.config.python != previous_python
+                            {
+                                editor.sync_lsp_document();
+                            }
+                        };
+                        match workspace_result {
+                            Ok(()) => {
+                                if workspace_root.is_some() {
+                                    self.workspace_settings = self.workspace_settings_draft.clone();
+                                }
+                                apply(self);
+                                self.status = "Settings saved".to_owned();
+                                visible = false;
+                            }
+                            Err(error) => {
+                                apply(self);
+                                self.status =
+                                    format!("Could not save workspace settings: {error}");
+                            }
                         }
-                        self.status = "Settings saved".to_owned();
-                        visible = false;
                     }
                     Err(error) => self.status = format!("Could not save settings: {error}"),
                 }
@@ -844,8 +1194,10 @@ impl EditorApp {
 
     pub(super) fn request_editor_action(&mut self, format: bool) {
         self.action_snapshot = Some(self.document_snapshot());
+        self.format_on_save_pending = None;
         let sent = if format {
-            self.lsp.request_format()
+            let tab_size = self.config.indent_size.clamp(1, 16) as u32;
+            self.lsp.request_format_with_tab_size(tab_size)
         } else {
             self.lsp.request_quick_fix(self.lsp_cursor_position())
         };
@@ -859,6 +1211,17 @@ impl EditorApp {
         } else {
             self.action_snapshot = None;
             self.status = "This action requires an active language server".to_owned();
+        }
+    }
+
+    pub(super) fn request_organize_imports(&mut self) {
+        self.action_snapshot = Some(self.document_snapshot());
+        self.format_on_save_pending = None;
+        if self.lsp.request_organize_imports() {
+            self.status = "Organizing imports...".to_owned();
+        } else {
+            self.action_snapshot = None;
+            self.status = "Organize imports requires an active language server".to_owned();
         }
     }
 

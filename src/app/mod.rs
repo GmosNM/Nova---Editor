@@ -38,6 +38,7 @@ pub(crate) use self::ui_helpers::add_text_edit_context_menu;
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     env, fs,
     fs::OpenOptions,
     io::{self, Write},
@@ -139,6 +140,21 @@ struct FunctionFold {
     end: usize,
 }
 
+const LARGE_DOCUMENT_MAX_LINES: usize = 50_000;
+const LARGE_DOCUMENT_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Default)]
+struct TabSyntaxState {
+    spans: Vec<Vec<HighlightSpan>>,
+    folds: Vec<FunctionFold>,
+    dirty: bool,
+    refresh_ready: Option<Instant>,
+    receiver: Option<Receiver<SyntaxCacheUpdate>>,
+    in_flight: bool,
+    wrapped: Option<WrappedLinesCache>,
+    large: bool,
+}
+
 #[derive(Clone)]
 struct WrappedLinesCache {
     viewport_width: f32,
@@ -229,8 +245,16 @@ struct EditorApp {
     syntax_dirty: bool,
     syntax_cache_receiver: Option<Receiver<SyntaxCacheUpdate>>,
     syntax_cache_in_flight: bool,
+    tab_syntax: HashMap<String, TabSyntaxState>,
     syntax_stats: SyntaxStats,
     syntax_refresh_ready: Option<Instant>,
+    lsp_change_pending: bool,
+    lsp_change_ready: Option<Instant>,
+    diagnostics_dirty: bool,
+    diagnostics_ready: Option<Instant>,
+    large_document_mode: bool,
+    inlay_hints_dirty: bool,
+    inlay_hints_ready: Option<Instant>,
     routed_editor_keys_this_pass: bool,
     routed_enter_this_pass: bool,
     cursor_follow_pending: bool,
@@ -240,6 +264,12 @@ struct EditorApp {
     split_render_inactive: bool,
     function_folds: Vec<FunctionFold>,
     wrapped_lines_cache: RefCell<Option<WrappedLinesCache>>,
+    base_config: EditorConfig,
+    workspace_settings: settings::WorkspaceSettings,
+    workspace_settings_draft: settings::WorkspaceSettings,
+    problems_filters: [bool; 4],
+    problems_workspace_scope: bool,
+    format_on_save_pending: Option<PathBuf>,
     config: EditorConfig,
     config_dir: Option<PathBuf>,
     palette: Palette,
@@ -372,8 +402,16 @@ impl EditorApp {
             syntax_dirty: true,
             syntax_cache_receiver: None,
             syntax_cache_in_flight: false,
+            tab_syntax: HashMap::new(),
             syntax_stats: SyntaxStats::default(),
             syntax_refresh_ready: None,
+            lsp_change_pending: false,
+            lsp_change_ready: None,
+            diagnostics_dirty: false,
+            diagnostics_ready: None,
+            large_document_mode: false,
+            inlay_hints_dirty: true,
+            inlay_hints_ready: None,
             routed_editor_keys_this_pass: false,
             routed_enter_this_pass: false,
             cursor_follow_pending: false,
@@ -384,6 +422,12 @@ impl EditorApp {
             function_folds: Vec::new(),
             wrapped_lines_cache: RefCell::new(None),
             word_wrap: config.word_wrap,
+            base_config: config.clone(),
+            workspace_settings: settings::WorkspaceSettings::default(),
+            workspace_settings_draft: settings::WorkspaceSettings::default(),
+            problems_filters: [true; 4],
+            problems_workspace_scope: true,
+            format_on_save_pending: None,
             config: config.clone(),
             config_dir,
             palette,
@@ -528,6 +572,8 @@ impl EditorApp {
 
     fn changed(&mut self) {
         self.modified = true;
+        let active_id = self.tabs.active().recovery_name.clone();
+        self.tab_syntax.remove(&active_id);
         self.syntax_dirty = true;
         self.syntax_refresh_ready = Some(Instant::now() + Duration::from_millis(24));
         self.folded_functions.clear();
@@ -535,13 +581,132 @@ impl EditorApp {
         if self.search.open {
             self.search.refresh(&self.tabs.active().lines);
         }
+        let large = self.is_large_document();
+        if self.lsp.has_active_document() {
+            if large {
+                self.lsp_change_pending = true;
+                self.lsp_change_ready = Some(Instant::now() + Duration::from_millis(180));
+            } else {
+                let text = self.lines.join("\n");
+                self.lsp.change_document(&text);
+            }
+            self.diagnostics_dirty = true;
+            self.diagnostics_ready = Some(
+                Instant::now() + Duration::from_millis(if large { 450 } else { 350 }),
+            );
+        }
+        self.inlay_hints_dirty = true;
+        self.inlay_hints_ready = Some(Instant::now() + Duration::from_millis(220));
+        self.lsp.close_completion();
+        self.dismiss_mouse_hover_until_pointer_moves();
+        self.lsp.clear_signature_help();
+    }
+
+    pub(super) fn is_large_document(&mut self) -> bool {
+        let mut large = self.lines.len() > LARGE_DOCUMENT_MAX_LINES;
+        if !large {
+            let mut bytes = self.lines.len().saturating_sub(1);
+            for line in &self.lines {
+                bytes = bytes.saturating_add(line.len());
+                if bytes > LARGE_DOCUMENT_MAX_BYTES {
+                    large = true;
+                    break;
+                }
+            }
+        }
+        self.large_document_mode = large;
+        large
+    }
+
+    fn flush_lsp_change_if_due(&mut self) {
+        if !self.lsp_change_pending {
+            return;
+        }
+        if let Some(ready) = self.lsp_change_ready
+            && Instant::now() < ready
+        {
+            return;
+        }
+        self.lsp_change_pending = false;
+        self.lsp_change_ready = None;
         if self.lsp.has_active_document() {
             let text = self.lines.join("\n");
             self.lsp.change_document(&text);
         }
-        self.lsp.close_completion();
-        self.dismiss_mouse_hover_until_pointer_moves();
-        self.lsp.clear_signature_help();
+    }
+
+    fn request_inlay_hints_if_due(&mut self) {
+        if !self.config.inlay_hints || !self.lsp.has_active_document() {
+            self.inlay_hints_dirty = false;
+            return;
+        }
+        if !self.inlay_hints_dirty {
+            return;
+        }
+        if let Some(ready) = self.inlay_hints_ready
+            && Instant::now() < ready
+        {
+            return;
+        }
+        self.inlay_hints_dirty = false;
+        self.inlay_hints_ready = None;
+        self.lsp.request_inlay_hints();
+    }
+
+    fn request_diagnostics_if_due(&mut self) {
+        if !self.diagnostics_dirty || !self.lsp.has_active_document() {
+            self.diagnostics_dirty = false;
+            self.diagnostics_ready = None;
+            return;
+        }
+        if self.lsp_change_pending {
+            return;
+        }
+        if let Some(ready) = self.diagnostics_ready
+            && Instant::now() < ready
+        {
+            return;
+        }
+        self.diagnostics_dirty = false;
+        self.diagnostics_ready = None;
+        self.lsp.request_diagnostics();
+    }
+
+    pub(super) fn apply_effective_config(&mut self) {
+        let previous_vim = self.config.vim_mode;
+        self.config = self.workspace_settings.apply_to(&self.base_config);
+        self.word_wrap = self.config.word_wrap;
+        self.terminal.set_shell_config(self.config.terminal.clone());
+        self.palette = palette_for(self.config.theme);
+        if previous_vim != self.config.vim_mode {
+            for (_, document) in self.tabs.iter_mut() {
+                document.mode = if self.config.vim_mode {
+                    Mode::Normal
+                } else {
+                    Mode::Insert
+                };
+                document.pending = None;
+                document.command.clear();
+                clamp_document_cursor(document);
+            }
+        }
+        self.inlay_hints_dirty = true;
+        self.inlay_hints_ready = None;
+        self.invalidate_wrapped_lines_cache();
+    }
+
+    pub(super) fn reload_workspace_settings(&mut self) {
+        self.workspace_settings = settings::WorkspaceSettings::default();
+        if let Some(root) = self.workspace.root() {
+            match settings::load_workspace_settings(root) {
+                Ok(Some(loaded)) => self.workspace_settings = loaded,
+                Ok(None) => {}
+                Err(error) => {
+                    self.status = format!("Could not load workspace settings: {error}");
+                }
+            }
+        }
+        self.apply_effective_config();
     }
 
     fn open_search(&mut self) {
@@ -571,15 +736,39 @@ impl EditorApp {
     }
 
     fn sync_lsp_document(&mut self) {
+        if let Some(pending) = self.format_on_save_pending.clone()
+            && self.file.as_ref() != Some(&pending)
+        {
+            self.format_on_save_pending = None;
+            self.action_snapshot = None;
+            if self.status.contains("(formatting...)") {
+                self.status = format!("Saved {}", pending.display());
+            }
+        }
         self.reset_mouse_hover();
+        self.lsp_change_pending = false;
+        self.lsp_change_ready = None;
+        self.inlay_hints_dirty = true;
+        self.inlay_hints_ready = Some(Instant::now() + Duration::from_millis(120));
         if let Some(path) = self.file.clone() {
             let source = self.lines.join("\n");
             let workspace_root = self.workspace.root().map(Path::to_path_buf);
-            let configuration = lsp::resolve_lsp_configuration(
-                workspace_root.as_deref(),
-                Some(path.as_path()),
-                &self.config,
-            );
+            let mut config = self.config.clone();
+            if self.workspace.roots().len() > 1 {
+                let mut extra = config.lsp.extra_paths.clone();
+                for root in self.workspace.roots().iter().skip(1) {
+                    let display = root.display().to_string();
+                    if !extra.lines().any(|line| line.trim() == display) {
+                        if !extra.is_empty() && !extra.ends_with('\n') {
+                            extra.push('\n');
+                        }
+                        extra.push_str(&display);
+                    }
+                }
+                config.lsp.extra_paths = extra;
+            }
+            let configuration =
+                lsp::resolve_lsp_configuration(workspace_root.as_deref(), Some(path.as_path()), &config);
             self.lsp
                 .open_document(&path, workspace_root.as_deref(), &source, &configuration);
         } else {
@@ -665,6 +854,7 @@ impl EditorApp {
             || self.explorer.operation_open()
             || self.search.input_focused
             || self.terminal.input_focused
+            || self.terminal.search_focused
             || self.ai_chat.input_focused
             || self.quick_open_open
             || self.find_files_open
@@ -802,14 +992,12 @@ impl EditorApp {
     }
 
     fn reset_search_for_active_document(&mut self) {
-        self.invalidate_wrapped_lines_cache();
         let document = self.tabs.active();
         let cursor = CursorPosition {
             row: document.row,
             col: document.col,
         };
         let target = self.search.reset_for_document(&document.lines, cursor);
-        self.syntax_dirty = true;
         self.move_to_search_match(target);
         self.sync_lsp_document();
     }
@@ -831,6 +1019,22 @@ impl EditorApp {
             self.selection_anchor = None;
         }
     }
+}
+
+fn workspace_relative_label(roots: &[PathBuf], path: &Path) -> String {
+    for root in roots {
+        if let Ok(relative) = path.strip_prefix(root) {
+            if roots.len() > 1 {
+                let prefix = root
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| root.display().to_string());
+                return format!("{prefix}/{}", relative.display());
+            }
+            return relative.display().to_string();
+        }
+    }
+    path.display().to_string()
 }
 
 pub(crate) fn run() -> eframe::Result {

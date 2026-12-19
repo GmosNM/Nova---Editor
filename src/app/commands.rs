@@ -3,7 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct CommandPalette {
     pub open: bool,
-    query: String,
+    pub(super) query: String,
     index: usize,
     focus: bool,
 }
@@ -12,6 +12,7 @@ pub(super) struct CommandPalette {
 enum Action {
     OpenFile,
     OpenWorkspace,
+    AddWorkspaceFolder,
     QuickOpen,
     FindFiles,
     Find,
@@ -27,6 +28,8 @@ enum Action {
     Settings,
     Terminal,
     Format,
+    OrganizeImports,
+    AutoImport,
     QuickFix,
     Rename,
     References,
@@ -46,6 +49,7 @@ enum Action {
 const ACTIONS: &[(&str, Action)] = &[
     ("File: Open file", Action::OpenFile),
     ("Workspace: Open folder", Action::OpenWorkspace),
+    ("Workspace: Add folder to workspace", Action::AddWorkspaceFolder),
     ("File: Quick open", Action::QuickOpen),
     ("Search: Find and replace in files", Action::FindFiles),
     ("Search: Find and replace in current file", Action::Find),
@@ -54,13 +58,15 @@ const ACTIONS: &[(&str, Action)] = &[
     ("File: New tab", Action::NewTab),
     ("Go to line", Action::Goto),
     ("File: Recent files and workspaces", Action::Recent),
-    ("Language: Workspace diagnostics", Action::Diagnostics),
+    ("View: Problems (Workspace diagnostics)", Action::Diagnostics),
     ("Git: Status, diff and stage", Action::Git),
     ("Project: Run", Action::Run),
     ("Project: Test", Action::Test),
     ("Editor: Settings", Action::Settings),
     ("Terminal: Toggle", Action::Terminal),
     ("Language: Format document", Action::Format),
+    ("Language: Organize imports", Action::OrganizeImports),
+    ("Language: Auto import (quick fixes)", Action::AutoImport),
     ("Language: Quick fix", Action::QuickFix),
     ("Language: Rename symbol", Action::Rename),
     ("Language: Find references", Action::References),
@@ -302,6 +308,7 @@ impl EditorApp {
             match action {
                 Action::OpenFile => self.open_file(),
                 Action::OpenWorkspace => self.open_workspace(),
+                Action::AddWorkspaceFolder => self.add_workspace_folder(),
                 Action::QuickOpen => self.open_quick_open(),
                 Action::FindFiles => self.open_find_files(),
                 Action::Find => self.open_search(),
@@ -323,12 +330,14 @@ impl EditorApp {
                 Action::Run => self.run_project(false),
                 Action::Test => self.run_project(true),
                 Action::Settings => {
-                    self.settings_draft = self.config.clone();
+                    self.settings_draft = self.base_config.clone();
+                    self.workspace_settings_draft = self.workspace_settings.clone();
                     self.settings_open = true;
                 }
                 Action::Terminal => self.toggle_terminal(),
                 Action::Format => self.request_editor_action(true),
-                Action::QuickFix => self.request_editor_action(false),
+                Action::OrganizeImports => self.request_organize_imports(),
+                Action::AutoImport | Action::QuickFix => self.request_editor_action(false),
                 Action::Rename => self.open_rename(),
                 Action::References => {
                     if self.lsp.request_references(self.lsp_cursor_position()) {

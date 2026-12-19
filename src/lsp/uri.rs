@@ -2,6 +2,10 @@ use super::*;
 
 pub(crate) fn path_to_uri(path: &Path) -> String {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    path_to_uri_lexical(&path)
+}
+
+pub(crate) fn path_to_uri_lexical(path: &Path) -> String {
     let path = normalize_windows_extended_path(&path.to_string_lossy()).replace('\\', "/");
     let uri = if path.starts_with("//") {
         format!("file:{path}")
@@ -30,6 +34,12 @@ pub(super) fn normalize_windows_extended_path(path: &str) -> String {
 }
 
 pub(super) fn same_uri(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    if left.starts_with("file://") && right.starts_with("file://") && left.eq_ignore_ascii_case(right) {
+        return true;
+    }
     let left = canonical_uri(left);
     let right = canonical_uri(right);
     if left == right {

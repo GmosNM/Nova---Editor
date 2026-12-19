@@ -127,8 +127,9 @@ impl EditorApp {
                 }
             }
             TerminalOpenRequest::File { path, line, col } => {
-                self.open_path(path.clone());
-                if self.file.as_deref() == Some(path.as_path()) {
+                let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                self.open_path(target.clone());
+                if self.file.as_deref() == Some(target.as_path()) {
                     if let Some(line) = line {
                         self.row = line.saturating_sub(1).min(self.lines.len() - 1);
                     }
@@ -152,8 +153,12 @@ impl EditorApp {
     }
 
     pub(super) fn open_path(&mut self, path: PathBuf) {
-        match self.tabs.open_path(path) {
+        self.store_active_syntax_state();
+        let open_result = self.tabs.open_path(path);
+        self.load_active_syntax_state();
+        match open_result {
             Ok(_) => {
+                self.adopt_active_tab_in_split();
                 self.focus_initialized = false;
                 self.reset_search_for_active_document();
                 if let Some(path) = self.file.clone() {
@@ -191,18 +196,12 @@ impl EditorApp {
     pub(super) fn open_workspace_path(&mut self, path: PathBuf) {
         match self.workspace.open(&path) {
             Ok(()) => {
-                self.quick_open_job = None;
-                self.find_files_job = None;
-                self.replace_files_job = None;
-                self.quick_open_files.clear();
-                self.find_file_results.clear();
-                self.replace_files.preview = None;
-                remember_recent(&mut self.recent_workspaces, path.clone());
-                self.close_unmodified_tabs_outside(&path);
+                self.on_workspace_roots_changed();
+                let root = self.workspace.root().map(Path::to_path_buf).unwrap_or(path);
+                remember_recent(&mut self.recent_workspaces, root.clone());
                 self.tabs.hide_active_pristine_untitled();
-                self.sync_lsp_document();
-                match self.terminal.set_working_directory(&path) {
-                    Ok(()) => self.status = format!("Workspace: {}", path.display()),
+                match self.terminal.set_working_directory(&root) {
+                    Ok(()) => self.status = format!("Workspace: {}", root.display()),
                     Err(error) => {
                         self.status =
                             format!("Workspace opened, but terminal directory failed: {error}")
@@ -213,29 +212,123 @@ impl EditorApp {
         }
     }
 
-    fn close_unmodified_tabs_outside(&mut self, root: &Path) {
-        let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let stale: Vec<usize> = self
+    pub(super) fn add_workspace_folder(&mut self) {
+        match workspace::pick_folder() {
+            Ok(Some(path)) => self.add_workspace_folder_path(path),
+            Ok(None) => {}
+            Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn add_workspace_folder_path(&mut self, path: PathBuf) {
+        let was_empty = self.workspace.root().is_none();
+        match self.workspace.add_root(&path) {
+            Ok(true) => {
+                remember_recent(&mut self.recent_workspaces, path.clone());
+                if was_empty {
+                    let roots = self.workspace.roots().to_vec();
+                    self.reload_workspace_settings();
+                    self.close_unmodified_tabs_outside(&roots);
+                    let primary = self.workspace.root().map(Path::to_path_buf);
+                    if let Some(primary) = primary {
+                        let _ = self.terminal.set_working_directory(&primary);
+                    }
+                }
+                self.quick_open_job = None;
+                self.find_files_job = None;
+                self.replace_files_job = None;
+                self.quick_open_files.clear();
+                self.find_file_results.clear();
+                self.replace_files.preview = None;
+                if !was_empty {
+                    self.sync_lsp_document();
+                }
+                self.status = format!("Added workspace folder: {}", path.display());
+            }
+            Ok(false) => self.status = format!("Folder is already in the workspace: {}", path.display()),
+            Err(error) => self.status = format!("Could not add workspace folder: {error}"),
+        }
+    }
+
+    pub(super) fn remove_workspace_folder(&mut self, path: &Path) {
+        let previous_primary = self.workspace.root().map(Path::to_path_buf);
+        if !self.workspace.remove_root(path) {
+            self.status = format!("Folder is not in the workspace: {}", path.display());
+            return;
+        }
+        self.refresh_explorer();
+        self.quick_open_job = None;
+        self.find_files_job = None;
+        self.replace_files_job = None;
+        self.quick_open_files.clear();
+        self.find_file_results.clear();
+        self.replace_files.preview = None;
+        let roots = self.workspace.roots().to_vec();
+        if self.workspace.root().is_none() {
+            self.workspace_settings = settings::WorkspaceSettings::default();
+            self.apply_effective_config();
+        } else if self.workspace.root() != previous_primary.as_deref() {
+            self.reload_workspace_settings();
+            if let Some(primary) = self.workspace.root() {
+                let _ = self.terminal.set_working_directory(primary);
+            }
+        }
+        if !roots.is_empty() {
+            self.close_unmodified_tabs_outside(&roots);
+        } else {
+            self.sync_lsp_document();
+        }
+        self.status = format!("Removed workspace folder: {}", path.display());
+    }
+
+    fn on_workspace_roots_changed(&mut self) {
+        self.quick_open_job = None;
+        self.find_files_job = None;
+        self.replace_files_job = None;
+        self.quick_open_files.clear();
+        self.find_file_results.clear();
+        self.replace_files.preview = None;
+        self.reload_workspace_settings();
+        let roots = self.workspace.roots().to_vec();
+        self.close_unmodified_tabs_outside(&roots);
+    }
+
+    fn close_unmodified_tabs_outside(&mut self, roots: &[PathBuf]) {
+        let roots: Vec<PathBuf> = roots
+            .iter()
+            .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+            .collect();
+        let stale: Vec<(usize, String)> = self
             .tabs
             .iter()
             .filter(|(_, document)| {
                 !document.modified
-                    && document
-                        .file
-                        .as_ref()
-                        .is_some_and(|file| !file.starts_with(&root))
+                    && document.file.as_ref().is_some_and(|file| {
+                        !roots.iter().any(|root| file.starts_with(root))
+                    })
             })
-            .map(|(index, _)| index)
+            .map(|(index, document)| (index, document.recovery_name.clone()))
             .collect();
-        for index in stale.into_iter().rev() {
+        let mut closed_any = false;
+        for (index, id) in stale.into_iter().rev() {
+            self.store_active_syntax_state();
             self.tabs.close(index);
+            self.tab_syntax.remove(&id);
+            self.load_active_syntax_state();
+            closed_any = true;
+        }
+        if closed_any {
+            self.repair_split_after_tab_close();
         }
         self.focus_initialized = false;
         self.reset_search_for_active_document();
     }
 
     pub(super) fn new_tab(&mut self) {
+        self.store_active_syntax_state();
         self.tabs.new_tab();
+        self.load_active_syntax_state();
+        self.adopt_active_tab_in_split();
         self.focus_initialized = false;
         self.reset_search_for_active_document();
     }
@@ -297,16 +390,27 @@ impl EditorApp {
         if choice == CloseChoice::Cancel || index >= self.tabs.len() {
             return false;
         }
-        let previous = self.tabs.active_index();
+        let previous_active = self.tabs.active_index();
+        let closing_id = self
+            .tabs
+            .iter()
+            .find(|(candidate, _)| *candidate == index)
+            .map(|(_, document)| document.recovery_name.clone());
         if choice == CloseChoice::Save {
-            self.tabs.switch(index);
+            self.switch_active_tab(index);
             if !self.save_file() {
-                self.tabs.switch(previous);
+                self.switch_active_tab(previous_active);
                 return false;
             }
-            self.tabs.switch(previous);
+            self.switch_active_tab(previous_active);
         }
+        self.store_active_syntax_state();
         self.tabs.close(index);
+        if let Some(id) = closing_id {
+            self.tab_syntax.remove(&id);
+        }
+        self.load_active_syntax_state();
+        self.repair_split_after_tab_close();
         self.status = "Closed tab".to_owned();
         self.focus_initialized = false;
         self.reset_search_for_active_document();
@@ -340,6 +444,13 @@ impl EditorApp {
     }
 
     fn save_to_path(&mut self, path: PathBuf) -> bool {
+        self.save_to_path_with_format(path, true)
+    }
+
+    pub(super) fn save_to_path_with_format(&mut self, path: PathBuf, allow_format: bool) -> bool {
+        if allow_format {
+            self.format_on_save_pending = None;
+        }
         let path = if path.exists() {
             match fs::canonicalize(&path) {
                 Ok(path) => path,
@@ -383,7 +494,24 @@ impl EditorApp {
                 self.modified = false;
                 self.syntax_dirty = true;
                 self.sync_lsp_document();
+                self.diagnostics_dirty = false;
+                self.diagnostics_ready = None;
+                self.lsp.save_document();
                 self.status = format!("Saved {}", path.display());
+                if allow_format
+                    && self.config.format_on_save
+                    && self.file.as_ref() == Some(&path)
+                    && self.lsp.has_active_document()
+                {
+                    self.action_snapshot = Some(self.document_snapshot());
+                    let tab_size = self.config.indent_size.clamp(1, 16) as u32;
+                    if self.lsp.request_format_with_tab_size(tab_size) {
+                        self.format_on_save_pending = Some(path.clone());
+                        self.status = format!("Saved {} (formatting...)", path.display());
+                    } else {
+                        self.action_snapshot = None;
+                    }
+                }
                 self.request_git_refresh();
                 true
             }
@@ -402,6 +530,8 @@ impl EditorApp {
             ));
         };
         let mut first_error = None;
+        let active_path = self.file.clone();
+        let mut saved_active = false;
         for (_, document) in self.tabs.iter_mut() {
             if !document.modified {
                 continue;
@@ -451,6 +581,9 @@ impl EditorApp {
                 Ok(()) => {
                     document.disk_content = Some(content);
                     document.modified = false;
+                    if active_path.as_deref() == Some(path.as_path()) {
+                        saved_active = true;
+                    }
                 }
                 Err(error) if first_error.is_none() => {
                     first_error = Some(io::Error::new(
@@ -460,6 +593,11 @@ impl EditorApp {
                 }
                 Err(_) => {}
             }
+        }
+        if saved_active && self.lsp.has_active_document() {
+            self.diagnostics_dirty = false;
+            self.diagnostics_ready = None;
+            self.lsp.save_document();
         }
         self.last_autosave = Instant::now();
         Ok(first_error)
@@ -492,6 +630,7 @@ impl EditorApp {
             .collect();
         let session = SessionState {
             workspace: self.workspace.root().map(Path::to_path_buf),
+            workspaces: self.workspace.roots().to_vec(),
             active_index: self.tabs.active_index(),
             documents,
             recent_files: self.recent_files.clone(),
@@ -533,10 +672,17 @@ impl EditorApp {
         self.recent_files = session.recent_files;
         self.recent_workspaces = session.recent_workspaces;
         self.ai_chat.messages = session.chat_history;
-        if let Some(root) = session.workspace.as_ref()
+        if !session.workspaces.is_empty() {
+            if let Err(error) = self.workspace.restore_roots(&session.workspaces) {
+                self.status = format!("Could not restore workspace folders: {error}");
+            }
+        } else if let Some(root) = session.workspace.as_ref()
             && let Err(error) = self.workspace.open(root)
         {
             self.status = format!("Could not restore workspace: {error}");
+        }
+        if self.workspace.root().is_some() {
+            self.reload_workspace_settings();
         }
         let mut restored_indices = Vec::new();
         for saved in session.documents {
@@ -647,11 +793,14 @@ impl EditorApp {
         if let Some(index) = restored_indices.get(session.active_index) {
             self.tabs.switch(*index);
         }
-        if let Some(root) = session.workspace.as_ref() {
-            self.close_unmodified_tabs_outside(root);
+        if self.workspace.root().is_some() {
+            let roots = self.workspace.roots().to_vec();
+            self.close_unmodified_tabs_outside(&roots);
         }
         self.focus_initialized = false;
-        self.reset_search_for_active_document();
+        if self.workspace.root().is_none() {
+            self.reset_search_for_active_document();
+        }
         if !self.sync_terminal_working_directory() {
             return;
         }

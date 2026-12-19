@@ -10,8 +10,10 @@ pub(super) struct SplitState {
 impl EditorApp {
     pub(super) fn open_lsp_definition_in_split(&mut self, path: PathBuf, position: lsp::Position) {
         let source_id = self.tabs.active().recovery_name.clone();
+        self.store_active_syntax_state();
         match self.tabs.open_path(path.clone()) {
             Ok(_) => {
+                self.load_active_syntax_state();
                 let target_id = self.tabs.active().recovery_name.clone();
                 if let Some(split) = &mut self.split {
                     split.left = split.left.clone();
@@ -24,14 +26,6 @@ impl EditorApp {
                         active_left: false,
                     });
                 }
-                let target_index = self
-                    .tabs
-                    .iter()
-                    .find(|(_, document)| document.recovery_name == target_id)
-                    .map(|(index, _)| index);
-                if let Some(index) = target_index {
-                    self.activate_split_tab(index);
-                }
                 self.reset_search_for_active_document();
                 self.row = (position.line as usize).min(self.lines.len() - 1);
                 self.col = utf16_column_to_char_index(&self.lines[self.row], position.character);
@@ -43,7 +37,10 @@ impl EditorApp {
                 self.status = format!("Definition: {}", path.display());
                 self.sync_lsp_document();
             }
-            Err(error) => self.status = format!("Open definition failed: {error}"),
+            Err(error) => {
+                self.load_active_syntax_state();
+                self.status = format!("Open definition failed: {error}");
+            }
         }
     }
 
@@ -57,20 +54,128 @@ impl EditorApp {
             })
     }
 
+    pub(super) fn store_active_syntax_state(&mut self) {
+        let id = self.tabs.active().recovery_name.clone();
+        let state = TabSyntaxState {
+            spans: std::mem::take(&mut self.syntax_spans),
+            folds: std::mem::take(&mut self.function_folds),
+            dirty: self.syntax_dirty,
+            refresh_ready: self.syntax_refresh_ready.take(),
+            receiver: self.syntax_cache_receiver.take(),
+            in_flight: self.syntax_cache_in_flight,
+            wrapped: self.wrapped_lines_cache.borrow_mut().take(),
+            large: self.large_document_mode,
+        };
+        self.tab_syntax.insert(id, state);
+    }
+
+    pub(super) fn load_active_syntax_state(&mut self) {
+        let id = self.tabs.active().recovery_name.clone();
+        let state = self.tab_syntax.remove(&id).unwrap_or(TabSyntaxState {
+            dirty: true,
+            ..TabSyntaxState::default()
+        });
+        self.syntax_spans = state.spans;
+        self.function_folds = state.folds;
+        self.syntax_dirty = state.dirty;
+        self.syntax_refresh_ready = state.refresh_ready;
+        self.syntax_cache_receiver = state.receiver;
+        self.syntax_cache_in_flight = state.in_flight;
+        *self.wrapped_lines_cache.borrow_mut() = state.wrapped;
+        self.large_document_mode = state.large;
+    }
+
+    pub(super) fn switch_active_tab(&mut self, index: usize) -> bool {
+        if self.tabs.active_index() == index {
+            return true;
+        }
+        self.store_active_syntax_state();
+        if !self.tabs.switch(index) {
+            self.load_active_syntax_state();
+            return false;
+        }
+        self.load_active_syntax_state();
+        true
+    }
+
+    pub(super) fn adopt_active_tab_in_split(&mut self) {
+        let active_id = self.tabs.active().recovery_name.clone();
+        if let Some(split) = &mut self.split {
+            if split.left == active_id {
+                split.active_left = true;
+            } else if split.right == active_id {
+                split.active_left = false;
+            } else if split.active_left {
+                split.left = active_id;
+            } else {
+                split.right = active_id;
+            }
+        }
+    }
+
+    pub(super) fn repair_split_after_tab_close(&mut self) {
+        let Some(split) = self.split.take() else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|(_, document)| document.recovery_name.clone())
+            .collect();
+        let active_id = self.tabs.active().recovery_name.clone();
+        let mut left = split.left;
+        let mut right = split.right;
+        let left_ok = ids.contains(&left);
+        let right_ok = ids.contains(&right);
+        if !left_ok || !right_ok || left == right {
+            if left_ok && !right_ok {
+                right = if active_id != left && ids.contains(&active_id) {
+                    active_id
+                } else {
+                    ids.iter()
+                        .find(|candidate| **candidate != left)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+            } else if right_ok && !left_ok {
+                left = if active_id != right && ids.contains(&active_id) {
+                    active_id
+                } else {
+                    ids.iter()
+                        .find(|candidate| **candidate != right)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+            } else {
+                left = if ids.contains(&active_id) {
+                    active_id
+                } else {
+                    ids.first().cloned().unwrap_or_default()
+                };
+                right = ids
+                    .iter()
+                    .find(|candidate| **candidate != left)
+                    .cloned()
+                    .unwrap_or_default();
+            }
+        }
+        if left.is_empty() || right.is_empty() || left == right {
+            return;
+        }
+        self.split = Some(SplitState {
+            left,
+            right,
+            active_left: split.active_left,
+        });
+    }
+
     pub(super) fn activate_split_tab(&mut self, index: usize) -> bool {
         if self.tabs.active_index() == index {
             return true;
         }
-        if !self.tabs.switch(index) {
+        if !self.switch_active_tab(index) {
             return false;
         }
-        self.syntax_spans = Vec::new();
-        self.function_folds = Vec::new();
-        self.syntax_dirty = true;
-        self.syntax_refresh_ready = None;
-        self.syntax_cache_receiver = None;
-        self.syntax_cache_in_flight = false;
-        self.invalidate_wrapped_lines_cache();
         self.search.input_focused = false;
         true
     }
@@ -178,7 +283,7 @@ impl EditorApp {
     }
 
     pub(super) fn show_split_editor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let Some(mut split) = self.split.take() else {
+        let Some(split) = self.split.take() else {
             return;
         };
         let tabs: Vec<_> = self
@@ -189,15 +294,18 @@ impl EditorApp {
         if !tabs.iter().any(|(_, id, _)| *id == split.left)
             || !tabs.iter().any(|(_, id, _)| *id == split.right)
         {
-            self.split = Some(split);
+            self.split = None;
             self.show_active_document(ui, ctx);
             return;
         }
 
+        let previous_active_index = self.tabs.active_index();
         let mut selected = None;
+        let mut active_left = split.active_left;
         self.split_render_frame = true;
+        self.split = Some(split.clone());
         ui.columns(2, |columns| {
-            let pane_order = if split.active_left { [1, 0] } else { [0, 1] };
+            let pane_order = if active_left { [1, 0] } else { [0, 1] };
             for side in pane_order {
                 let ui = &mut columns[side];
                 let is_left = side == 0;
@@ -224,19 +332,18 @@ impl EditorApp {
                     .find(|(_, candidate, _)| candidate == id)
                     .map(|(index, _, _)| *index);
                 if let Some(index) = index {
-                    self.activate_split_tab(index);
-                    self.split = Some(split.clone());
+                    self.switch_active_tab(index);
                     self.split_render_side = Some(is_left);
-                    self.split_render_inactive = split.active_left != is_left;
+                    self.split_render_inactive = active_left != is_left;
                     if self.split_render_inactive {
                         let (rect, response) =
                             ui.allocate_exact_size(ui.available_size(), Sense::click());
                         if response.clicked() {
-                            split.active_left = is_left;
-                            if self.activate_split_tab(index) {
-                                self.focus_initialized = false;
+                            active_left = is_left;
+                            if let Some(split_state) = &mut self.split {
+                                split_state.active_left = is_left;
                             }
-                            self.sync_lsp_document();
+                            self.focus_initialized = false;
                         }
                         self.paint_editor(ui, rect, ctx);
                     } else {
@@ -246,37 +353,45 @@ impl EditorApp {
                     self.split_render_inactive = false;
                 }
             }
+            if let Some(split_state) = &mut self.split {
+                split_state.active_left = active_left;
+            }
         });
 
         self.split_render_frame = false;
         if let Some((is_left, index)) = selected {
             if let Some((_, id, _)) = tabs.iter().find(|(candidate, _, _)| *candidate == index) {
-                if is_left {
-                    split.left = id.clone();
-                } else {
-                    split.right = id.clone();
+                if let Some(split_state) = &mut self.split {
+                    if is_left {
+                        split_state.left = id.clone();
+                    } else {
+                        split_state.right = id.clone();
+                    }
+                    split_state.active_left = is_left;
                 }
-                split.active_left = is_left;
                 if self.activate_split_tab(index) {
                     self.focus_initialized = false;
                 }
             }
         }
-        if let Some(split_state) = self.split.take() {
-            split = split_state;
-        }
-        let active_id = if split.active_left {
-            &split.left
-        } else {
-            &split.right
-        };
-        if let Some((index, _, _)) = tabs.iter().find(|(_, id, _)| id == active_id)
+        let active_id = self.split.as_ref().map(|split| {
+            if split.active_left {
+                split.left.clone()
+            } else {
+                split.right.clone()
+            }
+        });
+        if let Some(active_id) = active_id
+            && let Some((index, _, _)) = tabs.iter().find(|(_, id, _)| *id == active_id)
             && self.tabs.active_index() != *index
         {
-            self.activate_split_tab(*index);
+            self.switch_active_tab(*index);
         }
-        self.sync_lsp_document();
+        if self.tabs.active_index() != previous_active_index {
+            self.focus_initialized = false;
+            self.reset_search_for_active_document();
+        }
         self.split_render_side = None;
-        self.split = Some(split);
+        self.split_render_inactive = false;
     }
 }

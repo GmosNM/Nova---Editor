@@ -3,15 +3,15 @@ use super::*;
 impl EditorApp {
     pub(super) fn handle_key(&mut self, key: Key, modifiers: egui::Modifiers, ctx: &egui::Context) {
         if shortcut_matches(key, modifiers, &self.config.keys.toggle_wrap) {
-            self.word_wrap = !self.word_wrap;
-            self.config.word_wrap = self.word_wrap;
+            self.base_config.word_wrap = !self.base_config.word_wrap;
             self.scroll_row = 0;
             self.scroll_col = 0;
             if let Some(directory) = self.config_dir.as_deref()
-                && let Err(error) = save_editor_config(directory, &self.config)
+                && let Err(error) = save_editor_config(directory, &self.base_config)
             {
                 self.status = format!("Could not save settings: {error}");
             }
+            self.apply_effective_config();
             return;
         }
         if shortcut_matches(key, modifiers, &self.config.keys.toggle_comment) {
@@ -230,7 +230,7 @@ impl EditorApp {
                 | Key::End => {
                     let refresh_signature = self.lsp.signature_help_active();
                     self.lsp.close_completion();
-                    self.move_caret(key, modifiers.shift);
+                    self.move_caret_with_modifiers(key, modifiers, modifiers.shift);
                     if refresh_signature {
                         self.lsp.request_signature_help(self.lsp_cursor_position());
                     }
@@ -247,7 +247,7 @@ impl EditorApp {
                 | Key::ArrowUp
                 | Key::ArrowDown
                 | Key::Home
-                | Key::End => self.move_caret(key, modifiers.shift),
+                | Key::End => self.move_caret_with_modifiers(key, modifiers, modifiers.shift),
                 _ => {}
             },
             Mode::VisualLine => match key {
@@ -262,7 +262,7 @@ impl EditorApp {
                 | Key::ArrowUp
                 | Key::ArrowDown
                 | Key::Home
-                | Key::End => self.move_caret(key, true),
+                | Key::End => self.move_caret_with_modifiers(key, modifiers, true),
                 _ => {}
             },
         }
@@ -377,7 +377,9 @@ impl EditorApp {
             }
             "q!" | "quit!" => {
                 if self.tabs.len() > 1 {
+                    let closing_id = self.tabs.active().recovery_name.clone();
                     self.tabs.close(self.tabs.active_index());
+                    self.tab_syntax.remove(&closing_id);
                     self.focus_initialized = false;
                     self.reset_search_for_active_document();
                 } else {
@@ -388,7 +390,9 @@ impl EditorApp {
             "wq" | "x" => {
                 if self.save_file() {
                     if self.tabs.len() > 1 {
+                        let closing_id = self.tabs.active().recovery_name.clone();
                         self.tabs.close(self.tabs.active_index());
+                        self.tab_syntax.remove(&closing_id);
                         self.focus_initialized = false;
                         self.reset_search_for_active_document();
                     } else {

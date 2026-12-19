@@ -23,6 +23,25 @@ fn large_documents_skip_syntax_refresh() {
     assert!(editor.function_folds.is_empty());
     assert!(editor.syntax_spans.iter().all(Vec::is_empty));
     assert!(!editor.syntax_dirty);
+    assert!(editor.large_document_mode);
+    assert_eq!(editor.syntax_stats.skipped_large_documents, 1);
+}
+
+#[test]
+fn large_document_byte_threshold_skips_syntax_below_line_limit() {
+    let line = "a".repeat(600_000);
+    let text = vec![line.as_str(); 8].join("\n");
+    let mut editor = EditorApp::new(Some(PathBuf::from("wide.txt")), text, String::new());
+    editor.syntax_dirty = true;
+    editor.syntax_refresh_ready = None;
+
+    editor.refresh_syntax_cache();
+
+    assert!(editor.lines.len() < 50_000);
+    assert!(editor.large_document_mode);
+    assert_eq!(editor.syntax_stats.skipped_large_documents, 1);
+    assert!(editor.function_folds.is_empty());
+    assert!(!editor.syntax_dirty);
 }
 
 #[test]
@@ -220,8 +239,7 @@ fn wrapped_layout_is_reused_and_invalidated_for_edits_tabs_and_size() {
     assert_eq!(wide.len(), 1);
     editor.new_tab();
     assert_eq!(editor.wrapped_lines(narrow).len(), 1);
-    editor.tabs.switch(0);
-    editor.reset_search_for_active_document();
+    assert!(editor.switch_active_tab(0));
     assert_eq!(editor.wrapped_lines(narrow).len(), 3);
     editor.word_wrap = false;
     assert_eq!(editor.wrapped_lines(narrow).len(), 1);
@@ -2279,7 +2297,8 @@ fn lsp_errors_reach_the_terminal_and_start_one_ai_fix_per_fingerprint() {
     let output = editor.terminal.pending_output_for_test().to_owned();
     assert!(output.contains("[LSP] 1 problem(s), 1 error(s) in Untitled"));
     assert!(output.contains("Untitled:1:9 error: cannot find value `x` more details"));
-    assert!(editor.ai_chat.open);
+    assert!(!editor.ai_chat.open);
+    assert!(editor.ai_chat.pending_from_lsp);
     assert!(editor.ai_chat.pending);
     assert_eq!(
         editor.ai_chat.messages.last().map(|message| message.content.as_str()),
@@ -2302,6 +2321,8 @@ fn lsp_errors_reach_the_terminal_and_start_one_ai_fix_per_fingerprint() {
     editor.ai_chat.receiver = Some(receiver);
     editor.poll_ai_chat();
     assert!(!editor.ai_chat.pending);
+    assert!(!editor.ai_chat.pending_from_lsp);
+    assert!(editor.ai_chat.open);
 
     editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(
         0,
@@ -2349,6 +2370,69 @@ fn lsp_terminal_output_uses_file_paths_and_clears_when_fixed() {
             .pending_output_for_test()
             .contains("[LSP] No problems reported in main.rs")
     );
+}
+
+#[test]
+fn lsp_auto_fix_failure_backs_off_and_retries_after_cooldown() {
+    let mut editor = EditorApp::new(None, "let x = ;".to_owned(), String::new());
+    editor.config.ai.command = r"Z:
+ova-test-no-such-ai.exe".to_owned();
+    editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(0, 8, 1, "first error")]);
+    editor.sync_lsp_diagnostics();
+    assert!(editor.ai_chat.pending);
+    assert!(editor.ai_chat.pending_from_lsp);
+    assert!(!editor.ai_chat.open);
+    let first_len = editor.ai_chat.messages.len();
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender.send(Err("provider failed".to_owned())).unwrap();
+    editor.ai_chat.receiver = Some(receiver);
+    editor.poll_ai_chat();
+    assert!(!editor.ai_chat.pending);
+    assert!(!editor.ai_chat.open);
+    assert!(editor.lsp_diagnostics.auto_fix_cooldown_until.is_some());
+
+    editor.lsp.set_diagnostics_for_test(Vec::new());
+    editor.sync_lsp_diagnostics();
+    editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(0, 8, 1, "second error")]);
+    editor.sync_lsp_diagnostics();
+    assert_eq!(editor.ai_chat.messages.len(), first_len + 1);
+    assert!(!editor.ai_chat.pending);
+
+    editor.lsp_diagnostics.auto_fix_cooldown_until =
+        Some(Instant::now() - Duration::from_secs(1));
+    editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(0, 8, 1, "third error")]);
+    editor.sync_lsp_diagnostics();
+    assert!(editor.ai_chat.pending);
+    assert!(editor.ai_chat.pending_from_lsp);
+    assert_eq!(editor.ai_chat.messages.len(), first_len + 2);
+}
+
+#[test]
+fn lsp_auto_fix_does_not_retry_same_fingerprint_after_diagnostics_clear() {
+    let mut editor = EditorApp::new(None, "let x = ;".to_owned(), String::new());
+    editor.config.ai.command = r"Z:
+ova-test-no-such-ai.exe".to_owned();
+    editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(0, 8, 1, "same error")]);
+    editor.sync_lsp_diagnostics();
+    let first_len = editor.ai_chat.messages.len();
+    assert!(editor.ai_chat.pending);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender
+        .send(Ok(r#"{"type":"message","message":"No edit needed"}"#.to_owned()))
+        .unwrap();
+    editor.ai_chat.receiver = Some(receiver);
+    editor.poll_ai_chat();
+    assert!(!editor.ai_chat.pending);
+    let after_reply_len = editor.ai_chat.messages.len();
+    assert_eq!(after_reply_len, first_len + 1);
+
+    editor.lsp.set_diagnostics_for_test(Vec::new());
+    editor.sync_lsp_diagnostics();
+    editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(0, 8, 1, "same error")]);
+    editor.sync_lsp_diagnostics();
+    assert_eq!(editor.ai_chat.messages.len(), after_reply_len);
+    assert!(!editor.ai_chat.pending);
 }
 
 #[test]
@@ -2404,4 +2488,515 @@ fn editor_and_toolbar_arrows_keep_focus_and_toolbar_buttons_are_mouse_only() {
         vec![key_event(Key::ArrowUp, egui::Modifiers::NONE)],
     );
     assert_eq!(ctx.memory(|memory| memory.focused()), Some(editor_focus));
+}
+
+#[test]
+fn command_palette_keeps_keyboard_focus_and_receives_typed_text() {
+    let mut editor = EditorApp::new(None, "first".to_owned(), String::new());
+    editor.mode = Mode::Insert;
+    editor.open_command_palette();
+    let ctx = egui::Context::default();
+    let run = |editor: &mut EditorApp, events: Vec<Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                editor.show_editor(ui, &ctx);
+                if editor.commands.open {
+                    editor.show_command_palette(&ctx);
+                }
+            },
+        );
+        output.textures_delta.clear();
+    };
+    run(&mut editor, Vec::new());
+    run(&mut editor, Vec::new());
+    let editor_focus = editor.editor_widget_id.expect("editor widget id");
+    let focused = ctx.memory(|memory| memory.focused());
+    assert!(focused.is_some());
+    assert_ne!(focused, Some(editor_focus));
+    run(&mut editor, vec![Event::Text("problems".to_owned())]);
+    assert_eq!(editor.commands.query, "problems");
+    assert_eq!(editor.lines, ["first"]);
+}
+
+#[test]
+fn switching_tabs_isolates_syntax_cache_and_large_document_state() {
+    let mut editor = EditorApp::new(
+        Some(PathBuf::from("first.rs")),
+        "fn first() {}\n".to_owned(),
+        String::new(),
+    );
+    let first_id = editor.tabs.active().recovery_name.clone();
+    editor.syntax_spans = vec![Vec::new()];
+    editor.function_folds = vec![FunctionFold { start: 0, end: 0 }];
+    editor.syntax_dirty = false;
+    editor.large_document_mode = true;
+
+    editor.new_tab();
+    let second_id = editor.tabs.active().recovery_name.clone();
+    assert_ne!(first_id, second_id);
+    assert!(editor.syntax_spans.is_empty());
+    assert!(editor.function_folds.is_empty());
+    assert!(editor.syntax_dirty);
+    assert!(!editor.large_document_mode);
+    assert!(editor.tab_syntax.contains_key(&first_id));
+
+    editor.syntax_spans = vec![Vec::new(); 3];
+    editor.function_folds = vec![FunctionFold { start: 0, end: 2 }];
+    editor.syntax_dirty = false;
+    editor.large_document_mode = true;
+
+    assert!(editor.switch_active_tab(0));
+    assert_eq!(editor.syntax_spans.len(), 1);
+    assert_eq!(editor.function_folds, vec![FunctionFold { start: 0, end: 0 }]);
+    assert!(!editor.syntax_dirty);
+    assert!(editor.large_document_mode);
+    assert!(!editor.tab_syntax.contains_key(&first_id));
+    assert!(editor.tab_syntax.contains_key(&second_id));
+
+    assert!(editor.switch_active_tab(1));
+    assert_eq!(editor.syntax_spans.len(), 3);
+    assert_eq!(editor.function_folds, vec![FunctionFold { start: 0, end: 2 }]);
+    assert!(!editor.syntax_dirty);
+    assert!(editor.large_document_mode);
+}
+
+#[test]
+fn workspace_folder_changes_close_outside_tabs_without_losing_syntax_state_or_split() {
+    let base = std::env::temp_dir().join(format!(
+        "tt-workspace-polish-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let root1 = base.join("root1");
+    let root2 = base.join("root2");
+    fs::create_dir_all(&root1).unwrap();
+    fs::create_dir_all(&root2).unwrap();
+    let a = root1.join("a.txt");
+    let b = root1.join("b.txt");
+    let out1 = root2.join("out1.txt");
+    let out2 = root2.join("out2.txt");
+    for path in [&a, &b, &out1, &out2] {
+        fs::write(path, "fn sample() {}\n").unwrap();
+    }
+    let canonical_a = fs::canonicalize(&a).unwrap();
+    let canonical_b = fs::canonicalize(&b).unwrap();
+    let canonical_root2 = fs::canonicalize(&root2).unwrap();
+    let mut editor = EditorApp::new(None, String::new(), String::new());
+    editor.open_workspace_path(root1.clone());
+
+    editor.open_path(a.clone());
+    let a_id = editor.tabs.active().recovery_name.clone();
+    editor.syntax_spans = vec![Vec::new()];
+    editor.function_folds = vec![FunctionFold { start: 0, end: 0 }];
+    editor.syntax_dirty = false;
+    editor.large_document_mode = true;
+
+    editor.open_path(b.clone());
+    let b_id = editor.tabs.active().recovery_name.clone();
+    editor.syntax_spans = vec![Vec::new(); 2];
+    editor.function_folds = vec![FunctionFold { start: 0, end: 1 }];
+    editor.syntax_dirty = false;
+    editor.large_document_mode = false;
+
+    editor.open_path(out1.clone());
+    let out1_id = editor.tabs.active().recovery_name.clone();
+    editor.syntax_spans = vec![Vec::new(); 3];
+    editor.function_folds = vec![FunctionFold { start: 0, end: 2 }];
+    editor.syntax_dirty = false;
+    editor.large_document_mode = true;
+
+    editor.open_path(out2.clone());
+    let out2_id = editor.tabs.active().recovery_name.clone();
+    editor.syntax_spans = vec![Vec::new(); 4];
+    editor.function_folds = vec![FunctionFold { start: 0, end: 3 }];
+    editor.syntax_dirty = false;
+    editor.large_document_mode = true;
+
+    editor.add_workspace_folder_path(root2.clone());
+    assert_eq!(editor.workspace.roots().len(), 2);
+    assert_eq!(editor.tabs.len(), 4);
+    editor.add_workspace_folder_path(root2.clone());
+    assert!(editor.status.contains("already in the workspace"));
+    assert_eq!(editor.workspace.roots().len(), 2);
+
+    editor.split = Some(split::SplitState {
+        left: a_id.clone(),
+        right: out2_id.clone(),
+        active_left: false,
+    });
+    editor.remove_workspace_folder(&canonical_root2);
+
+    assert_eq!(editor.workspace.roots().len(), 1);
+    assert_eq!(editor.tabs.len(), 2);
+    assert_eq!(editor.file.as_deref(), Some(canonical_b.as_path()));
+    assert_eq!(editor.tabs.active().recovery_name, b_id);
+    assert_eq!(editor.syntax_spans.len(), 2);
+    assert_eq!(editor.function_folds, vec![FunctionFold { start: 0, end: 1 }]);
+    assert!(!editor.syntax_dirty);
+    assert!(!editor.large_document_mode);
+    assert!(!editor.tab_syntax.contains_key(&out1_id));
+    assert!(!editor.tab_syntax.contains_key(&out2_id));
+    assert!(!editor.tab_syntax.contains_key(&b_id));
+    let stored_a = editor.tab_syntax.get(&a_id).expect("inactive tab keeps state");
+    assert_eq!(stored_a.folds, vec![FunctionFold { start: 0, end: 0 }]);
+    assert_eq!(stored_a.spans.len(), 1);
+    assert!(stored_a.large);
+    assert!(!stored_a.dirty);
+    let split = editor.split.as_ref().expect("split survives tab cleanup");
+    assert_eq!(split.left, a_id);
+    assert_eq!(split.right, b_id);
+    assert!(editor.tabs.iter().all(|(_, document)| {
+        document.file.as_deref() == Some(canonical_a.as_path())
+            || document.file.as_deref() == Some(canonical_b.as_path())
+    }));
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn quick_open_cancel_clears_split_picker_flow() {
+    let mut editor = EditorApp::new(None, String::new(), String::new());
+    editor.quick_open_open = true;
+    editor.split_picker_pending = true;
+    editor.quick_open_query = "main".to_owned();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            events: vec![key_event(Key::Escape, egui::Modifiers::NONE)],
+            ..Default::default()
+        },
+        |ui| editor.show_quick_open(ui.ctx()),
+    );
+    output.textures_delta.clear();
+
+    assert!(!editor.quick_open_open);
+    assert!(!editor.split_picker_pending);
+}
+
+#[test]
+fn terminal_file_requests_open_canonical_path_and_jump_to_location() {
+    let directory = std::env::temp_dir().join(format!(
+        "tt-terminal-open-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let subdir = directory.join("sub");
+    fs::create_dir_all(&subdir).unwrap();
+    let file = directory.join("target.txt");
+    fs::write(&file, "first\nsecond\nthird\n").unwrap();
+    let canonical = fs::canonicalize(&file).unwrap();
+    let noncanonical = subdir.join("..").join("target.txt");
+    let mut editor = EditorApp::new(None, "untitled".to_owned(), String::new());
+
+    editor.handle_terminal_open_request(terminal::TerminalOpenRequest::File {
+        path: noncanonical.clone(),
+        line: Some(3),
+        col: Some(2),
+    });
+
+    assert_eq!(editor.file.as_deref(), Some(canonical.as_path()));
+    assert_eq!(editor.row, 2);
+    assert_eq!(editor.col, 1);
+    assert_eq!(editor.status, format!("Opened {}:3:2", noncanonical.display()));
+    assert!(editor.selection_anchor.is_none());
+    assert!(editor.cursor_follow_pending);
+    assert!(editor.editor_focus_pending);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn welcome_completion_saves_base_config_without_workspace_overrides() {
+    let base = std::env::temp_dir().join(format!(
+        "tt-welcome-save-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let root = base.join("root");
+    let config_dir = base.join("config");
+    fs::create_dir_all(root.join(".nova")).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        settings::workspace_settings_path(&root),
+        r#"{"font_size":22.0,"format_on_save":true}"#,
+    )
+    .unwrap();
+    let mut base_config = EditorConfig::default();
+    base_config.font_size = 13.0;
+    base_config.format_on_save = false;
+    base_config.onboarding_complete = false;
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        base_config,
+        Some(config_dir.clone()),
+    );
+    editor.open_workspace_path(root.clone());
+    editor.welcome_open = true;
+    assert_eq!(editor.config.font_size, 22.0);
+    assert!(editor.config.format_on_save);
+
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            events: vec![key_event(Key::Escape, egui::Modifiers::NONE)],
+            ..Default::default()
+        },
+        |ui| editor.show_welcome(ui.ctx()),
+    );
+    output.textures_delta.clear();
+
+    assert!(!editor.welcome_open);
+    let saved = load_editor_config(&config_dir).unwrap();
+    assert_eq!(saved.font_size, 13.0);
+    assert!(!saved.format_on_save);
+    assert!(saved.onboarding_complete);
+    assert_eq!(editor.config.font_size, 22.0);
+    assert!(editor.config.format_on_save);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn ai_provider_change_saves_base_config_without_workspace_overrides() {
+    let base = std::env::temp_dir().join(format!(
+        "tt-provider-save-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let root = base.join("root");
+    let config_dir = base.join("config");
+    fs::create_dir_all(root.join(".nova")).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        settings::workspace_settings_path(&root),
+        r#"{"font_size":22.0,"indent_size":2,"format_on_save":false}"#,
+    )
+    .unwrap();
+    let mut base_config = EditorConfig::default();
+    base_config.font_size = 13.0;
+    base_config.indent_size = 4;
+    base_config.format_on_save = true;
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        base_config,
+        Some(config_dir.clone()),
+    );
+    editor.open_workspace_path(root.clone());
+    assert_eq!(editor.config.font_size, 22.0);
+    assert_eq!(editor.config.indent_size, 2);
+    assert!(!editor.config.format_on_save);
+
+    editor.select_ai_provider(settings::AiProvider::Qoder);
+
+    assert_eq!(editor.config.ai.provider, settings::AiProvider::Qoder);
+    assert_eq!(editor.base_config.ai.provider, settings::AiProvider::Qoder);
+    let saved = load_editor_config(&config_dir).unwrap();
+    assert_eq!(saved.ai.provider, settings::AiProvider::Qoder);
+    assert_eq!(saved.ai.command, "qoder");
+    assert_eq!(saved.font_size, 13.0);
+    assert_eq!(saved.indent_size, 4);
+    assert!(saved.format_on_save);
+    assert_eq!(editor.config.font_size, 22.0);
+    fs::remove_dir_all(base).unwrap();
+}
+
+
+#[test]
+fn row_inlay_hints_convert_utf16_columns_pad_and_sort() {
+    let lines = vec!["a😀b".to_owned()];
+    let hints = vec![
+        lsp::InlayHint {
+            line: 0,
+            character: 4,
+            label: ": i32".to_owned(),
+            kind: 0,
+            padding_left: false,
+            padding_right: false,
+        },
+        lsp::InlayHint {
+            line: 0,
+            character: 1,
+            label: "T".to_owned(),
+            kind: 0,
+            padding_left: true,
+            padding_right: true,
+        },
+        lsp::InlayHint {
+            line: 1,
+            character: 0,
+            label: "ignored".to_owned(),
+            kind: 0,
+            padding_left: false,
+            padding_right: false,
+        },
+    ];
+
+    let converted = row_inlay_hints(&hints, &lines, 0);
+
+    assert_eq!(
+        converted,
+        vec![(1, " T ".to_owned()), (3, ": i32".to_owned())]
+    );
+    assert_eq!(inlay_shift_before(&converted, 0), 0);
+    assert_eq!(inlay_shift_before(&converted, 1), 0);
+    assert_eq!(inlay_shift_before(&converted, 2), 3);
+    assert_eq!(inlay_shift_before(&converted, usize::MAX), 8);
+}
+
+#[test]
+fn pointer_mapping_accounts_for_inline_inlay_hint_width() {
+    let mut editor = EditorApp::new(None, "values".to_owned(), String::new());
+    editor.config.inlay_hints = true;
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 240.0));
+    let pointer_at = |columns: f32| {
+        Pos2::new(
+            GUTTER_WIDTH + 12.0 + CHAR_WIDTH * columns + 0.1,
+            12.0 + LINE_HEIGHT * 0.5,
+        )
+    };
+
+    assert_eq!(
+        editor.cursor_from_pointer(pointer_at(6.0), rect),
+        CursorPosition { row: 0, col: 6 }
+    );
+    editor.lsp.set_inlay_hints_for_test(vec![lsp::InlayHint {
+        line: 0,
+        character: 4,
+        label: "X".to_owned(),
+        kind: 0,
+        padding_left: false,
+        padding_right: false,
+    }]);
+    assert_eq!(
+        editor.cursor_from_pointer(pointer_at(4.5), rect),
+        CursorPosition { row: 0, col: 4 }
+    );
+    assert_eq!(
+        editor.cursor_from_pointer(pointer_at(6.0), rect),
+        CursorPosition { row: 0, col: 5 }
+    );
+}
+
+#[test]
+fn editor_paints_inline_inlay_hints_between_characters() {
+    let mut editor = EditorApp::new(None, "let value = 1;".to_owned(), String::new());
+    editor.config.inlay_hints = true;
+    editor.lsp.set_inlay_hints_for_test(vec![lsp::InlayHint {
+        line: 0,
+        character: 9,
+        label: ": i32".to_owned(),
+        kind: 0,
+        padding_left: false,
+        padding_right: false,
+    }]);
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        editor.paint_editor(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 100.0)),
+            &ctx,
+        );
+    });
+    output.textures_delta.clear();
+    let hint = output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == ": i32" => Some(text.pos),
+        _ => None,
+    });
+    let hint_pos = hint.expect("inlay hint text was not painted");
+    assert!(hint_pos.x >= GUTTER_WIDTH + 12.0 + 9.0 * CHAR_WIDTH - 1.0);
+    assert!(hint_pos.x <= GUTTER_WIDTH + 12.0 + 10.0 * CHAR_WIDTH);
+}
+
+#[test]
+fn ctrl_home_and_ctrl_end_jump_to_document_bounds_and_extend_selection() {
+    let mut editor = EditorApp::new(
+        None,
+        "first\nsecond\nthird".to_owned(),
+        String::new(),
+    );
+    editor.mode = Mode::Insert;
+    editor.row = 1;
+    editor.col = 3;
+    let ctx = egui::Context::default();
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+
+    editor.handle_key(Key::End, ctrl, &ctx);
+    assert_eq!(editor.row, 2);
+    assert_eq!(editor.col, 5);
+
+    editor.handle_key(
+        Key::Home,
+        egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        },
+        &ctx,
+    );
+    assert_eq!((editor.row, editor.col), (0, 0));
+    assert_eq!(
+        editor.selection_anchor,
+        Some(CursorPosition { row: 2, col: 5 })
+    );
+}
+
+#[test]
+fn ctrl_home_and_ctrl_end_normalize_vim_normal_cursor() {
+    let mut editor = EditorApp::new(None, "first\nsecond".to_owned(), String::new());
+    editor.mode = Mode::Normal;
+    editor.row = 0;
+    editor.col = 2;
+    let ctx = egui::Context::default();
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+
+    editor.handle_key(Key::End, ctrl, &ctx);
+    assert_eq!((editor.row, editor.col), (1, 5));
+
+    editor.handle_key(Key::Home, ctrl, &ctx);
+    assert_eq!((editor.row, editor.col), (0, 0));
+}
+
+
+#[test]
+fn quick_open_auto_focus_survives_scan_label_disappearing() {
+    let mut editor = EditorApp::new(None, String::new(), String::new());
+    editor.quick_open_open = true;
+    editor.quick_open_focus_pending = true;
+    editor.quick_open_job = Some(pickers::SearchJob::pending_for_test());
+    let ctx = egui::Context::default();
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen_rect),
+            ..Default::default()
+        },
+        |ui| editor.show_quick_open(ui.ctx()),
+    );
+    output.textures_delta.clear();
+    assert!(ctx.memory(|memory| memory.focused().is_some()));
+    editor.quick_open_job = None;
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen_rect),
+            events: vec![Event::Text("util".into())],
+            ..Default::default()
+        },
+        |ui| editor.show_quick_open(ui.ctx()),
+    );
+    output.textures_delta.clear();
+    assert_eq!(editor.quick_open_query, "util");
 }

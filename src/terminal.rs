@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::Child,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Stroke, text::LayoutJob};
@@ -112,6 +112,12 @@ struct PtySession {
     input_chars: Vec<char>,
     input_cursor: usize,
     completion: Option<CompletionState>,
+    search_matches: Vec<emulator::SearchMatch>,
+    search_cache_key: Option<(String, bool)>,
+    search_dirty: bool,
+    search_computed_at: Option<Instant>,
+    search_current: Option<emulator::SearchMatch>,
+    scroll_to_row: Option<usize>,
 }
 
 impl PtySession {
@@ -153,6 +159,12 @@ impl PtySession {
             input_chars: Vec::new(),
             input_cursor: 0,
             completion: None,
+            search_matches: Vec::new(),
+            search_cache_key: None,
+            search_dirty: true,
+            search_computed_at: None,
+            search_current: None,
+            scroll_to_row: None,
         }
     }
 
@@ -205,7 +217,47 @@ impl PtySession {
             self.send_input(response.as_bytes());
             received = true;
         }
+        if received {
+            self.search_dirty = true;
+        }
         received
+    }
+
+    fn invalidate_search(&mut self) {
+        self.search_dirty = true;
+        self.search_matches.clear();
+        self.search_cache_key = None;
+        self.search_computed_at = None;
+        self.search_current = None;
+        self.scroll_to_row = None;
+    }
+
+    fn refresh_search(&mut self, query: &str, case_sensitive: bool) {
+        if query.is_empty() {
+            if !self.search_matches.is_empty() || self.search_current.is_some() {
+                self.invalidate_search();
+            } else {
+                self.search_dirty = false;
+            }
+            return;
+        }
+        let key = (query.to_owned(), case_sensitive);
+        if !self.search_dirty && self.search_cache_key.as_ref() == Some(&key) {
+            return;
+        }
+        if self.alive
+            && self.search_cache_key.as_ref() == Some(&key)
+            && self
+                .search_computed_at
+                .is_some_and(|computed| computed.elapsed() < Duration::from_millis(120))
+        {
+            return;
+        }
+        self.search_matches = self.emulator.find_matches(query, case_sensitive);
+        self.search_cache_key = Some(key);
+        self.search_dirty = false;
+        self.search_computed_at = Some(Instant::now());
+        self.search_current = None;
     }
 
     fn send_input(&mut self, bytes: &[u8]) {
@@ -225,6 +277,10 @@ impl PtySession {
         let cols = cols.clamp(2, 1000) as u16;
         let rows = rows.clamp(1, 500) as u16;
         self.emulator.resize(cols as usize, rows as usize);
+        self.search_dirty = true;
+        self.search_matches.clear();
+        self.search_computed_at = None;
+        self.search_current = None;
         if self.alive {
             let _ = self.sender.send(pty::PtyRequest::Resize { cols, rows });
         }
@@ -484,6 +540,7 @@ impl PtySession {
         self.selection = None;
         self.pending_open = None;
         self.reset_input_line();
+        self.invalidate_search();
     }
 }
 
@@ -505,6 +562,15 @@ pub struct Terminal {
     focus_pending: bool,
     shell_config: TerminalConfig,
     pending_output: String,
+    search_open: bool,
+    search_query: String,
+    search_case_sensitive: bool,
+    search_index: usize,
+    search_total: usize,
+    search_needs_scroll: bool,
+    search_focus_requested: bool,
+    pub search_focused: bool,
+    search_signature: Option<(String, bool)>,
 }
 
 impl Default for Terminal {
@@ -527,6 +593,15 @@ impl Terminal {
             focus_pending: false,
             shell_config,
             pending_output: String::new(),
+            search_open: false,
+            search_query: String::new(),
+            search_case_sensitive: false,
+            search_index: 0,
+            search_total: 0,
+            search_needs_scroll: false,
+            search_focus_requested: false,
+            search_focused: false,
+            search_signature: None,
         }
     }
 
@@ -632,6 +707,246 @@ impl Terminal {
             self.focus_pending = true;
         }
     }
+
+    fn visible_session_ids(&self) -> Vec<u64> {
+        let Some(active) = self.active_session else {
+            return Vec::new();
+        };
+        if self.split
+            && let Some(secondary) = self.split_session.filter(|id| *id != active)
+        {
+            let active_index = self
+                .pty_sessions
+                .iter()
+                .position(|session| session.id == active);
+            let secondary_index = self
+                .pty_sessions
+                .iter()
+                .position(|session| session.id == secondary);
+            if let (Some(active_index), Some(secondary_index)) =
+                (active_index, secondary_index)
+                && secondary_index < active_index
+            {
+                return vec![secondary, active];
+            }
+            return vec![active, secondary];
+        }
+        vec![active]
+    }
+
+    fn toggle_search(&mut self) {
+        if self.search_open {
+            self.close_search();
+            return;
+        }
+        self.search_open = true;
+        self.search_focus_requested = true;
+        self.search_focused = false;
+        self.search_needs_scroll = true;
+        self.search_index = 0;
+        self.search_signature = None;
+        self.focus_pending = false;
+        self.input_focused = false;
+        for session in &mut self.pty_sessions {
+            session.focus_pending = false;
+        }
+    }
+
+    fn close_search(&mut self) {
+        self.search_open = false;
+        self.search_focus_requested = false;
+        self.search_focused = false;
+        self.focus_pending = self.active_session.is_some();
+        for session in &mut self.pty_sessions {
+            session.search_matches.clear();
+            session.search_cache_key = None;
+            session.search_computed_at = None;
+            session.search_current = None;
+        }
+        self.search_total = 0;
+        self.search_index = 0;
+        self.search_signature = None;
+        self.search_needs_scroll = false;
+    }
+
+    fn sync_search_matches(&mut self) {
+        if !self.search_open {
+            for session in &mut self.pty_sessions {
+                if !session.search_matches.is_empty() || session.search_current.is_some() {
+                    session.search_matches.clear();
+                    session.search_cache_key = None;
+                    session.search_current = None;
+                }
+            }
+            self.search_total = 0;
+            self.search_index = 0;
+            self.search_signature = None;
+            self.search_needs_scroll = false;
+            return;
+        }
+        let ids = self.visible_session_ids();
+        let signature = (self.search_query.clone(), self.search_case_sensitive);
+        if self.search_signature.as_ref() != Some(&signature) {
+            self.search_signature = Some(signature.clone());
+            self.search_index = 0;
+            self.search_needs_scroll = true;
+        }
+        for session in &mut self.pty_sessions {
+            session.search_current = None;
+            if ids.contains(&session.id) {
+                session.refresh_search(&signature.0, signature.1);
+            } else if !session.search_matches.is_empty() {
+                session.search_matches.clear();
+                session.search_cache_key = None;
+                session.search_computed_at = None;
+            }
+        }
+        let total: usize = ids
+            .iter()
+            .filter_map(|id| self.pty_sessions.iter().find(|session| session.id == *id))
+            .map(|session| session.search_matches.len())
+            .sum();
+        self.search_total = total;
+        if total == 0 {
+            self.search_index = 0;
+        } else if self.search_index >= total {
+            self.search_index = 0;
+            self.search_needs_scroll = true;
+        }
+    }
+
+    fn assign_search_current(&mut self) {
+        let ids = self.visible_session_ids();
+        let mut remaining = self.search_index;
+        let mut found = None;
+        for id in ids {
+            let Some(session) = self.pty_sessions.iter().find(|session| session.id == id) else {
+                continue;
+            };
+            if remaining < session.search_matches.len() {
+                found = Some((id, session.search_matches[remaining]));
+                break;
+            }
+            remaining -= session.search_matches.len();
+        }
+        let scroll = self.search_needs_scroll;
+        if let Some((id, found)) = found
+            && let Some(session) = self.pty_sessions.iter_mut().find(|session| session.id == id)
+        {
+            session.search_current = Some(found);
+            if scroll {
+                session.scroll_to_row = Some(found.row);
+                session.follow = false;
+            }
+        }
+        self.search_needs_scroll = false;
+    }
+
+    fn show_search_bar(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Find").small().color(palette.muted));
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.search_query)
+                    .id_salt("terminal_search_query")
+                    .hint_text("Search terminal output")
+                    .desired_width(220.0)
+                    .return_key(None)
+                    .event_filter(egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        tab: false,
+                        escape: true,
+                    })
+                    .font(egui::TextStyle::Monospace),
+            );
+            if self.search_focus_requested {
+                response.request_focus();
+                self.search_focus_requested = false;
+            }
+            self.search_focused = response.has_focus();
+            let edit_focused = self.search_focused;
+            let (enter, escape, shift) = if edit_focused {
+                ui.input(|input| {
+                    (
+                        input.key_pressed(Key::Enter),
+                        input.key_pressed(Key::Escape),
+                        input.modifiers.shift,
+                    )
+                })
+            } else {
+                (false, false, false)
+            };
+            if ui
+                .add(
+                    egui::Button::selectable(self.search_case_sensitive, "Aa")
+                        .small()
+                        .sense(egui::Sense::CLICK),
+                )
+                .on_hover_text("Match case")
+                .clicked()
+            {
+                self.search_case_sensitive = !self.search_case_sensitive;
+            }
+            self.sync_search_matches();
+            let total = self.search_total;
+            let mut move_next = false;
+            let mut move_prev = false;
+            if total > 0 {
+                if ui
+                    .add(egui::Button::new("↑").small().sense(egui::Sense::CLICK))
+                    .on_hover_text("Previous match (Shift+Enter)")
+                    .clicked()
+                {
+                    move_prev = true;
+                }
+                if ui
+                    .add(egui::Button::new("↓").small().sense(egui::Sense::CLICK))
+                    .on_hover_text("Next match (Enter)")
+                    .clicked()
+                {
+                    move_next = true;
+                }
+                ui.label(
+                    RichText::new(format!("{}/{}", self.search_index + 1, total))
+                        .small()
+                        .color(palette.muted),
+                );
+            } else {
+                ui.label(RichText::new("0/0").small().color(palette.muted));
+            }
+            if ui
+                .add(egui::Button::new("×").small().sense(egui::Sense::CLICK))
+                .on_hover_text("Close search (Esc)")
+                .clicked()
+            {
+                self.close_search();
+                return;
+            }
+            if escape {
+                self.close_search();
+                return;
+            }
+            if total > 0 {
+                if enter {
+                    if shift {
+                        move_prev = true;
+                    } else {
+                        move_next = true;
+                    }
+                }
+                if move_next {
+                    self.search_index = (self.search_index + 1) % total;
+                    self.search_needs_scroll = true;
+                }
+                if move_prev {
+                    self.search_index = (self.search_index + total - 1) % total;
+                    self.search_needs_scroll = true;
+                }
+            }
+            self.assign_search_current();
+        });
+    }
     pub fn show_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -718,17 +1033,16 @@ impl Terminal {
             .pty_sessions
             .iter()
             .position(|session| Some(session.id) == self.active_session);
-        let focus_pending = self.focus_pending;
+        let mut focus_pending = self.focus_pending;
         let mut input_focused = false;
         let mut consumed_focus = false;
-
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 ui.label(RichText::new("TERMINAL").strong().size(11.0).color(palette.muted))
                     .on_hover_text("Drag the panel's top edge to resize. Shell sessions run in ConPTY.");
                 ui.separator();
-                let tab_width = (ui.available_width() - 130.0).max(0.0);
+                let tab_width = (ui.available_width() - 190.0).max(0.0);
                 egui::ScrollArea::horizontal()
                     .id_salt("terminal_tabs")
                     .max_width(tab_width)
@@ -800,6 +1114,16 @@ impl Terminal {
                 {
                     toggle_split = true;
                 }
+                if ui
+                    .add(
+                        egui::Button::selectable(self.search_open, "Find")
+                            .sense(egui::Sense::CLICK),
+                    )
+                    .on_hover_text("Search terminal output across visible panes")
+                    .clicked()
+                {
+                    self.toggle_search();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_sized(
@@ -814,6 +1138,14 @@ impl Terminal {
                 });
             });
             ui.separator();
+            if self.search_open {
+                self.show_search_bar(ui, palette);
+                ui.separator();
+            } else {
+                self.search_focused = false;
+                self.sync_search_matches();
+            }
+            focus_pending = self.focus_pending;
 
             let secondary_index = if self.split {
                 self.split_session
@@ -928,6 +1260,7 @@ impl Terminal {
         if close_panel {
             self.open = false;
             self.input_focused = false;
+            self.search_focused = false;
             self.focus_pending = false;
         }
 
@@ -1516,6 +1849,7 @@ fn show_pty_session(
             session.emulator.clear();
             session.selection = None;
             session.completion = None;
+            session.invalidate_search();
             toolbar_action = true;
         }
         if ui
@@ -1582,8 +1916,20 @@ fn show_pty_session(
                     let content_width = (cols as f32 * cell_width).max(ui.available_width());
                     let content_size =
                         egui::Vec2::new(content_width, total_rows as f32 * row_height);
-                    let (rect, response) =
-                        ui.allocate_exact_size(content_size, egui::Sense::click_and_drag());
+                    let (rect, _) =
+                        ui.allocate_exact_size(content_size, egui::Sense::hover());
+                    let response = ui.interact(
+                        rect,
+                        egui::Id::unique(("terminal_pty_content", session.id)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if let Some(target_row) = session.scroll_to_row.take() {
+                        let target_rect = Rect::from_min_size(
+                            Pos2::new(rect.min.x, rect.min.y + target_row as f32 * row_height),
+                            egui::Vec2::new(content_width, row_height),
+                        );
+                        ui.scroll_to_rect(target_rect, Some(egui::Align::Center));
+                    }
                     let pointer_pressed =
                         response.hovered() && ctx.input(|input| input.pointer.any_pressed());
                     let clicked = response.clicked();
@@ -1696,6 +2042,38 @@ fn show_pty_session(
                                         background,
                                     );
                                 }
+                            }
+                            let highlight_start = session
+                                .search_matches
+                                .partition_point(|found| found.row < row_index);
+                            for found in session.search_matches[highlight_start..]
+                                .iter()
+                                .take_while(|found| found.row == row_index)
+                            {
+                                let highlight = if session.search_current == Some(*found) {
+                                    Color32::from_rgba_unmultiplied(
+                                        palette.accent.r(),
+                                        palette.accent.g(),
+                                        palette.accent.b(),
+                                        150,
+                                    )
+                                } else {
+                                    Color32::from_rgba_unmultiplied(255, 205, 80, 80)
+                                };
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        Pos2::new(
+                                            rect.min.x + found.start_col as f32 * cell_width,
+                                            y,
+                                        ),
+                                        Pos2::new(
+                                            rect.min.x + found.end_col as f32 * cell_width,
+                                            y + row_height,
+                                        ),
+                                    ),
+                                    0.0,
+                                    highlight,
+                                );
                             }
                             if let Some((selection_start, selection_end)) =
                                 session.selected_columns(row_index)
@@ -2104,6 +2482,7 @@ fn show_pty_session(
                         session.emulator.clear();
                         session.selection = None;
                         session.completion = None;
+                        session.invalidate_search();
                         session.focus_pending = true;
                         focused_now = true;
                     }
@@ -2733,6 +3112,12 @@ mod tests {
             input_chars: Vec::new(),
             input_cursor: 0,
             completion: None,
+            search_matches: Vec::new(),
+            search_cache_key: None,
+            search_dirty: true,
+            search_computed_at: None,
+            search_current: None,
+            scroll_to_row: None,
         }
     }
 
@@ -2896,4 +3281,278 @@ mod tests {
         std::fs::remove_dir(directory).unwrap();
     }
 
+    #[test]
+    fn terminal_search_spans_visible_split_panes_and_clears_hidden_sessions() {
+        let mut first = test_session(1);
+        first.emulator.feed("alpha one\r\nalpha two\r\n");
+        let mut second = test_session(2);
+        second.emulator.feed("alpha three\r\n");
+        let first_matches = first.emulator.find_matches("alpha", false);
+        let second_matches = second.emulator.find_matches("alpha", false);
+        assert_eq!(first_matches.len(), 2);
+        assert_eq!(second_matches.len(), 1);
+        let mut terminal = Terminal::default();
+        terminal.open = true;
+        terminal.pty_sessions.push(first);
+        terminal.pty_sessions.push(second);
+        terminal.active_session = Some(1);
+        terminal.split = true;
+        terminal.split_session = Some(2);
+        terminal.search_open = true;
+        terminal.search_query = "alpha".to_owned();
+
+        terminal.sync_search_matches();
+        assert_eq!(terminal.search_total, 3);
+        assert_eq!(terminal.pty_sessions[0].search_matches, first_matches);
+        assert_eq!(terminal.pty_sessions[1].search_matches, second_matches);
+
+        terminal.assign_search_current();
+        assert_eq!(
+            terminal.pty_sessions[0].search_current,
+            Some(first_matches[0])
+        );
+        assert_eq!(
+            terminal.pty_sessions[0].scroll_to_row,
+            Some(first_matches[0].row)
+        );
+        assert!(!terminal.pty_sessions[0].follow);
+        assert!(terminal.pty_sessions[1].search_current.is_none());
+
+        terminal.search_index = 1;
+        terminal.search_needs_scroll = true;
+        terminal.sync_search_matches();
+        terminal.assign_search_current();
+        assert_eq!(
+            terminal.pty_sessions[0].search_current,
+            Some(first_matches[1])
+        );
+        assert_eq!(
+            terminal.pty_sessions[0].scroll_to_row,
+            Some(first_matches[1].row)
+        );
+
+        terminal.search_index = 2;
+        terminal.search_needs_scroll = true;
+        terminal.sync_search_matches();
+        terminal.assign_search_current();
+        assert!(terminal.pty_sessions[0].search_current.is_none());
+        assert_eq!(
+            terminal.pty_sessions[1].search_current,
+            Some(second_matches[0])
+        );
+        assert_eq!(
+            terminal.pty_sessions[1].scroll_to_row,
+            Some(second_matches[0].row)
+        );
+
+        terminal.search_index = 3;
+        terminal.sync_search_matches();
+        assert_eq!(terminal.search_index, 0);
+        assert!(terminal.search_needs_scroll);
+
+        terminal.split = false;
+        terminal.sync_search_matches();
+        assert_eq!(terminal.search_total, 2);
+        assert_eq!(terminal.pty_sessions[0].search_matches, first_matches);
+        assert!(terminal.pty_sessions[1].search_matches.is_empty());
+        assert!(terminal.pty_sessions[1].search_cache_key.is_none());
+        assert!(terminal.pty_sessions[1].search_computed_at.is_none());
+        assert!(terminal.pty_sessions[1].search_current.is_none());
+
+        terminal.search_query = "two".to_owned();
+        terminal.search_index = 1;
+        terminal.sync_search_matches();
+        assert_eq!(terminal.search_index, 0);
+        assert_eq!(terminal.search_total, 1);
+        assert_eq!(terminal.pty_sessions[0].search_matches.len(), 1);
+
+        terminal.close_search();
+        assert!(!terminal.search_open);
+        assert_eq!(terminal.search_total, 0);
+        assert!(terminal.pty_sessions[0].search_matches.is_empty());
+        assert!(terminal.pty_sessions[0].search_cache_key.is_none());
+        assert!(terminal.pty_sessions[0].search_computed_at.is_none());
+        assert!(terminal.pty_sessions[0].search_current.is_none());
+    }
+
+    #[test]
+    fn terminal_search_text_edit_takes_focus_and_updates_query() {
+        let mut terminal = Terminal::default();
+        terminal.search_open = true;
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::Vec2::new(800.0, 200.0));
+        let palette = crate::app::palette_for(crate::settings::ThemeChoice::Dark);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    terminal.show_search_bar(ui, &palette);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        let pos = Pos2::new(110.0, 20.0);
+        for pressed in [true, false] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        terminal.show_search_bar(ui, &palette);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            ctx.memory(|memory| memory.focused().is_some()),
+            "clicking terminal search input did not focus it"
+        );
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Text("token".into())],
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    terminal.show_search_bar(ui, &palette);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(terminal.search_query, "token");
+        assert!(terminal.search_focused);
+
+        terminal.active_session = Some(1);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    terminal.show_search_bar(ui, &palette);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        assert!(!terminal.search_open, "Escape should close terminal search");
+        assert!(!terminal.search_focused);
+        assert!(terminal.focus_pending);
+    }
+
+    #[test]
+    fn terminal_search_escape_returns_focus_to_active_pane() {
+        let mut terminal = Terminal::default();
+        terminal.open = true;
+        terminal.pty_sessions = vec![test_session(1), test_session(2)];
+        terminal.active_session = Some(2);
+        terminal.split_session = Some(1);
+        terminal.split = true;
+        terminal.search_open = true;
+        terminal.search_focus_requested = true;
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::Vec2::new(1000.0, 700.0));
+        let palette = crate::app::palette_for(crate::settings::ThemeChoice::Dark);
+        let frame = |terminal: &mut Terminal, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    terminal.show_panel(ui, &ctx, &palette);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        frame(&mut terminal, Vec::new());
+        frame(&mut terminal, vec![egui::Event::Text("token".into())]);
+        assert_eq!(terminal.search_query, "token");
+        assert!(terminal.search_focused);
+        let search_focus = ctx.memory(|memory| memory.focused()).expect("search focus");
+        frame(
+            &mut terminal,
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!terminal.search_open, "Escape should close terminal search");
+        assert!(terminal.input_focused, "terminal input should be focused after Escape");
+        let pane_focus = ctx.memory(|memory| memory.focused());
+        assert!(pane_focus.is_some());
+        assert_ne!(pane_focus, Some(search_focus));
+        frame(&mut terminal, Vec::new());
+        frame(&mut terminal, vec![egui::Event::Text("after".into())]);
+        assert!(terminal.input_focused);
+        assert_eq!(ctx.memory(|memory| memory.focused()), pane_focus);
+    }
+
+    #[test]
+    fn terminal_search_throttles_live_output_and_recomputes_when_dirty() {
+        let mut session = test_session(7);
+        session.alive = true;
+        session.emulator.feed("needle first\r\n");
+        session.refresh_search("needle", false);
+        assert_eq!(session.search_matches.len(), 1);
+        assert!(!session.search_dirty);
+        assert!(session.search_computed_at.is_some());
+
+        session.emulator.feed("needle second\r\n");
+        session.search_dirty = true;
+        session.refresh_search("needle", false);
+        assert_eq!(
+            session.search_matches.len(),
+            1,
+            "throttled refresh keeps the previous matches briefly"
+        );
+        assert!(
+            session.search_dirty,
+            "dirty search stays queued until the throttle window passes"
+        );
+
+        session.search_computed_at = Some(Instant::now() - Duration::from_millis(250));
+        session.refresh_search("needle", false);
+        assert_eq!(session.search_matches.len(), 2);
+        assert!(!session.search_dirty);
+        let refreshed_at = session.search_computed_at;
+
+        session.refresh_search("needle", false);
+        assert_eq!(session.search_matches.len(), 2);
+        assert_eq!(session.search_computed_at, refreshed_at);
+
+        session.resize(80, 20);
+        assert!(session.search_dirty);
+        assert!(session.search_matches.is_empty());
+        assert!(session.search_computed_at.is_none());
+        session.refresh_search("needle", false);
+        assert_eq!(session.search_matches.len(), 2);
+    }
 }

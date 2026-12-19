@@ -966,7 +966,17 @@ impl EditorApp {
         self.clamp_cursor();
     }
 
+    #[cfg(test)]
     pub(super) fn move_caret(&mut self, key: Key, extend_selection: bool) {
+        self.move_caret_with_modifiers(key, egui::Modifiers::NONE, extend_selection);
+    }
+
+    pub(super) fn move_caret_with_modifiers(
+        &mut self,
+        key: Key,
+        modifiers: egui::Modifiers,
+        extend_selection: bool,
+    ) {
         if extend_selection {
             if self.selection_anchor.is_none() {
                 self.selection_anchor = Some(self.cursor_position());
@@ -975,17 +985,42 @@ impl EditorApp {
             self.selection_anchor = None;
         }
 
-        let position = step_cursor_position(
-            self.cursor_position(),
-            key,
-            &self.lines,
-            self.mode,
-        );
-        let extras = self
-            .extra_cursors
-            .iter()
-            .map(|position| step_cursor_position(*position, key, &self.lines, self.mode))
-            .collect();
+        let document_jump = modifiers.ctrl
+            && !modifiers.alt
+            && matches!(key, Key::Home | Key::End);
+        let (position, extras) = if document_jump {
+            let row = if key == Key::Home {
+                0
+            } else {
+                self.lines.len().saturating_sub(1)
+            };
+            let position = normalized_cursor_position(
+                CursorPosition {
+                    row,
+                    col: if key == Key::Home {
+                        0
+                    } else {
+                        self.lines[row].chars().count()
+                    },
+                },
+                &self.lines,
+                self.mode,
+            );
+            (position, vec![position; self.extra_cursors.len()])
+        } else {
+            let position = step_cursor_position(
+                self.cursor_position(),
+                key,
+                &self.lines,
+                self.mode,
+            );
+            let extras = self
+                .extra_cursors
+                .iter()
+                .map(|position| step_cursor_position(*position, key, &self.lines, self.mode))
+                .collect();
+            (position, extras)
+        };
         self.row = position.row;
         self.col = position.col;
         self.extra_cursors = extras;

@@ -74,6 +74,10 @@ fn large_file_typing_and_project_search() {
     fs::write(root.join("large.rs"), &content).unwrap();
     let mut workspace = Workspace::default();
     workspace.open(&root).unwrap();
+    let listing_started = Instant::now();
+    let listed = workspace.files_cancellable(None).unwrap();
+    let listing_time = listing_started.elapsed();
+    assert_eq!(listed.len(), 2001);
     let search_started = Instant::now();
     let results = workspace
         .find_in_files_cancellable("not-present-in-project", None)
@@ -112,8 +116,10 @@ fn large_file_typing_and_project_search() {
             || editor.lines[0].starts_with('f')
     );
     println!(
-        "BENCH search_ms={:.1} typing_median_ms={:.1} typing_max_ms={:.1} files=2001 large_lines=50000 large_bytes={}",
+        "BENCH listing_ms={:.1} search_ms={:.1} scan_ms={:.1} typing_median_ms={:.1} typing_max_ms={:.1} files=2001 large_lines=50000 large_bytes={}",
+        listing_time.as_secs_f64() * 1000.0,
         search_time.as_secs_f64() * 1000.0,
+        (search_time.saturating_sub(listing_time)).as_secs_f64() * 1000.0,
         timings[timings.len() / 2],
         timings[timings.len() - 1],
         editor.to_text().len()

@@ -74,6 +74,13 @@ pub(super) fn resolved_cell_colors(style: CellStyle, palette: &Palette) -> (Colo
     ansi::resolved_colors(to_ansi_style(style, palette.bg.r() < 128), palette)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SearchMatch {
+    pub(super) row: usize,
+    pub(super) start_col: usize,
+    pub(super) end_col: usize,
+}
+
 struct Buffer {
     lines: Vec<Vec<Cell>>,
     scrollback: VecDeque<Vec<Cell>>,
@@ -419,6 +426,61 @@ impl TerminalEmulator {
         self.scroll_bottom = rows - 1;
         self.wrap_pending = false;
         self.pending.clear();
+    }
+
+    pub(super) fn find_matches(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
+        let fold = |ch: char| {
+            if case_sensitive {
+                ch
+            } else {
+                ch.to_lowercase().next().unwrap_or(ch)
+            }
+        };
+        let needle: Vec<char> = query.chars().map(fold).collect();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        for row in 0..self.total_rows() {
+            let Some(cells) = self.row_at(row) else {
+                continue;
+            };
+            let mut row_chars: Vec<(char, usize)> = Vec::with_capacity(cells.len());
+            for (col, cell) in cells.iter().enumerate() {
+                if cell.is_continuation() {
+                    continue;
+                }
+                let ch = if cell.ch.is_control() { ' ' } else { cell.ch };
+                row_chars.push((fold(ch), col));
+            }
+            if row_chars.len() < needle.len() {
+                continue;
+            }
+            let mut index = 0;
+            while index + needle.len() <= row_chars.len() {
+                let is_match = needle
+                    .iter()
+                    .enumerate()
+                    .all(|(offset, expected)| row_chars[index + offset].0 == *expected);
+                if is_match {
+                    let start_col = row_chars[index].1;
+                    let last_col = row_chars[index + needle.len() - 1].1;
+                    let width = cells
+                        .get(last_col)
+                        .map(|cell| cell.width.max(1) as usize)
+                        .unwrap_or(1);
+                    matches.push(SearchMatch {
+                        row,
+                        start_col,
+                        end_col: last_col + width,
+                    });
+                    index += needle.len();
+                } else {
+                    index += 1;
+                }
+            }
+        }
+        matches
     }
 
     pub(super) fn resize(&mut self, cols: usize, rows: usize) {

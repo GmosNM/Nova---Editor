@@ -10,6 +10,12 @@ pub(super) struct LspDiagnosticBridge {
     reported: HashMap<String, String>,
     auto_fix: HashMap<String, String>,
     pub(super) auto_fix_enabled: bool,
+    pub(super) auto_fix_cooldown_until: Option<Instant>,
+    synced_key: Option<String>,
+    synced_revision: u64,
+    cached_diagnostics: Vec<Diagnostic>,
+    cached_error_fingerprint: String,
+    cached_has_errors: bool,
 }
 
 impl Default for LspDiagnosticBridge {
@@ -18,6 +24,12 @@ impl Default for LspDiagnosticBridge {
             reported: HashMap::new(),
             auto_fix: HashMap::new(),
             auto_fix_enabled: true,
+            auto_fix_cooldown_until: None,
+            synced_key: None,
+            synced_revision: u64::MAX,
+            cached_diagnostics: Vec::new(),
+            cached_error_fingerprint: String::new(),
+            cached_has_errors: false,
         }
     }
 }
@@ -71,18 +83,33 @@ fn sorted_diagnostics(items: Vec<Diagnostic>) -> Vec<Diagnostic> {
     filtered
 }
 
+fn push_fingerprint_diagnostic(result: &mut String, diagnostic: &Diagnostic) {
+    result.push('\u{1f}');
+    result.push_str(&format!(
+        "{}:{}:{}:{}:{}",
+        diagnostic.severity,
+        diagnostic.line,
+        diagnostic.start,
+        diagnostic.end,
+        diagnostic.message.replace(['\r', '\n'], " ")
+    ));
+}
+
 fn fingerprint(key: &str, diagnostics: &[Diagnostic]) -> String {
     let mut result = String::from(key);
     for diagnostic in diagnostics {
-        result.push('\u{1f}');
-        result.push_str(&format!(
-            "{}:{}:{}:{}:{}",
-            diagnostic.severity,
-            diagnostic.line,
-            diagnostic.start,
-            diagnostic.end,
-            diagnostic.message.replace(['\r', '\n'], " ")
-        ));
+        push_fingerprint_diagnostic(&mut result, diagnostic);
+    }
+    result
+}
+
+fn error_fingerprint(key: &str, diagnostics: &[Diagnostic]) -> String {
+    let mut result = String::from(key);
+    for diagnostic in diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == 1)
+    {
+        push_fingerprint_diagnostic(&mut result, diagnostic);
     }
     result
 }
@@ -211,51 +238,83 @@ impl EditorApp {
     }
 
     pub(super) fn sync_lsp_diagnostics(&mut self) {
-        let diagnostics = self
-            .file
-            .as_deref()
-            .map(|path| self.lsp.diagnostics_for_path(path))
-            .unwrap_or_else(|| self.lsp.diagnostics().to_vec());
-        let diagnostics = sorted_diagnostics(diagnostics);
         let key = self.diagnostic_file_key();
         let label = self.diagnostic_file_label();
-        let shown_fingerprint = fingerprint(&key, &diagnostics);
-        let previous = self.lsp_diagnostics.reported.get(&key).cloned();
-        if previous.as_deref() != Some(shown_fingerprint.as_str()) {
-            let had_reported_problems = previous
+        let revision = self.lsp.diagnostic_revision();
+        let recomputed = self.lsp_diagnostics.synced_key.as_deref() != Some(key.as_str())
+            || self.lsp_diagnostics.synced_revision != revision;
+        if recomputed {
+            let diagnostics = self
+                .file
                 .as_deref()
-                .is_some_and(|previous| previous != key.as_str());
-            if !diagnostics.is_empty() {
-                let output =
-                    format_terminal_diagnostics(self.file.as_deref(), &label, &diagnostics);
-                self.terminal.emit_output(&output);
-            } else if had_reported_problems {
-                self.terminal.emit_output(&format!(
-                    "\r\n\x1b[32m[LSP] No problems reported in {label}\x1b[0m\r\n"
-                ));
+                .map(|path| self.lsp.diagnostics_for_path(path))
+                .unwrap_or_else(|| self.lsp.diagnostics().to_vec());
+            let diagnostics = sorted_diagnostics(diagnostics);
+            self.lsp_diagnostics.cached_has_errors =
+                diagnostics.iter().any(|diagnostic| diagnostic.severity == 1);
+            self.lsp_diagnostics.cached_error_fingerprint = if self.lsp_diagnostics.cached_has_errors
+            {
+                error_fingerprint(&key, &diagnostics)
+            } else {
+                String::new()
+            };
+            self.lsp_diagnostics.cached_diagnostics = diagnostics;
+            self.lsp_diagnostics.synced_key = Some(key.clone());
+            self.lsp_diagnostics.synced_revision = revision;
+        }
+        let diagnostics = std::mem::take(&mut self.lsp_diagnostics.cached_diagnostics);
+        self.sync_lsp_diagnostics_cached(&diagnostics, &key, &label, recomputed);
+        self.lsp_diagnostics.cached_diagnostics = diagnostics;
+    }
+
+    fn sync_lsp_diagnostics_cached(
+        &mut self,
+        diagnostics: &[Diagnostic],
+        key: &str,
+        label: &str,
+        recomputed: bool,
+    ) {
+        if recomputed {
+            let shown_fingerprint = fingerprint(key, diagnostics);
+            let previous = self.lsp_diagnostics.reported.get(key).cloned();
+            if previous.as_deref() != Some(shown_fingerprint.as_str()) {
+                let had_reported_problems = previous
+                    .as_deref()
+                    .is_some_and(|previous| previous != key);
+                if !diagnostics.is_empty() {
+                    let output =
+                        format_terminal_diagnostics(self.file.as_deref(), label, diagnostics);
+                    self.terminal.emit_output(&output);
+                } else if had_reported_problems {
+                    self.terminal.emit_output(&format!(
+                        "\r\n\x1b[32m[LSP] No problems reported in {label}\x1b[0m\r\n"
+                    ));
+                }
+                self.lsp_diagnostics
+                    .reported
+                    .insert(key.to_owned(), shown_fingerprint);
             }
-            self.lsp_diagnostics
-                .reported
-                .insert(key.clone(), shown_fingerprint);
         }
 
-        let errors: Vec<Diagnostic> = diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.severity == 1)
-            .cloned()
-            .collect();
-        if errors.is_empty() {
-            self.lsp_diagnostics.auto_fix.remove(&key);
+        if !self.lsp_diagnostics.cached_has_errors {
             return;
         }
         if !self.lsp_diagnostics.auto_fix_enabled {
             return;
         }
-        let error_fingerprint = fingerprint(&key, &errors);
+        if self
+            .lsp_diagnostics
+            .auto_fix_cooldown_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return;
+        }
+        self.lsp_diagnostics.auto_fix_cooldown_until = None;
+        let error_fingerprint = self.lsp_diagnostics.cached_error_fingerprint.clone();
         if self
             .lsp_diagnostics
             .auto_fix
-            .get(&key)
+            .get(key)
             .is_some_and(|attempted| attempted == &error_fingerprint)
         {
             return;
@@ -263,16 +322,22 @@ impl EditorApp {
         if !self.ai_can_auto_fix() {
             return;
         }
+        let errors: Vec<Diagnostic> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == 1)
+            .cloned()
+            .collect();
         self.lsp_diagnostics
             .auto_fix
-            .insert(key, error_fingerprint);
-        let question = build_lsp_fix_question(self.file.as_deref(), &label, &errors);
+            .insert(key.to_owned(), error_fingerprint);
+        let question = build_lsp_fix_question(self.file.as_deref(), label, &errors);
         let display = format!(
             "Fix {} LSP error(s) automatically in {label}",
             errors.len()
         );
-        self.ai_chat.open = true;
-        if !self.submit_ai_request(&question, &display, false) {
+        if self.submit_ai_request(&question, &display, false) {
+            self.ai_chat.pending_from_lsp = true;
+        } else {
             let reason = self.status.clone();
             self.ai_chat_message(format!("Could not start automatic LSP fix: {reason}"));
         }
