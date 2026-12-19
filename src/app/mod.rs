@@ -1,0 +1,974 @@
+mod ai;
+mod ai_validation;
+mod application;
+mod commands;
+mod dialogs;
+mod editing;
+mod explorer;
+mod files;
+mod git;
+mod input;
+mod input_helpers;
+mod layout;
+mod lsp_actions;
+mod lsp_diagnostics;
+mod pickers;
+mod render_helpers;
+mod replace_in_files;
+mod split;
+mod storage;
+mod text_helpers;
+mod ui_helpers;
+mod view;
+mod windows;
+
+#[cfg(test)]
+mod benchmarks;
+#[cfg(test)]
+mod tests;
+
+use self::editing::clamp_document_cursor;
+use self::lsp_actions::RenamePreview;
+use self::explorer::ExplorerState;
+pub(crate) use self::render_helpers::highlight_color;
+use self::{
+    input_helpers::*, render_helpers::*, storage::*, text_helpers::*, ui_helpers::*, windows::*,
+};
+pub(crate) use self::ui_helpers::add_text_edit_context_menu;
+
+use std::{
+    cell::RefCell,
+    env, fs,
+    fs::OpenOptions,
+    io::{self, Write},
+    ops::{Deref, DerefMut},
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    ptr::null_mut,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver},
+    },
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, Event, FontId, Key, Pos2, Rect, RichText, Sense, Stroke,
+    Vec2,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+use windows_sys::Win32::UI::{
+    Controls::Dialogs::{
+        CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST,
+        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    },
+    WindowsAndMessaging::{MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW},
+};
+
+use crate::{lsp, markdown, search, settings, syntax, tabs, terminal, workspace};
+
+use lsp::{Diagnostic, LspClient, LspStatus, Position as LspPosition};
+use search::SearchState;
+use settings::{EditorConfig, SessionDocument, SessionState, ThemeChoice};
+use syntax::{HighlightKind, HighlightSpan, SyntaxCacheUpdate, SyntaxHighlighter};
+use tabs::{CursorPosition, Document, Mode, Pending, Snapshot, TabManager};
+use terminal::Terminal;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+use workspace::{FileSearchResult, Workspace, WorkspaceEntry};
+
+const BG: Color32 = Color32::from_rgb(15, 17, 23);
+const PANEL: Color32 = Color32::from_rgb(22, 25, 34);
+const SURFACE: Color32 = Color32::from_rgb(28, 32, 43);
+const BORDER: Color32 = Color32::from_rgb(43, 48, 62);
+const TEXT: Color32 = Color32::from_rgb(215, 220, 232);
+const MUTED: Color32 = Color32::from_rgb(112, 122, 145);
+const ACCENT: Color32 = Color32::from_rgb(120, 190, 255);
+const INSERT: Color32 = Color32::from_rgb(142, 220, 170);
+const KEYWORD: Color32 = Color32::from_rgb(198, 155, 255);
+const STRING: Color32 = Color32::from_rgb(215, 180, 125);
+const COMMENT: Color32 = Color32::from_rgb(115, 145, 125);
+const NUMBER: Color32 = Color32::from_rgb(235, 190, 125);
+const TYPE: Color32 = Color32::from_rgb(130, 205, 220);
+const SELECTION: Color32 = Color32::from_rgb(54, 75, 105);
+const SEARCH_MATCH: Color32 = Color32::from_rgb(105, 78, 35);
+const SEARCH_CURRENT_MATCH: Color32 = Color32::from_rgb(150, 100, 30);
+#[cfg(test)]
+const CHAR_WIDTH: f32 = 9.6;
+const LINE_HEIGHT: f32 = 21.0;
+const WHEEL_SCROLL_MULTIPLIER: f32 = 3.0;
+const GUTTER_WIDTH: f32 = 58.0;
+const MAX_UNDO_HISTORY_BYTES: usize = 32 * 1024 * 1024;
+static NEXT_ATOMIC_SAVE_ID: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub(crate) bg: Color32,
+    pub(crate) panel: Color32,
+    pub(crate) surface: Color32,
+    pub(crate) border: Color32,
+    pub(crate) text: Color32,
+    pub(crate) muted: Color32,
+    pub(crate) accent: Color32,
+    pub(crate) insert: Color32,
+    pub(crate) keyword: Color32,
+    pub(crate) string: Color32,
+    pub(crate) comment: Color32,
+    pub(crate) number: Color32,
+    pub(crate) type_color: Color32,
+    pub(crate) selection: Color32,
+    pub(crate) search_match: Color32,
+    pub(crate) search_current: Color32,
+    pub(crate) bracket_match: Color32,
+}
+
+#[derive(Clone, Copy)]
+struct WrappedLine {
+    row: usize,
+    start_col: usize,
+    end_col: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FunctionFold {
+    start: usize,
+    end: usize,
+}
+
+#[derive(Clone)]
+struct WrappedLinesCache {
+    viewport_width: f32,
+    char_width: f32,
+    word_wrap: bool,
+    lines: Rc<[WrappedLine]>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SyntaxStats {
+    pub(crate) parsed_documents: usize,
+    pub(crate) in_flight: usize,
+    pub(crate) cache_hits: usize,
+    pub(crate) last_parse_ms: f64,
+    pub(crate) skipped_large_documents: usize,
+}
+
+pub(crate) fn palette_for(theme: ThemeChoice) -> Palette {
+    match theme {
+        ThemeChoice::Dark => Palette {
+            bg: BG,
+            panel: PANEL,
+            surface: SURFACE,
+            border: BORDER,
+            text: TEXT,
+            muted: MUTED,
+            accent: ACCENT,
+            insert: INSERT,
+            keyword: KEYWORD,
+            string: STRING,
+            comment: COMMENT,
+            number: NUMBER,
+            type_color: TYPE,
+            selection: SELECTION,
+            search_match: SEARCH_MATCH,
+            search_current: SEARCH_CURRENT_MATCH,
+            bracket_match: Color32::from_rgb(70, 95, 125),
+        },
+        ThemeChoice::Light => Palette {
+            bg: Color32::from_rgb(250, 251, 253),
+            panel: Color32::from_rgb(238, 241, 247),
+            surface: Color32::from_rgb(229, 234, 243),
+            border: Color32::from_rgb(197, 205, 218),
+            text: Color32::from_rgb(37, 43, 55),
+            muted: Color32::from_rgb(102, 111, 129),
+            accent: Color32::from_rgb(35, 105, 185),
+            insert: Color32::from_rgb(35, 135, 85),
+            keyword: Color32::from_rgb(125, 58, 160),
+            string: Color32::from_rgb(150, 90, 30),
+            comment: Color32::from_rgb(76, 125, 85),
+            number: Color32::from_rgb(160, 95, 25),
+            type_color: Color32::from_rgb(30, 115, 135),
+            selection: Color32::from_rgb(194, 215, 245),
+            search_match: Color32::from_rgb(255, 227, 155),
+            search_current: Color32::from_rgb(250, 192, 88),
+            bracket_match: Color32::from_rgb(190, 215, 242),
+        },
+    }
+}
+
+struct EditorApp {
+    tabs: TabManager,
+    workspace: Workspace,
+    explorer: ExplorerState,
+    terminal: Terminal,
+    focus_initialized: bool,
+    force_quit: bool,
+    welcome_open: bool,
+    close_tab_pending: Option<String>,
+    markdown_preview: bool,
+    split: Option<split::SplitState>,
+    search: SearchState,
+    lsp: LspClient,
+    completion_index: usize,
+    completion_view_index: Option<usize>,
+    editor_focus_pending: bool,
+    editor_widget_id: Option<egui::Id>,
+    mouse_hover_target: Option<CursorPosition>,
+    mouse_hover_started_at: Option<f64>,
+    mouse_hover_requested: bool,
+    mouse_hover_suppressed_until_pointer_moves: bool,
+    hover_popup_rect: Option<Rect>,
+    hover_popup_anchor: Option<Pos2>,
+    hover_popup_offset: Vec2,
+    hover_popup_max_offset: Vec2,
+    syntax_highlighter: SyntaxHighlighter,
+    syntax_spans: Vec<Vec<HighlightSpan>>,
+    syntax_dirty: bool,
+    syntax_cache_receiver: Option<Receiver<SyntaxCacheUpdate>>,
+    syntax_cache_in_flight: bool,
+    syntax_stats: SyntaxStats,
+    syntax_refresh_ready: Option<Instant>,
+    routed_editor_keys_this_pass: bool,
+    routed_enter_this_pass: bool,
+    cursor_follow_pending: bool,
+    split_render_side: Option<bool>,
+    split_picker_pending: bool,
+    split_render_frame: bool,
+    split_render_inactive: bool,
+    function_folds: Vec<FunctionFold>,
+    wrapped_lines_cache: RefCell<Option<WrappedLinesCache>>,
+    config: EditorConfig,
+    config_dir: Option<PathBuf>,
+    palette: Palette,
+    last_autosave: Instant,
+    quick_open_open: bool,
+    quick_open_query: String,
+    quick_open_files: Vec<PathBuf>,
+    quick_open_index: usize,
+    quick_open_focus_pending: bool,
+    quick_open_job: Option<pickers::SearchJob<Vec<PathBuf>>>,
+    find_files_open: bool,
+    find_files_query: String,
+    find_file_results: Vec<FileSearchResult>,
+    find_files_focus_pending: bool,
+    find_files_job: Option<pickers::SearchJob<Vec<FileSearchResult>>>,
+    replace_files_job: Option<pickers::SearchJob<replace_in_files::ReplacePreview>>,
+    replace_files: replace_in_files::ReplaceFilesState,
+    git_panel: git::GitPanel,
+    git_overview: git::GitOverview,
+    git_push: git::PushState,
+    commands: commands::CommandPalette,
+    rename_open: bool,
+    rename_name: String,
+    rename_focus_pending: bool,
+    rename_position: lsp::Position,
+    rename_path: Option<PathBuf>,
+    rename_snapshot: Option<Vec<(Option<PathBuf>, String)>>,
+    references_open: bool,
+    references: Vec<lsp::Location>,
+    replace_text: String,
+    goto_open: bool,
+    open_folder_open: bool,
+    open_folder_focus: bool,
+    open_folder_path: String,
+    goto_line: String,
+    goto_focus: bool,
+    settings_open: bool,
+    settings_draft: EditorConfig,
+    recent_open: bool,
+    recent_files: Vec<PathBuf>,
+    recent_workspaces: Vec<PathBuf>,
+    diagnostics_open: bool,
+    action_snapshot: Option<Vec<(Option<PathBuf>, String)>>,
+    quick_fixes: Vec<lsp::CodeAction>,
+    quick_fixes_open: bool,
+    symbols_open: bool,
+    symbols_workspace: bool,
+    symbols_query: String,
+    symbols: Vec<lsp::SymbolItem>,
+    symbols_focus_pending: bool,
+    symbols_sent_query: String,
+    rename_preview: Option<RenamePreview>,
+    lsp_setup_open: bool,
+    word_wrap: bool,
+    ai_chat: ai::AiChatState,
+    lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge,
+}
+
+impl Deref for EditorApp {
+    type Target = Document;
+
+    fn deref(&self) -> &Self::Target {
+        self.tabs.active()
+    }
+}
+
+impl DerefMut for EditorApp {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.tabs.active_mut()
+    }
+}
+
+impl EditorApp {
+    pub(super) fn invalidate_wrapped_lines_cache(&mut self) {
+        self.wrapped_lines_cache.get_mut().take();
+    }
+
+    fn editor_font_size(&self) -> f32 {
+        self.config.font_size.clamp(10.0, 19.0)
+    }
+
+    fn editor_char_width(&self) -> f32 {
+        self.editor_font_size() * 0.6
+    }
+
+    fn editor_line_height(&self) -> f32 {
+        self.editor_font_size() * 1.3125
+    }
+
+    #[cfg(test)]
+    fn new(file: Option<PathBuf>, content: String, status: String) -> Self {
+        Self::new_with_config(file, content, status, EditorConfig::default(), None)
+    }
+
+    fn new_with_config(
+        file: Option<PathBuf>,
+        content: String,
+        status: String,
+        config: EditorConfig,
+        config_dir: Option<PathBuf>,
+    ) -> Self {
+        let palette = palette_for(config.theme);
+        Self {
+            tabs: TabManager::new(Document::new(file, content, status)),
+            workspace: Workspace::default(),
+            explorer: ExplorerState::default(),
+            terminal: Terminal::with_config(config.terminal.clone()),
+            focus_initialized: false,
+            force_quit: false,
+            welcome_open: false,
+            close_tab_pending: None,
+            markdown_preview: false,
+            split: None,
+            search: SearchState::default(),
+            lsp: LspClient::default(),
+            completion_index: 0,
+            completion_view_index: None,
+            editor_focus_pending: false,
+            editor_widget_id: None,
+            mouse_hover_target: None,
+            mouse_hover_started_at: None,
+            mouse_hover_requested: false,
+            mouse_hover_suppressed_until_pointer_moves: false,
+            hover_popup_rect: None,
+            hover_popup_anchor: None,
+            hover_popup_offset: Vec2::ZERO,
+            hover_popup_max_offset: Vec2::ZERO,
+            syntax_highlighter: SyntaxHighlighter::default(),
+            syntax_spans: Vec::new(),
+            syntax_dirty: true,
+            syntax_cache_receiver: None,
+            syntax_cache_in_flight: false,
+            syntax_stats: SyntaxStats::default(),
+            syntax_refresh_ready: None,
+            routed_editor_keys_this_pass: false,
+            routed_enter_this_pass: false,
+            cursor_follow_pending: false,
+            split_render_side: None,
+            split_picker_pending: false,
+            split_render_frame: false,
+            split_render_inactive: false,
+            function_folds: Vec::new(),
+            wrapped_lines_cache: RefCell::new(None),
+            word_wrap: config.word_wrap,
+            config: config.clone(),
+            config_dir,
+            palette,
+            last_autosave: Instant::now(),
+            quick_open_open: false,
+            quick_open_query: String::new(),
+            quick_open_files: Vec::new(),
+            quick_open_index: 0,
+            quick_open_focus_pending: false,
+            quick_open_job: None,
+            find_files_open: false,
+            find_files_query: String::new(),
+            find_file_results: Vec::new(),
+            find_files_focus_pending: false,
+            find_files_job: None,
+            replace_files_job: None,
+            replace_files: replace_in_files::ReplaceFilesState::default(),
+            git_panel: git::GitPanel::default(),
+            git_overview: git::GitOverview::default(),
+            git_push: git::PushState::default(),
+            commands: commands::CommandPalette::default(),
+            rename_open: false,
+            rename_name: String::new(),
+            rename_focus_pending: false,
+            rename_position: lsp::Position::default(),
+            rename_path: None,
+            rename_snapshot: None,
+            references_open: false,
+            references: Vec::new(),
+            replace_text: String::new(),
+            goto_open: false,
+            open_folder_open: false,
+            open_folder_focus: false,
+            open_folder_path: String::new(),
+            goto_line: String::new(),
+            goto_focus: false,
+            settings_open: false,
+            settings_draft: config.clone(),
+            recent_open: false,
+            recent_files: Vec::new(),
+            recent_workspaces: Vec::new(),
+            diagnostics_open: false,
+            action_snapshot: None,
+            quick_fixes: Vec::new(),
+            quick_fixes_open: false,
+            symbols_open: false,
+            symbols_workspace: false,
+            symbols_query: String::new(),
+            symbols: Vec::new(),
+            symbols_focus_pending: false,
+            symbols_sent_query: String::new(),
+            rename_preview: None,
+            lsp_setup_open: false,
+            ai_chat: ai::AiChatState::default(),
+            lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge::default(),
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        self.snapshot_with_size(self.snapshot_memory_bytes())
+    }
+
+    fn snapshot_memory_bytes(&self) -> usize {
+        self.lines.iter().map(String::capacity).sum::<usize>()
+            + self.lines.len() * std::mem::size_of::<String>()
+    }
+
+    fn snapshot_with_size(&self, memory_bytes: usize) -> Snapshot {
+        Snapshot {
+            lines: Arc::from(self.lines.clone()),
+            row: self.row,
+            col: self.col,
+            memory_bytes,
+        }
+    }
+
+    fn record_undo(&mut self) {
+        if self.mode == Mode::Insert && self.undo_group_active {
+            return;
+        }
+        let memory_bytes = self.snapshot_memory_bytes();
+        self.clear_redo_history();
+        if memory_bytes > MAX_UNDO_HISTORY_BYTES {
+            self.undo_group_active = self.mode == Mode::Insert;
+            self.status =
+                "Undo history uses bounded incremental memory for large buffers".to_owned();
+        }
+        let snapshot = self.snapshot_with_size(memory_bytes);
+        self.undo.push(snapshot);
+        self.history_bytes += memory_bytes;
+        if self.mode == Mode::Insert {
+            self.undo_group_active = true;
+        }
+        if self.undo.len() > 200 {
+            let removed = self.undo.remove(0);
+            self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
+        }
+        self.trim_history();
+    }
+
+    fn clear_redo_history(&mut self) {
+        let redo_bytes = self
+            .redo
+            .iter()
+            .map(|snapshot| snapshot.memory_bytes)
+            .sum::<usize>();
+        self.history_bytes = self.history_bytes.saturating_sub(redo_bytes);
+        self.redo.clear();
+    }
+
+    fn store_history_snapshot(&mut self, snapshot: Snapshot, store_in_undo: bool) {
+        self.history_bytes += snapshot.memory_bytes;
+        let stack = if store_in_undo {
+            &mut self.undo
+        } else {
+            &mut self.redo
+        };
+        stack.push(snapshot);
+        if stack.len() > 200 {
+            let removed = stack.remove(0);
+            self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
+        }
+        self.trim_history();
+    }
+
+    fn trim_history(&mut self) {
+        let undo_extra = self.undo.len().saturating_sub(200);
+        for _ in 0..undo_extra {
+            if let Some(removed) = self.undo.first().cloned() {
+                self.undo.remove(0);
+                self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
+            }
+        }
+        let redo_extra = self.redo.len().saturating_sub(200);
+        for _ in 0..redo_extra {
+            if let Some(removed) = self.redo.first().cloned() {
+                self.redo.remove(0);
+                self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
+            }
+        }
+    }
+
+    fn changed(&mut self) {
+        self.modified = true;
+        self.syntax_dirty = true;
+        self.syntax_refresh_ready = Some(Instant::now() + Duration::from_millis(24));
+        self.folded_functions.clear();
+        self.invalidate_wrapped_lines_cache();
+        if self.search.open {
+            self.search.refresh(&self.tabs.active().lines);
+        }
+        if self.lsp.has_active_document() {
+            let text = self.lines.join("\n");
+            self.lsp.change_document(&text);
+        }
+        self.lsp.close_completion();
+        self.dismiss_mouse_hover_until_pointer_moves();
+        self.lsp.clear_signature_help();
+    }
+
+    fn open_search(&mut self) {
+        self.lsp.close_completion();
+        let document = self.tabs.active();
+        let cursor = CursorPosition {
+            row: document.row,
+            col: document.col,
+        };
+        let target = self.search.open(&document.lines, cursor);
+        self.focus_initialized = true;
+        self.move_to_search_match(target);
+    }
+
+    fn close_search(&mut self) {
+        self.search.close();
+        self.focus_initialized = false;
+    }
+
+    fn toggle_terminal(&mut self) {
+        self.terminal.toggle();
+        if self.terminal.open {
+            self.close_search();
+        } else {
+            self.focus_initialized = false;
+        }
+    }
+
+    fn sync_lsp_document(&mut self) {
+        self.reset_mouse_hover();
+        if let Some(path) = self.file.clone() {
+            let source = self.lines.join("\n");
+            let workspace_root = self.workspace.root().map(Path::to_path_buf);
+            let configuration = lsp::resolve_lsp_configuration(
+                workspace_root.as_deref(),
+                Some(path.as_path()),
+                &self.config,
+            );
+            self.lsp
+                .open_document(&path, workspace_root.as_deref(), &source, &configuration);
+        } else {
+            self.lsp.deactivate_document();
+        }
+    }
+
+    fn lsp_cursor_position(&self) -> LspPosition {
+        self.lsp_position_at(self.cursor_position())
+    }
+
+    fn lsp_position_at(&self, cursor: CursorPosition) -> LspPosition {
+        let character = self.lines[cursor.row]
+            .chars()
+            .take(cursor.col)
+            .map(char::len_utf16)
+            .sum::<usize>();
+        LspPosition {
+            line: cursor.row as u32,
+            character: character as u32,
+        }
+    }
+
+    fn reset_mouse_hover(&mut self) {
+        self.mouse_hover_target = None;
+        self.mouse_hover_started_at = None;
+        self.mouse_hover_requested = false;
+        self.hover_popup_rect = None;
+        self.hover_popup_anchor = None;
+        self.hover_popup_offset = Vec2::ZERO;
+        self.hover_popup_max_offset = Vec2::ZERO;
+        self.lsp.clear_hover();
+    }
+
+    fn dismiss_mouse_hover_until_pointer_moves(&mut self) {
+        self.reset_mouse_hover();
+        self.mouse_hover_suppressed_until_pointer_moves = true;
+    }
+
+    fn update_mouse_hover(
+        &mut self,
+        target: Option<CursorPosition>,
+        anchor: Option<Pos2>,
+        time: f64,
+    ) {
+        let (target, anchor) = if self.mouse_hover_suppressed_until_pointer_moves {
+            (None, None)
+        } else {
+            (target, anchor)
+        };
+        if self.mouse_hover_target != target {
+            self.mouse_hover_target = target;
+            self.mouse_hover_started_at = target.map(|_| time);
+            self.mouse_hover_requested = false;
+            self.hover_popup_anchor = target.and(anchor);
+            self.hover_popup_offset = Vec2::ZERO;
+            self.hover_popup_max_offset = Vec2::ZERO;
+            self.lsp.clear_hover();
+        }
+
+        let Some(target) = target else {
+            return;
+        };
+        if !self.mouse_hover_requested
+            && self
+                .mouse_hover_started_at
+                .is_some_and(|started_at| time - started_at >= 0.45)
+        {
+            self.lsp.request_hover_details(self.lsp_position_at(target));
+            self.mouse_hover_requested = true;
+        }
+    }
+
+    fn route_editor_keys_before_controls(&mut self, ctx: &egui::Context) {
+        self.routed_editor_keys_this_pass = false;
+        self.routed_enter_this_pass = false;
+        if self.search.open
+            || self.reviewing_ai_change()
+            || self.close_tab_pending.is_some()
+            || (self.markdown_preview && self.is_markdown())
+            || self.explorer.has_keyboard_focus(ctx)
+            || self.welcome_open
+            || self.explorer.operation_open()
+            || self.search.input_focused
+            || self.terminal.input_focused
+            || self.ai_chat.input_focused
+            || self.quick_open_open
+            || self.find_files_open
+            || self.rename_open
+            || self.references_open
+            || self.goto_open
+            || self.open_folder_open
+            || self.settings_open
+            || self.recent_open
+            || self.diagnostics_open
+            || self.quick_fixes_open
+            || self.symbols_open
+            || self.rename_preview.is_some()
+            || self.lsp_setup_open
+            || self.commands.open
+            || self.git_panel.open
+            || self.git_push_confirmation_open()
+            || shortcut_pressed(ctx, &self.config.keys.command_palette)
+            || shortcut_pressed(ctx, &self.config.keys.project_run)
+            || shortcut_pressed(ctx, &self.config.keys.project_test)
+        {
+            return;
+        }
+
+        let insert_mode = self.mode == Mode::Insert;
+        let selection_mode = self.selection_range().is_some() || self.mode == Mode::VisualLine;
+        let pointer_pos = ctx.input(|input| input.pointer.hover_pos());
+        let hover_popup_hovered = self.lsp.hover().is_some()
+            && self
+                .hover_popup_rect
+                .is_some_and(|rect| pointer_pos.is_some_and(|pos| rect.contains(pos)));
+        let editor_key_events = ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if matches!(
+                        *key,
+                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
+                    ) || (insert_mode
+                        && !(*key == Key::Tab && modifiers.ctrl)
+                        && matches!(
+                            *key,
+                            Key::Tab
+                                | Key::Enter
+                                | Key::Escape
+                                | Key::Backspace
+                                | Key::Delete
+                                | Key::Home
+                                | Key::End
+                                | Key::Space
+                        ))
+                        || (selection_mode && *key == Key::Tab && !modifiers.ctrl) =>
+                    {
+                        Some((*key, *modifiers))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        for (key, modifiers) in editor_key_events {
+            let count = ctx.input_mut(|input| input.count_and_consume_key(modifiers, key));
+            if count > 0 {
+                self.routed_editor_keys_this_pass = true;
+                if key == Key::Enter {
+                    self.routed_enter_this_pass = true;
+                }
+            }
+            let repeats = if matches!(
+                key,
+                Key::ArrowLeft
+                    | Key::ArrowRight
+                    | Key::ArrowUp
+                    | Key::ArrowDown
+                    | Key::Backspace
+                    | Key::Delete
+            ) {
+                count
+            } else if count > 0 {
+                1
+            } else {
+                0
+            };
+            if hover_popup_hovered && self.mode != Mode::Insert && count > 0 && is_arrow_key(key) {
+                for _ in 0..repeats {
+                    if let Some(offset) = scroll_offset_for_key(
+                        self.hover_popup_offset,
+                        self.hover_popup_max_offset,
+                        key,
+                    ) {
+                        self.hover_popup_offset = offset;
+                    }
+                }
+            } else {
+                let cursor_before = self.cursor_position();
+                for _ in 0..repeats {
+                    self.handle_key(key, modifiers, ctx);
+                    self.reveal_folded_cursor();
+                }
+                if cursor_before != self.cursor_position() {
+                    self.cursor_follow_pending = true;
+                }
+            }
+            if count > 0 && !(hover_popup_hovered && is_arrow_key(key)) {
+                self.editor_focus_pending = true;
+            }
+        }
+    }
+
+    fn set_search_query(&mut self, query: String) {
+        let document = self.tabs.active();
+        let cursor = CursorPosition {
+            row: document.row,
+            col: document.col,
+        };
+        let target = self.search.set_query(query, &document.lines, cursor);
+        self.move_to_search_match(target);
+    }
+
+    fn refresh_search_options(&mut self) {
+        let document = self.tabs.active();
+        let cursor = CursorPosition {
+            row: document.row,
+            col: document.col,
+        };
+        self.search.current = None;
+        self.search.refresh(&document.lines);
+        let target = self.search.navigate(cursor, false);
+        self.move_to_search_match(target);
+    }
+
+    fn reset_search_for_active_document(&mut self) {
+        self.invalidate_wrapped_lines_cache();
+        let document = self.tabs.active();
+        let cursor = CursorPosition {
+            row: document.row,
+            col: document.col,
+        };
+        let target = self.search.reset_for_document(&document.lines, cursor);
+        self.syntax_dirty = true;
+        self.move_to_search_match(target);
+        self.sync_lsp_document();
+    }
+
+    fn navigate_search(&mut self, backwards: bool) {
+        let document = self.tabs.active();
+        let cursor = CursorPosition {
+            row: document.row,
+            col: document.col,
+        };
+        let target = self.search.navigate(cursor, backwards);
+        self.move_to_search_match(target);
+    }
+
+    fn move_to_search_match(&mut self, target: Option<CursorPosition>) {
+        if let Some(target) = target {
+            self.row = target.row;
+            self.col = target.col;
+            self.selection_anchor = None;
+        }
+    }
+}
+
+pub(crate) fn run() -> eframe::Result {
+    install_panic_reporter();
+    let startup_path = env::args().nth(1).map(PathBuf::from);
+    let restore_on_startup = startup_path.is_none();
+    let (config_dir, config, config_error) = match app_data_directory() {
+        Ok(directory) => match load_editor_config(&directory) {
+            Ok(config) => (Some(directory), config, None),
+            Err(error) => (
+                Some(directory),
+                EditorConfig::default(),
+                Some(error.to_string()),
+            ),
+        },
+        Err(error) => (None, EditorConfig::default(), Some(error.to_string())),
+    };
+    let (file, content, status, workspace_path) = match startup_path {
+        Some(path) if path.is_dir() => (
+            None,
+            String::new(),
+            format!("Workspace: {}", path.display()),
+            Some(path),
+        ),
+        Some(path) => match fs::read_to_string(&path) {
+            Ok(content) => match fs::canonicalize(&path) {
+                Ok(canonical_path) => (
+                    Some(canonical_path),
+                    content,
+                    format!("Opened {}", path.display()),
+                    None,
+                ),
+                Err(error) => (
+                    None,
+                    String::new(),
+                    format!("Could not resolve {}: {error}", path.display()),
+                    None,
+                ),
+            },
+            Err(error) => (
+                None,
+                String::new(),
+                format!("Could not open {}: {error}", path.display()),
+                None,
+            ),
+        },
+        None => (
+            None,
+            String::new(),
+            "Welcome — press i to insert, : for commands".to_owned(),
+            None,
+        ),
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Nova")
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([720.0, 480.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Nova",
+        options,
+        Box::new(move |creation_context| {
+            let palette = palette_for(config.theme);
+            let mut visuals = match config.theme {
+                ThemeChoice::Dark => egui::Visuals::dark(),
+                ThemeChoice::Light => egui::Visuals::light(),
+            };
+            visuals.panel_fill = palette.panel;
+            visuals.window_fill = palette.panel;
+            visuals.extreme_bg_color = palette.bg;
+            visuals.widgets.noninteractive.bg_fill = palette.panel;
+            visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.border);
+            visuals.widgets.inactive.bg_fill = palette.surface;
+            visuals.widgets.hovered.bg_fill = palette.surface.gamma_multiply(1.12);
+            visuals.widgets.active.bg_fill = palette.surface.gamma_multiply(0.9);
+            visuals.widgets.inactive.weak_bg_fill = palette.surface;
+            visuals.widgets.hovered.weak_bg_fill = palette.surface.gamma_multiply(1.12);
+            visuals.widgets.active.weak_bg_fill = palette.surface.gamma_multiply(0.9);
+            for widget in [
+                &mut visuals.widgets.noninteractive,
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+                &mut visuals.widgets.open,
+            ] {
+                widget.corner_radius = egui::CornerRadius::same(6);
+                widget.bg_stroke = egui::Stroke::new(1.0, palette.border);
+            }
+            creation_context.egui_ctx.set_visuals(visuals);
+            let egui_theme = match config.theme {
+                ThemeChoice::Dark => egui::Theme::Dark,
+                ThemeChoice::Light => egui::Theme::Light,
+            };
+            creation_context.egui_ctx.style_mut_of(egui_theme, |style| {
+                style.spacing.item_spacing = egui::Vec2::new(8.0, 6.0);
+                style.spacing.button_padding = egui::Vec2::new(10.0, 6.0);
+                style.spacing.window_margin = egui::Margin::same(10);
+                style.spacing.menu_margin = egui::Margin::same(6);
+                style.spacing.interact_size.y = 30.0;
+            });
+            let mut app = EditorApp::new_with_config(
+                file,
+                content,
+                config_error.as_ref().map_or_else(
+                    || status.clone(),
+                    |error| format!("{status} | Settings: {error}"),
+                ),
+                config,
+                config_dir,
+            );
+            app.welcome_open = !app.config.onboarding_complete;
+            let font_error = configure_windows_fonts(&creation_context.egui_ctx).err();
+            app.lsp
+                .set_repaint_context(creation_context.egui_ctx.clone());
+            if let Some(path) = workspace_path {
+                match app.workspace.open(&path) {
+                    Ok(()) => {
+                        app.tabs.hide_active_pristine_untitled();
+                        if let Err(error) = app.terminal.set_working_directory(&path) {
+                            app.status =
+                                format!("Workspace opened, but terminal directory failed: {error}");
+                        }
+                    }
+                    Err(error) => {
+                        app.status = format!("Could not open workspace: {error}");
+                    }
+                }
+            } else if restore_on_startup {
+                app.restore_session();
+            }
+            app.sync_terminal_working_directory();
+            app.sync_lsp_document();
+            if let Some(error) = font_error {
+                app.status = format!("{} | {error}", app.status);
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

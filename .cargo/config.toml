@@ -1,0 +1,6 @@
+[env]
+TSLP_LANGUAGES = "bash,c,cpp,csharp,css,dart,go,html,java,javascript,json,kotlin,markdown,php,python,ruby,rust,sql,swift,toml,tsx,typescript,yaml"
+TSLP_LINK_MODE = "static"
+
+[build]
+incremental = true

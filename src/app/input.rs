@@ -1,0 +1,403 @@
+use super::*;
+
+impl EditorApp {
+    pub(super) fn handle_key(&mut self, key: Key, modifiers: egui::Modifiers, ctx: &egui::Context) {
+        if shortcut_matches(key, modifiers, &self.config.keys.toggle_wrap) {
+            self.word_wrap = !self.word_wrap;
+            self.config.word_wrap = self.word_wrap;
+            self.scroll_row = 0;
+            self.scroll_col = 0;
+            if let Some(directory) = self.config_dir.as_deref()
+                && let Err(error) = save_editor_config(directory, &self.config)
+            {
+                self.status = format!("Could not save settings: {error}");
+            }
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.toggle_comment) {
+            self.toggle_comment();
+            return;
+        }
+        if key == Key::A && modifiers.ctrl && !modifiers.alt && !modifiers.shift {
+            self.select_all();
+            return;
+        }
+        if key == Key::C && modifiers.ctrl && modifiers.shift {
+            if let Some(text) = self.selected_text() {
+                ctx.copy_text(text);
+            }
+            return;
+        }
+        if key == Key::V && modifiers.ctrl && modifiers.shift {
+            self.editor_focus_pending = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            return;
+        }
+        if key == Key::Tab
+            && (self.selection_range().is_some() || self.mode == Mode::VisualLine)
+            && !modifiers.ctrl
+        {
+            self.change_selected_indent(modifiers.shift);
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.signature_help) {
+            self.lsp.request_signature_help(self.lsp_cursor_position());
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.completion) {
+            self.request_lsp_completion();
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.hover) {
+            self.lsp.request_hover(self.lsp_cursor_position());
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.definition) {
+            self.lsp.request_definition(self.lsp_cursor_position());
+            return;
+        }
+        if modifiers.ctrl && modifiers.shift && !modifiers.alt && key == Key::M {
+            self.open_document_symbols();
+            return;
+        }
+        if modifiers.ctrl && !modifiers.shift && !modifiers.alt && key == Key::T {
+            self.open_workspace_symbols();
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.rename_symbol) {
+            self.open_rename();
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.find_references) {
+            if self.lsp.request_references(self.lsp_cursor_position()) {
+                self.status = "Finding references...".to_owned();
+            } else {
+                self.status = "Find references requires an active language server".to_owned();
+            }
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.format_document) {
+            self.request_editor_action(true);
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.quick_fix) {
+            self.request_editor_action(false);
+            return;
+        }
+        if modifiers.ctrl
+            && modifiers.alt
+            && !modifiers.shift
+            && matches!(key, Key::ArrowDown | Key::ArrowUp)
+        {
+            self.add_cursor_vertical(if key == Key::ArrowDown { 1 } else { -1 });
+            self.status = format!(
+                "{} cursor{}",
+                self.extra_cursors.len() + 1,
+                if self.extra_cursors.is_empty() { "" } else { "s" }
+            );
+            return;
+        }
+        if modifiers.ctrl && modifiers.shift && !modifiers.alt && key == Key::D {
+            self.duplicate_lines(true);
+            return;
+        }
+        if modifiers.alt
+            && !modifiers.ctrl
+            && !modifiers.shift
+            && matches!(key, Key::ArrowDown | Key::ArrowUp)
+        {
+            self.move_selected_lines(if key == Key::ArrowDown { 1 } else { -1 });
+            return;
+        }
+        if self.lsp.completion_open() {
+            let count = self.lsp.completions().len();
+            match key {
+                Key::ArrowDown if count > 0 => {
+                    self.completion_index =
+                        next_completion_index(self.completion_index, count, true);
+                    return;
+                }
+                Key::ArrowUp if count > 0 => {
+                    self.completion_index =
+                        next_completion_index(self.completion_index, count, false);
+                    return;
+                }
+                Key::Enter | Key::Tab if !modifiers.ctrl && count > 0 => {
+                    self.apply_lsp_completion(self.completion_index.min(count - 1));
+                    return;
+                }
+                Key::Escape => {
+                    self.lsp.close_completion();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if key == Key::Escape && self.lsp.signature_help_active() {
+            self.lsp.clear_signature_help();
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.search) {
+            self.open_search();
+            return;
+        }
+        if modifiers.ctrl && key == Key::Tab {
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.undo) {
+            self.undo();
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.config.keys.redo) {
+            self.redo();
+            return;
+        }
+
+        match self.mode {
+            Mode::Command => match key {
+                Key::Escape => {
+                    self.mode = Mode::Normal;
+                    self.command.clear();
+                }
+                Key::Backspace => {
+                    self.command.pop();
+                }
+                Key::Enter => self.run_command(ctx),
+                _ => {}
+            },
+            Mode::Insert => match key {
+                Key::Escape => {
+                    if self.config.vim_mode {
+                        self.mode = Mode::Normal;
+                    }
+                    self.clear_extra_cursors();
+                    self.undo_group_active = false;
+                    self.clamp_cursor();
+                }
+                Key::Tab if modifiers.shift && self.selection_range().is_none() => {
+                    self.change_selected_indent(true);
+                }
+                Key::Backspace => {
+                    let refresh_signature = self.lsp.signature_help_active();
+                    let refresh_completion = self.lsp.completion_open()
+                        || completion_context_active(&self.lines[self.row], self.col);
+                    self.record_undo();
+                    self.backspace();
+                    if refresh_completion
+                        && !completion_prefix(&self.lines[self.row], self.col).is_empty()
+                    {
+                        self.request_lsp_completion();
+                    } else if refresh_completion {
+                        self.lsp.close_completion();
+                    }
+                    if refresh_signature {
+                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                    }
+                }
+                Key::Delete => {
+                    let refresh_signature = self.lsp.signature_help_active();
+                    let refresh_completion = self.lsp.completion_open()
+                        || completion_context_active(&self.lines[self.row], self.col);
+                    self.record_undo();
+                    self.delete_char();
+                    if refresh_completion
+                        && !completion_prefix(&self.lines[self.row], self.col).is_empty()
+                    {
+                        self.request_lsp_completion();
+                    } else if refresh_completion {
+                        self.lsp.close_completion();
+                    }
+                    if refresh_signature {
+                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                    }
+                }
+                Key::Enter | Key::Tab => {
+                    let refresh_signature = self.lsp.signature_help_active();
+                    if key == Key::Enter {
+                        self.insert_text("\n");
+                    } else {
+                        self.insert_text(&" ".repeat(self.config.indent_size.clamp(1, 8)));
+                    }
+                    if refresh_signature {
+                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                    }
+                }
+                Key::ArrowLeft
+                | Key::ArrowRight
+                | Key::ArrowUp
+                | Key::ArrowDown
+                | Key::Home
+                | Key::End => {
+                    let refresh_signature = self.lsp.signature_help_active();
+                    self.lsp.close_completion();
+                    self.move_caret(key, modifiers.shift);
+                    if refresh_signature {
+                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                    }
+                }
+                _ => {}
+            },
+            Mode::Normal => match key {
+                Key::Escape => {
+                    self.pending = None;
+                    self.clear_extra_cursors();
+                }
+                Key::ArrowLeft
+                | Key::ArrowRight
+                | Key::ArrowUp
+                | Key::ArrowDown
+                | Key::Home
+                | Key::End => self.move_caret(key, modifiers.shift),
+                _ => {}
+            },
+            Mode::VisualLine => match key {
+                Key::Escape => {
+                    self.mode = Mode::Normal;
+                    self.selection_anchor = None;
+                    self.clear_extra_cursors();
+                    self.clamp_cursor();
+                }
+                Key::ArrowLeft
+                | Key::ArrowRight
+                | Key::ArrowUp
+                | Key::ArrowDown
+                | Key::Home
+                | Key::End => self.move_caret(key, true),
+                _ => {}
+            },
+        }
+    }
+
+    pub(super) fn handle_input_events(
+        &mut self,
+        events: &[Event],
+        editor_focused: bool,
+        ctx: &egui::Context,
+    ) {
+        if !self.config.vim_mode {
+            self.mode = Mode::Insert;
+        }
+        if !editor_focused {
+            for event in events {
+                match event {
+                    Event::Text(text) if self.mode != Mode::Insert => self.handle_text(text),
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if should_handle_unfocused_editor_key(*key, self.lsp.completion_open()) => {
+                        self.handle_key(*key, *modifiers, ctx)
+                    }
+                    _ => {}
+                }
+                self.reveal_folded_cursor();
+            }
+            return;
+        }
+
+        let clipboard_targets_editor = ctx.memory(|memory| {
+            memory
+                .focused()
+                .is_none_or(|id| Some(id) == self.editor_widget_id)
+        });
+        for event in events {
+            match event {
+                Event::Copy if clipboard_targets_editor => {
+                    if let Some(text) = self.selected_text() {
+                        ctx.copy_text(text);
+                    }
+                }
+                Event::Cut if clipboard_targets_editor => {
+                    if let Some(text) = self.cut_selection() {
+                        ctx.copy_text(text);
+                    }
+                }
+                Event::Text(text) => {
+                    if self.routed_enter_this_pass && self.mode == Mode::Insert && text == "\n" {
+                        continue;
+                    }
+                    let request_completion =
+                        self.mode == Mode::Insert && should_auto_complete_after_text(text);
+                    let request_signature = self.mode == Mode::Insert
+                        && (self.lsp.signature_help_active()
+                            || text.ends_with('(')
+                            || text.ends_with(','));
+                    self.handle_text(text);
+                    if request_completion {
+                        self.request_lsp_completion();
+                    }
+                    if request_signature {
+                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                    }
+                }
+                Event::Paste(text) if clipboard_targets_editor => {
+                    let refresh_signature = self.lsp.signature_help_active();
+                    if !text.is_empty() {
+                        let was_insert = self.mode == Mode::Insert;
+                        self.paste_text(text);
+                        if was_insert && self.mode == Mode::Insert {
+                            self.request_lsp_completion();
+                        }
+                    }
+                    if refresh_signature {
+                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                    }
+                }
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    if !self.routed_editor_keys_this_pass {
+                        self.handle_key(*key, *modifiers, ctx);
+                    }
+                }
+                _ => {}
+            }
+            self.reveal_folded_cursor();
+        }
+    }
+
+    pub(super) fn run_command(&mut self, ctx: &egui::Context) {
+        let command = self.command.trim().to_owned();
+        self.command.clear();
+        self.mode = Mode::Normal;
+        match command.as_str() {
+            "w" | "write" => {
+                self.save_file();
+            }
+            "q" | "quit" if !self.modified => {
+                if self.tabs.len() > 1 {
+                    self.close_active_tab();
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            "q!" | "quit!" => {
+                if self.tabs.len() > 1 {
+                    self.tabs.close(self.tabs.active_index());
+                    self.focus_initialized = false;
+                    self.reset_search_for_active_document();
+                } else {
+                    self.force_quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            "wq" | "x" => {
+                if self.save_file() {
+                    if self.tabs.len() > 1 {
+                        self.tabs.close(self.tabs.active_index());
+                        self.focus_initialized = false;
+                        self.reset_search_for_active_document();
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+            "q" | "quit" => self.status = "Unsaved changes — use :wq or :q!".to_owned(),
+            _ => self.status = format!("Not an editor command: :{command}"),
+        }
+    }
+}
