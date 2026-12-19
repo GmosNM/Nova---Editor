@@ -1,4 +1,89 @@
 use super::*;
+use super::commands::command_definitions;
+
+pub(super) fn validate_settings_draft(
+    config: &EditorConfig,
+    workspace: &settings::WorkspaceSettings,
+) -> Option<&'static str> {
+    let valid_binding = |id: &str| {
+        config
+            .keys
+            .binding_for(id)
+            .is_none_or(|binding| {
+                let trimmed = binding.trim();
+                trimmed.is_empty() || valid_shortcut(trimmed)
+            })
+    };
+    let valid = command_definitions()
+        .into_iter()
+        .all(|definition| valid_binding(definition.id))
+        && config.keys.custom.iter().all(|(id, binding)| {
+            let trimmed = binding.trim();
+            trimmed.is_empty() || valid_shortcut(trimmed) || valid_binding(id)
+        });
+    let rulers_valid = config.rulers.trim().is_empty()
+        || config
+            .rulers
+            .split(|ch: char| matches!(ch, ',' | ' ' | ';'))
+            .filter(|part| !part.trim().is_empty())
+            .all(|part| {
+                part.trim()
+                    .parse::<usize>()
+                    .is_ok_and(|column| column > 0 && column <= 2000)
+            });
+    let overrides = &config.theme_overrides;
+    let colors_valid = [
+        &overrides.background,
+        &overrides.foreground,
+        &overrides.accent,
+        &overrides.selection,
+        &overrides.gutter,
+        &overrides.comment,
+        &overrides.keyword,
+        &overrides.string,
+        &overrides.number,
+        &overrides.function,
+        &overrides.error,
+        &overrides.warning,
+    ]
+    .into_iter()
+    .all(|value| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .is_none_or(|text| settings::parse_hex_color(text).is_some())
+    });
+    let font_sizes_valid = config
+        .language_font_sizes
+        .values()
+        .all(|size| (6.0..=96.0).contains(size));
+    let server_settings_valid = |text: &str| {
+        let trimmed = text.trim();
+        trimmed.is_empty()
+            || serde_json::from_str::<std::collections::BTreeMap<String, serde_json::Value>>(trimmed)
+                .is_ok()
+    };
+    let workspace_server_valid = workspace
+        .lsp_server_settings
+        .as_deref()
+        .is_none_or(server_settings_valid);
+    if !valid {
+        Some("Invalid shortcut in settings")
+    } else if !rulers_valid {
+        Some("Rulers must be comma-separated column numbers (1-2000)")
+    } else if !colors_valid {
+        Some("Invalid theme color override (use #RRGGBB)")
+    } else if !font_sizes_valid {
+        Some("Language font size must be between 6 and 96")
+    } else if !server_settings_valid(&config.lsp.server_settings) {
+        Some("Invalid language server settings JSON")
+    } else if !workspace_server_valid {
+        Some("Invalid workspace language server settings JSON")
+    } else {
+        None
+    }
+}
 
 fn diagnostic_bucket(severity: u32) -> usize {
     (severity.clamp(1, 4) - 1) as usize
@@ -476,75 +561,53 @@ impl EditorApp {
     pub(super) fn show_settings(&mut self, ctx: &egui::Context) {
         let mut visible = self.settings_open;
         let mut save = false;
+        let mut import_clicked = false;
+        let mut export_clicked = false;
+        let mut close_clicked = false;
         egui::Window::new("Settings")
             .open(&mut visible)
-            .default_size([500.0, 500.0])
+            .default_size([780.0, 640.0])
+            .min_width(640.0)
             .show(ctx, |ui| {
+                self.show_settings_toolbar(ui, &mut import_clicked, &mut export_clicked);
+                ui.separator();
+                let tab = self.settings_tab;
+                let query = self.settings_search.trim().to_lowercase();
+                let searching = !query.is_empty();
+                let section = |index: usize, name: &str, keywords: &str| -> bool {
+                    if searching {
+                        name.to_lowercase().contains(&query)
+                            || keywords.contains(&query)
+                    } else {
+                        tab == index
+                    }
+                };
+                let key_command_match = searching
+                    && command_definitions().iter().any(|definition| {
+                        let binding = self
+                            .settings_draft
+                            .keys
+                            .binding_for(definition.id)
+                            .unwrap_or_else(|| definition.default_shortcut.to_owned());
+                        definition.label.to_lowercase().contains(&query)
+                            || definition.id.contains(&query)
+                            || binding.to_lowercase().contains(&query)
+                    });
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.settings_draft.font_size, 10.0..=19.0)
-                            .text("Font size"),
-                    );
-                    ui.horizontal(|ui| {
-                        ui.label("Theme");
-                        ui.selectable_value(
-                            &mut self.settings_draft.theme,
-                            ThemeChoice::Dark,
-                            "Dark",
-                        );
-                        ui.selectable_value(
-                            &mut self.settings_draft.theme,
-                            ThemeChoice::Light,
-                            "Light",
-                        );
-                    });
-                    ui.checkbox(&mut self.settings_draft.autosave, "Autosave");
-                    ui.add(
-                        egui::DragValue::new(&mut self.settings_draft.autosave_interval_secs)
-                            .range(1..=86400)
-                            .prefix("Autosave interval (seconds): "),
-                    );
-                    ui.checkbox(&mut self.settings_draft.word_wrap, "Word wrap");
-                    ui.add(
-                        egui::Slider::new(&mut self.settings_draft.indent_size, 1..=8)
-                            .text("Indentation (spaces)"),
-                    );
-                    ui.checkbox(
-                        &mut self.settings_draft.format_on_save,
-                        "Format on save (requires a language server)",
-                    );
-                    ui.checkbox(&mut self.settings_draft.inlay_hints, "Inlay hints");
-                    ui.checkbox(&mut self.settings_draft.vim_mode, "Vim editing mode");
-                    ui.separator();
-                    ui.label(RichText::new("Editor appearance and motion").strong());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.settings_draft.breadcrumbs, "Breadcrumbs");
-                        ui.checkbox(&mut self.settings_draft.indent_guides, "Indentation guides");
-                        ui.checkbox(&mut self.settings_draft.minimap, "Minimap / overview ruler");
-                        ui.checkbox(&mut self.settings_draft.sticky_scroll, "Sticky scroll");
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.settings_draft.smooth_scroll, "Smooth scrolling");
-                        ui.checkbox(&mut self.settings_draft.smooth_caret, "Smooth cursor motion");
-                        ui.checkbox(&mut self.settings_draft.cursor_blink, "Blinking cursor");
-                        ui.checkbox(&mut self.settings_draft.reduced_motion, "Reduced motion");
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Cursor style");
-                        for style in [
-                            settings::CursorStyle::Block,
-                            settings::CursorStyle::Line,
-                            settings::CursorStyle::Underline,
-                        ] {
-                            ui.selectable_value(
-                                &mut self.settings_draft.cursor_style,
-                                style,
-                                style.label(),
-                            );
-                        }
-                    });
-                    ui.label("Reduced motion disables smooth scrolling, smooth cursor motion and cursor blinking.");
-                    ui.separator();
+                    if section(0, "General", "word wrap indent format inlay hints vim cursor motion breadcrumbs minimap smooth sticky reduced blink") {
+                        self.show_settings_general(ui);
+                    }
+                    if section(1, "Appearance", "theme appearance colors overrides whitespace line endings rulers rainbow brackets current scope highlight") {
+                        self.show_settings_appearance(ui);
+                    }
+                    if section(2, "Typography", "font size line height fallback ligatures language sizes") {
+                        self.show_settings_typography(ui);
+                    }
+                    if key_command_match || section(3, "Keys", "keys shortcuts keybindings bindings chord timeout conflicts scope reset") {
+                        self.show_settings_keys(ui);
+                    }
+                    if section(4, "AI", "ai provider copilot qoder sign in command build") {
+                        ui.label(RichText::new("AI").strong());
                     ui.label("AI provider");
                     let providers = [
                         (settings::AiProvider::GitHubCopilot, "GitHub Copilot"),
@@ -677,6 +740,8 @@ impl EditorApp {
                         }
                         settings::AiProvider::CustomCommand => {}
                     }
+                    }
+                    if section(5, "Language servers", "language servers lsp type checking pyright python interpreter environment venv") {
                     ui.separator();
                     ui.label(RichText::new("Language servers").strong());
                     ui.label("Type checking and import/search settings for all language servers.");
@@ -809,8 +874,11 @@ impl EditorApp {
                             "No virtualenv or conda environment detected; Pyright will search PATH.",
                         );
                     }
+                    }
+                    if section(6, "Workspace", "workspace overrides sparse folder") {
                     ui.separator();
                     ui.label(RichText::new("Workspace settings").strong());
+                    let workspace_root = self.workspace.root().map(Path::to_path_buf);
                     if let Some(root) = workspace_root.as_deref() {
                         ui.label(format!(
                             "Sparse overrides for this workspace: {}",
@@ -1050,6 +1118,8 @@ impl EditorApp {
                     } else {
                         ui.label("Open a workspace folder to configure per-workspace overrides.");
                     }
+                    }
+                    if section(7, "Terminal", "terminal shell powershell cmd bash wsl working directory") {
                     ui.separator();
                     ui.label(RichText::new("Terminal").strong());
                     ui.label("Shell profile used for new and restarted terminal sessions.");
@@ -1091,86 +1161,42 @@ impl EditorApp {
                         "Command: {}",
                         self.settings_draft.terminal.command_line()
                     ));
-                    ui.separator();
-                    ui.label("Shortcuts (e.g. Ctrl+S, Shift+F12)");
-                    macro_rules! key_field {
-                        ($label:literal, $field:ident) => {
-                            ui.horizontal(|ui| {
-                                ui.label($label);
-                                let response =
-                                    ui.text_edit_singleline(&mut self.settings_draft.keys.$field);
-                                add_text_edit_context_menu(
-                                    &response,
-                                    ui.ctx(),
-                                    &self.settings_draft.keys.$field,
-                                );
-                            });
-                        };
                     }
-                    key_field!("Quick open", quick_open);
-                    key_field!("Command palette", command_palette);
-                    key_field!("Run project", project_run);
-                    key_field!("Test project", project_test);
-                    key_field!("Find in files", find_in_files);
-                    key_field!("Find", search);
-                    key_field!("Save", save);
-                    key_field!("Save As", save_as);
-                    key_field!("Markdown preview", markdown_preview);
-                    key_field!("Split editor", split_editor);
-                    key_field!("Open file", open_file);
-                    key_field!("New tab", new_tab);
-                    key_field!("Close tab", close_tab);
-                    key_field!("Next tab", next_tab);
-                    key_field!("Open workspace", open_workspace);
-                    key_field!("Terminal", terminal);
-                    key_field!("Undo", undo);
-                    key_field!("Redo", redo);
-                    key_field!("Completion", completion);
-                    key_field!("Hover", hover);
-                    key_field!("Definition", definition);
-                    key_field!("Signature help", signature_help);
-                    key_field!("Rename", rename_symbol);
-                    key_field!("References", find_references);
-                    key_field!("Go to line", goto_line);
-                    key_field!("Format document", format_document);
-                    key_field!("Quick fix", quick_fix);
-                    key_field!("Word wrap", toggle_wrap);
-                    key_field!("Toggle comment", toggle_comment);
-                    save = ui.button("Save settings").clicked();
+                    if section(8, "Files & safety", "files autosave watcher external reload backups history version large file safety chord") {
+                        self.show_settings_safety(ui);
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        save = ui.button("Save settings").clicked();
+                        if ui.button("Close").clicked() {
+                            close_clicked = true;
+                        }
+                    });
                 });
             });
+        if close_clicked {
+            visible = false;
+        }
+        if import_clicked && self.open_settings_import() {
+            self.settings_binding_drafts.clear();
+            let imported = self.status.clone();
+            self.status = match self.apply_config_visuals_and_fonts(&ctx) {
+                Some(error) => format!("{imported}; could not load fallback fonts: {error}"),
+                None => imported,
+            };
+        }
+        if export_clicked {
+            self.export_settings();
+        }
         if save {
             let previous_lsp = self.config.lsp.clone();
             let previous_python = self.config.python.clone();
-            let keys = serde_json::to_value(&self.settings_draft.keys);
-            let valid = keys
-                .ok()
-                .and_then(|value| {
-                    value.as_object().map(|map| {
-                        map.values()
-                            .all(|value| value.as_str().is_some_and(valid_shortcut))
-                    })
-                })
-                .unwrap_or(false);
-            let server_settings_valid = |text: &str| {
-                let trimmed = text.trim();
-                trimmed.is_empty()
-                    || serde_json::from_str::<std::collections::BTreeMap<String, serde_json::Value>>(
-                        trimmed,
-                    )
-                    .is_ok()
-            };
-            let workspace_server_valid = self
-                .workspace_settings_draft
-                .lsp_server_settings
-                .as_deref()
-                .is_none_or(server_settings_valid);
-            if !valid {
-                self.status = "Invalid shortcut in settings".to_owned();
-            } else if !server_settings_valid(&self.settings_draft.lsp.server_settings) {
-                self.status = "Invalid language server settings JSON".to_owned();
-            } else if !workspace_server_valid {
-                self.status = "Invalid workspace language server settings JSON".to_owned();
+            self.settings_draft.migrate();
+            if let Some(error) = validate_settings_draft(
+                &self.settings_draft,
+                &self.workspace_settings_draft,
+            ) {
+                self.status = error.to_owned();
             } else if let Some(directory) = self.config_dir.as_deref() {
                 match save_editor_config(directory, &self.settings_draft) {
                     Ok(()) => {
@@ -1185,33 +1211,36 @@ impl EditorApp {
                         };
                         let apply = |editor: &mut Self| {
                             editor.apply_effective_config();
-                            let mut visuals = match editor.config.theme {
-                                ThemeChoice::Dark => egui::Visuals::dark(),
-                                ThemeChoice::Light => egui::Visuals::light(),
-                            };
-                            visuals.panel_fill = editor.palette.panel;
-                            visuals.window_fill = editor.palette.panel;
-                            visuals.extreme_bg_color = editor.palette.bg;
-                            ctx.set_visuals(visuals);
+                            let font_error = editor.apply_config_visuals_and_fonts(&ctx);
                             if editor.config.lsp != previous_lsp
                                 || editor.config.python != previous_python
                             {
                                 editor.sync_lsp_document();
                             }
+                            font_error
                         };
                         match workspace_result {
                             Ok(()) => {
                                 if workspace_root.is_some() {
                                     self.workspace_settings = self.workspace_settings_draft.clone();
                                 }
-                                apply(self);
-                                self.status = "Settings saved".to_owned();
+                                let font_error = apply(self);
+                                self.status = match font_error {
+                                    Some(error) => {
+                                        format!("Settings saved; could not load fallback fonts: {error}")
+                                    }
+                                    None => "Settings saved".to_owned(),
+                                };
                                 visible = false;
                             }
                             Err(error) => {
-                                apply(self);
-                                self.status =
-                                    format!("Could not save workspace settings: {error}");
+                                let font_error = apply(self);
+                                self.status = match font_error {
+                                    Some(font_error) => format!(
+                                        "Could not save workspace settings: {error}; could not load fallback fonts: {font_error}"
+                                    ),
+                                    None => format!("Could not save workspace settings: {error}"),
+                                };
                             }
                         }
                     }
@@ -1225,6 +1254,485 @@ impl EditorApp {
             visible = false;
         }
         self.settings_open = visible;
+        if !visible {
+            self.settings_binding_drafts.clear();
+        }
+    }
+
+    fn apply_config_visuals_and_fonts(&mut self, ctx: &egui::Context) -> Option<String> {
+        let mut visuals = match self.config.theme {
+            ThemeChoice::Dark | ThemeChoice::HighContrast => egui::Visuals::dark(),
+            ThemeChoice::Light => egui::Visuals::light(),
+        };
+        if self.config.theme == ThemeChoice::HighContrast {
+            visuals.window_stroke = egui::Stroke::new(1.5, self.palette.border);
+            visuals.selection.bg_fill = self.palette.selection;
+            visuals.selection.stroke = egui::Stroke::new(1.0, self.palette.text);
+        }
+        visuals.panel_fill = self.palette.panel;
+        visuals.window_fill = self.palette.panel;
+        visuals.extreme_bg_color = self.palette.bg;
+        ctx.set_visuals(visuals);
+        configure_windows_fonts(ctx, &self.config.font_fallbacks, self.config.font_ligatures).err()
+    }
+
+    fn show_settings_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        import_clicked: &mut bool,
+        export_clicked: &mut bool,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            let tabs = [
+                "General",
+                "Appearance",
+                "Typography",
+                "Keys",
+                "AI",
+                "Language servers",
+                "Workspace",
+                "Terminal",
+                "Files & safety",
+            ];
+            for (index, label) in tabs.iter().enumerate() {
+                if ui
+                    .selectable_label(self.settings_tab == index, *label)
+                    .clicked()
+                {
+                    self.settings_tab = index;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Search settings");
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.settings_search)
+                    .hint_text("Filter sections and commands...")
+                    .desired_width(240.0),
+            );
+            add_text_edit_context_menu(&response, ui.ctx(), &self.settings_search);
+            if !self.settings_search.is_empty() && ui.small_button("Clear").clicked() {
+                self.settings_search.clear();
+            }
+            if ui.button("Import JSON").clicked() {
+                *import_clicked = true;
+            }
+            if ui.button("Export JSON").clicked() {
+                *export_clicked = true;
+            }
+        });
+    }
+
+    fn show_settings_general(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Editing").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.settings_draft.word_wrap, "Word wrap");
+            ui.add(
+                egui::Slider::new(&mut self.settings_draft.indent_size, 1..=8)
+                    .text("Indentation (spaces)"),
+            );
+            ui.checkbox(
+                &mut self.settings_draft.format_on_save,
+                "Format on save (requires a language server)",
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.settings_draft.inlay_hints, "Inlay hints");
+            ui.checkbox(&mut self.settings_draft.vim_mode, "Vim editing mode");
+        });
+        ui.separator();
+        ui.label(RichText::new("Editor appearance and motion").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.settings_draft.breadcrumbs, "Breadcrumbs");
+            ui.checkbox(&mut self.settings_draft.indent_guides, "Indentation guides");
+            ui.checkbox(&mut self.settings_draft.minimap, "Minimap / overview ruler");
+            ui.checkbox(&mut self.settings_draft.sticky_scroll, "Sticky scroll");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.settings_draft.smooth_scroll, "Smooth scrolling");
+            ui.checkbox(&mut self.settings_draft.smooth_caret, "Smooth cursor motion");
+            ui.checkbox(&mut self.settings_draft.cursor_blink, "Blinking cursor");
+            ui.checkbox(&mut self.settings_draft.reduced_motion, "Reduced motion");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Cursor style");
+            for style in [
+                settings::CursorStyle::Block,
+                settings::CursorStyle::Line,
+                settings::CursorStyle::Underline,
+            ] {
+                ui.selectable_value(
+                    &mut self.settings_draft.cursor_style,
+                    style,
+                    style.label(),
+                );
+            }
+        });
+        ui.label("Reduced motion disables smooth scrolling, smooth cursor motion and cursor blinking.");
+        ui.separator();
+        ui.label(RichText::new("Autosave and recovery").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.settings_draft.autosave, "Autosave");
+            ui.add(
+                egui::DragValue::new(&mut self.settings_draft.autosave_interval_secs)
+                    .range(1..=86400)
+                    .prefix("Interval (seconds): "),
+            );
+        });
+    }
+
+    fn show_settings_appearance(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Theme").strong());
+        ui.horizontal_wrapped(|ui| {
+            for theme in ThemeChoice::ALL {
+                ui.selectable_value(&mut self.settings_draft.theme, theme, theme.label());
+            }
+        });
+        let preview =
+            palette_with_overrides(self.settings_draft.theme, &self.settings_draft.theme_overrides);
+        ui.horizontal_wrapped(|ui| {
+            for (name, color) in [
+                ("bg", preview.bg),
+                ("panel", preview.panel),
+                ("text", preview.text),
+                ("accent", preview.accent),
+                ("keyword", preview.keyword),
+                ("string", preview.string),
+                ("comment", preview.comment),
+                ("number", preview.number),
+            ] {
+                ui.colored_label(color, "■");
+                ui.label(RichText::new(name).small().color(self.palette.muted));
+            }
+        });
+        ui.separator();
+        ui.label(RichText::new("Whitespace and guides").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Render whitespace");
+            for mode in settings::RenderWhitespace::ALL {
+                ui.selectable_value(
+                    &mut self.settings_draft.render_whitespace,
+                    mode,
+                    mode.label(),
+                );
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.settings_draft.render_line_endings,
+                "Show line-ending markers",
+            );
+            ui.checkbox(&mut self.settings_draft.rainbow_brackets, "Rainbow brackets");
+            ui.checkbox(
+                &mut self.settings_draft.highlight_current_scope,
+                "Highlight current scope",
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Ruler columns");
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.settings_draft.rulers)
+                    .hint_text("80, 120")
+                    .desired_width(160.0),
+            );
+            add_text_edit_context_menu(&response, ui.ctx(), &self.settings_draft.rulers);
+            ui.label(
+                RichText::new("Comma or space separated character columns")
+                    .small()
+                    .color(self.palette.muted),
+            );
+        });
+        ui.separator();
+        ui.label(RichText::new("Token color overrides").strong());
+        ui.label("Hex colors such as #ff8800 or #ff8800cc. Leave empty to use the theme color.");
+        let overrides = &mut self.settings_draft.theme_overrides;
+        ui.columns(2, |columns| {
+            settings_color_field(&mut columns[0], "Background", &mut overrides.background);
+            settings_color_field(&mut columns[0], "Foreground", &mut overrides.foreground);
+            settings_color_field(&mut columns[0], "Accent / function", &mut overrides.accent);
+            settings_color_field(&mut columns[0], "Selection", &mut overrides.selection);
+            settings_color_field(&mut columns[0], "Gutter / muted", &mut overrides.gutter);
+            settings_color_field(&mut columns[0], "Comment", &mut overrides.comment);
+            settings_color_field(&mut columns[1], "Keyword", &mut overrides.keyword);
+            settings_color_field(&mut columns[1], "String", &mut overrides.string);
+            settings_color_field(&mut columns[1], "Number / constant", &mut overrides.number);
+            settings_color_field(&mut columns[1], "Function / type", &mut overrides.function);
+            settings_color_field(&mut columns[1], "Error", &mut overrides.error);
+            settings_color_field(&mut columns[1], "Warning", &mut overrides.warning);
+        });
+        if !self.settings_draft.theme_overrides.is_empty()
+            && ui.button("Clear color overrides").clicked()
+        {
+            self.settings_draft.theme_overrides = settings::ThemeOverrides::default();
+        }
+    }
+
+    fn show_settings_typography(&mut self, ui: &mut egui::Ui) {
+        ui.add(
+            egui::Slider::new(&mut self.settings_draft.font_size, 10.0..=32.0).text("Font size"),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.settings_draft.line_height, 0.9..=2.4)
+                .text("Line height multiplier"),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Font fallbacks");
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.settings_draft.font_fallbacks)
+                    .hint_text("Cascadia Mono, Consolas, Segoe UI")
+                    .desired_width(320.0),
+            );
+            add_text_edit_context_menu(&response, ui.ctx(), &self.settings_draft.font_fallbacks);
+        });
+        ui.checkbox(
+            &mut self.settings_draft.font_ligatures,
+            "Prefer ligature-capable font shaping (when the renderer/font supports it)",
+        );
+        ui.label(
+            RichText::new("Fonts are loaded from the Windows Fonts folder. Missing entries are skipped.")
+                .small()
+                .color(self.palette.muted),
+        );
+        ui.separator();
+        ui.label(RichText::new("Per-language font size").strong());
+        ui.label("Override the editor font size by file extension (for example py, rs, md).");
+        let mut remove_key = None;
+        for (extension, size) in self.settings_draft.language_font_sizes.iter_mut() {
+            ui.horizontal(|ui| {
+                ui.label(format!(".{extension}"));
+                ui.add(egui::Slider::new(size, 6.0..=64.0).text("px"));
+                if ui.small_button("Remove").clicked() {
+                    remove_key = Some(extension.clone());
+                }
+            });
+        }
+        if let Some(key) = remove_key {
+            self.settings_draft.language_font_sizes.remove(&key);
+        }
+        let mut add_override = false;
+        ui.horizontal(|ui| {
+            ui.label("Extension");
+            let ext_response = ui.add(
+                egui::TextEdit::singleline(&mut self.settings_new_language)
+                    .hint_text("rs")
+                    .desired_width(70.0),
+            );
+            add_text_edit_context_menu(&ext_response, ui.ctx(), &self.settings_new_language);
+            ui.label("Size");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_new_language_size)
+                    .hint_text("16")
+                    .desired_width(50.0),
+            );
+            if ui.button("Add override").clicked() {
+                add_override = true;
+            }
+        });
+        if add_override {
+            let extension = self
+                .settings_new_language
+                .trim()
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
+            let size = self.settings_new_language_size.trim().parse::<f32>();
+            match (extension.is_empty(), size) {
+                (false, Ok(size)) if (6.0..=64.0).contains(&size) => {
+                    self.settings_draft
+                        .language_font_sizes
+                        .insert(extension, size);
+                    self.settings_new_language.clear();
+                    self.settings_new_language_size.clear();
+                }
+                _ => {
+                    self.status = "Enter an extension and a font size between 6 and 64".to_owned();
+                }
+            }
+        }
+    }
+
+    fn show_settings_keys(&mut self, ui: &mut egui::Ui) {
+        let defs = command_definitions();
+        let pairs: Vec<(&str, &str)> = defs
+            .iter()
+            .map(|definition| (definition.id, definition.default_shortcut))
+            .collect();
+        let conflicts = self.settings_draft.keys.conflicts(&pairs);
+        let conflict_bindings: std::collections::HashSet<String> = conflicts
+            .iter()
+            .map(|(binding, _)| binding.clone())
+            .collect();
+        ui.horizontal(|ui| {
+            ui.label("Chord timeout (ms)");
+            ui.add(
+                egui::DragValue::new(&mut self.settings_draft.chord_timeout_ms)
+                    .range(200..=5000),
+            );
+            if ui.button("Reset all keybindings").clicked() {
+                self.settings_draft.keys.reset_all();
+                self.settings_binding_drafts.clear();
+            }
+        });
+        ui.label(
+            RichText::new("Bindings can be single shortcuts (Ctrl+S) or chords (Ctrl+K Ctrl+S). Leave empty to unbind.")
+                .small()
+                .color(self.palette.muted),
+        );
+        if !conflicts.is_empty() {
+            let labels: std::collections::HashMap<&str, &str> = defs
+                .iter()
+                .map(|definition| (definition.id, definition.label))
+                .collect();
+            for (binding, commands) in &conflicts {
+                let names = commands
+                    .iter()
+                    .map(|id| labels.get(id.as_str()).copied().unwrap_or(id.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ui.colored_label(
+                    Color32::from_rgb(255, 170, 60),
+                    format!("Conflict on {binding}: {names}"),
+                );
+            }
+        }
+        let filter = self.settings_search.trim().to_lowercase();
+        ui.separator();
+        egui::Grid::new("settings-keybinding-grid")
+            .striped(true)
+            .num_columns(5)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Command").strong());
+                ui.label(RichText::new("Binding").strong());
+                ui.label(RichText::new("Scope").strong());
+                ui.label(RichText::new("Status").strong());
+                ui.label(RichText::new("").strong());
+                ui.end_row();
+                for definition in &defs {
+                    let binding = self
+                        .settings_draft
+                        .keys
+                        .binding_for(definition.id)
+                        .unwrap_or_else(|| definition.default_shortcut.to_owned());
+                    if !filter.is_empty()
+                        && !definition.label.to_lowercase().contains(&filter)
+                        && !definition.id.contains(&filter)
+                        && !binding.to_lowercase().contains(&filter)
+                    {
+                        continue;
+                    }
+                    ui.label(definition.label);
+                    let mut edited = self
+                        .settings_binding_drafts
+                        .get(definition.id)
+                        .cloned()
+                        .unwrap_or_else(|| binding.clone());
+                    let response =
+                        ui.add(egui::TextEdit::singleline(&mut edited).desired_width(165.0));
+                    if response.changed() {
+                        self.settings_binding_drafts
+                            .insert(definition.id.to_owned(), edited.clone());
+                        self.settings_draft.keys.set_binding(definition.id, &edited);
+                    }
+                    add_text_edit_context_menu(&response, ui.ctx(), &edited);
+                    let mut scope = self
+                        .settings_draft
+                        .keys
+                        .scopes
+                        .get(definition.id)
+                        .copied()
+                        .unwrap_or(definition.scope);
+                    let previous_scope = scope;
+                    egui::ComboBox::from_id_salt(format!("key-scope-{}", definition.id))
+                        .selected_text(scope.label())
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            for option in [
+                                settings::CommandScope::Global,
+                                settings::CommandScope::Editor,
+                                settings::CommandScope::TextInput,
+                            ] {
+                                if ui
+                                    .selectable_label(scope == option, option.label())
+                                    .clicked()
+                                {
+                                    scope = option;
+                                }
+                            }
+                        });
+                    if scope != previous_scope {
+                        if scope == definition.scope {
+                            self.settings_draft.keys.scopes.remove(definition.id);
+                        } else {
+                            self.settings_draft
+                                .keys
+                                .scopes
+                                .insert(definition.id.to_owned(), scope);
+                        }
+                    }
+                    let trimmed = edited.trim();
+                    if trimmed.is_empty() {
+                        ui.label(RichText::new("Unbound").small().color(self.palette.muted));
+                    } else if !valid_shortcut(trimmed) {
+                        ui.colored_label(ui.visuals().error_fg_color, "Invalid");
+                    } else if conflict_bindings.contains(&settings::normalize_binding(trimmed)) {
+                        ui.colored_label(Color32::from_rgb(255, 170, 60), "Conflict");
+                    } else {
+                        ui.label(RichText::new("OK").small().color(self.palette.muted));
+                    }
+                    if ui.small_button("Reset").clicked() {
+                        self.settings_draft.keys.reset_binding(definition.id);
+                        self.settings_binding_drafts.remove(definition.id);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+
+    fn show_settings_safety(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("External files").strong());
+        ui.checkbox(
+            &mut self.settings_draft.watch_external_files,
+            "Watch open files for external changes",
+        );
+        ui.checkbox(
+            &mut self.settings_draft.auto_reload_external,
+            "Automatically reload unmodified files changed on disk",
+        );
+        ui.separator();
+        ui.label(RichText::new("Backups and local history").strong());
+        ui.checkbox(
+            &mut self.settings_draft.backup_history,
+            "Keep a backup of the previous version on every save",
+        );
+        ui.add(
+            egui::DragValue::new(&mut self.settings_draft.backup_limit)
+                .range(1..=200)
+                .prefix("Backups kept per file: "),
+        );
+        if ui.button("Open local history for current file").clicked() {
+            self.open_local_history();
+        }
+        ui.separator();
+        ui.label(RichText::new("Large files").strong());
+        ui.add(
+            egui::DragValue::new(&mut self.settings_draft.large_file_mode_mb)
+                .range(1..=1024)
+                .suffix(" MB")
+                .prefix("Large-file mode threshold: "),
+        );
+        ui.label(
+            RichText::new("Large-file mode disables expensive syntax and decoration work for big documents.")
+                .small()
+                .color(self.palette.muted),
+        );
+        ui.separator();
+        ui.label(RichText::new("Key chords").strong());
+        ui.add(
+            egui::DragValue::new(&mut self.settings_draft.chord_timeout_ms)
+                .range(200..=5000)
+                .suffix(" ms")
+                .prefix("Timeout: "),
+        );
     }
 
     pub(super) fn request_editor_action(&mut self, format: bool) {
@@ -1329,4 +1837,36 @@ impl EditorApp {
         }
         self.quick_fixes_open = visible;
     }
+}
+
+fn settings_color_field(ui: &mut egui::Ui, label: &str, slot: &mut Option<String>) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        let mut text = slot.clone().unwrap_or_default();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .hint_text("#rrggbb")
+                .desired_width(95.0),
+        );
+        if response.changed() {
+            *slot = if text.trim().is_empty() {
+                None
+            } else {
+                Some(text.trim().to_owned())
+            };
+        }
+        match slot.as_deref() {
+            Some(value) => match settings::parse_hex_color(value) {
+                Some(color) => {
+                    ui.colored_label(color, "■");
+                }
+                None => {
+                    ui.colored_label(ui.visuals().error_fg_color, "Invalid");
+                }
+            },
+            None => {
+                ui.label("");
+            }
+        }
+    });
 }

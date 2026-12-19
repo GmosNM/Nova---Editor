@@ -1,12 +1,130 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
     #[default]
     Dark,
     Light,
+    HighContrast,
+}
+
+impl ThemeChoice {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::HighContrast => "High contrast",
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::HighContrast];
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RenderWhitespace {
+    #[default]
+    None,
+    Selection,
+    All,
+}
+
+impl RenderWhitespace {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Never",
+            Self::Selection => "In selection",
+            Self::All => "Always",
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::None, Self::Selection, Self::All];
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ThemeOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gutter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub string: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+impl ThemeOverrides {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn color(input: &Option<String>) -> Option<eframe::egui::Color32> {
+        input.as_deref().and_then(parse_hex_color)
+    }
+}
+
+pub fn parse_hex_color(input: &str) -> Option<eframe::egui::Color32> {
+    use eframe::egui::Color32;
+    let hex = input.trim().trim_start_matches('#');
+    match hex.len() {
+        6 => {
+            let value = u32::from_str_radix(hex, 16).ok()?;
+            Some(Color32::from_rgb(
+                ((value >> 16) & 0xff) as u8,
+                ((value >> 8) & 0xff) as u8,
+                (value & 0xff) as u8,
+            ))
+        }
+        8 => {
+            let value = u32::from_str_radix(hex, 16).ok()?;
+            Some(Color32::from_rgba_unmultiplied(
+                ((value >> 24) & 0xff) as u8,
+                ((value >> 16) & 0xff) as u8,
+                ((value >> 8) & 0xff) as u8,
+                (value & 0xff) as u8,
+            ))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommandScope {
+    #[default]
+    Global,
+    Editor,
+    TextInput,
+}
+
+impl CommandScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Global => "Global",
+            Self::Editor => "Editor focused",
+            Self::TextInput => "Text field focused",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -122,6 +240,134 @@ pub struct Keybindings {
     pub quick_fix: String,
     pub toggle_wrap: String,
     pub toggle_comment: String,
+    #[serde(default)]
+    pub custom: BTreeMap<String, String>,
+    #[serde(default)]
+    pub scopes: BTreeMap<String, CommandScope>,
+}
+
+impl Keybindings {
+    fn legacy_binding_mut(&mut self, id: &str) -> Option<&mut String> {
+        Some(match id {
+            "command_palette" => &mut self.command_palette,
+            "project_run" => &mut self.project_run,
+            "project_test" => &mut self.project_test,
+            "quick_open" => &mut self.quick_open,
+            "find_in_files" => &mut self.find_in_files,
+            "search" => &mut self.search,
+            "save" => &mut self.save,
+            "save_as" => &mut self.save_as,
+            "markdown_preview" => &mut self.markdown_preview,
+            "split_editor" => &mut self.split_editor,
+            "open_file" => &mut self.open_file,
+            "new_tab" => &mut self.new_tab,
+            "close_tab" => &mut self.close_tab,
+            "next_tab" => &mut self.next_tab,
+            "open_workspace" => &mut self.open_workspace,
+            "terminal" => &mut self.terminal,
+            "undo" => &mut self.undo,
+            "redo" => &mut self.redo,
+            "completion" => &mut self.completion,
+            "hover" => &mut self.hover,
+            "definition" => &mut self.definition,
+            "signature_help" => &mut self.signature_help,
+            "rename_symbol" => &mut self.rename_symbol,
+            "find_references" => &mut self.find_references,
+            "goto_line" => &mut self.goto_line,
+            "format_document" => &mut self.format_document,
+            "quick_fix" => &mut self.quick_fix,
+            "toggle_wrap" => &mut self.toggle_wrap,
+            "toggle_comment" => &mut self.toggle_comment,
+            _ => return None,
+        })
+    }
+
+    pub fn binding_for(&self, id: &str) -> Option<String> {
+        if let Some(binding) = self.custom.get(id) {
+            return Some(binding.clone());
+        }
+        let mut copy = self.clone();
+        copy.legacy_binding_mut(id).map(|binding| binding.clone())
+    }
+
+    pub fn set_binding(&mut self, id: &str, binding: &str) {
+        let binding = binding.trim();
+        if let Some(legacy) = self.legacy_binding_mut(id) {
+            *legacy = binding.to_owned();
+            self.custom.remove(id);
+        } else {
+            self.custom.insert(id.to_owned(), binding.to_owned());
+        }
+    }
+
+    pub fn reset_binding(&mut self, id: &str) {
+        self.custom.remove(id);
+        let defaults = Self::default();
+        if let Some(legacy) = self.legacy_binding_mut(id) {
+            if let Some(default_value) = defaults.binding_for(id) {
+                *legacy = default_value;
+            }
+        }
+    }
+
+    pub fn reset_all(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn conflicts(&self, ids: &[(&str, &str)]) -> Vec<(String, Vec<String>)> {
+        let mut by_binding: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (id, fallback) in ids {
+            let binding = self
+                .binding_for(id)
+                .unwrap_or_else(|| (*fallback).to_owned());
+            if binding.trim().is_empty() {
+                continue;
+            }
+            by_binding
+                .entry(normalize_binding(&binding))
+                .or_default()
+                .push((*id).to_owned());
+        }
+        by_binding
+            .into_iter()
+            .filter(|(_, commands)| commands.len() > 1)
+            .map(|(binding, commands)| (binding, commands))
+            .collect()
+    }
+}
+
+pub fn normalize_binding(binding: &str) -> String {
+    binding
+        .split_whitespace()
+        .filter_map(|step| {
+            let parts: Vec<String> = step
+                .split('+')
+                .map(|part| part.trim().to_ascii_lowercase())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if parts.is_empty() {
+                return None;
+            }
+            let (key, modifiers) = parts.split_last().expect("non-empty binding");
+            let mut canonical: Vec<&str> = Vec::new();
+            for modifier in modifiers {
+                let canonical_modifier = match modifier.as_str() {
+                    "ctrl" | "control" => "ctrl",
+                    "shift" => "shift",
+                    "alt" => "alt",
+                    "cmd" | "command" | "super" => "cmd",
+                    other => other,
+                };
+                if !canonical.contains(&canonical_modifier) {
+                    canonical.push(canonical_modifier);
+                }
+            }
+            canonical.sort_unstable();
+            canonical.push(key);
+            Some(canonical.join("+"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Default for Keybindings {
@@ -156,6 +402,8 @@ impl Default for Keybindings {
             quick_fix: "Ctrl+.".to_owned(),
             toggle_wrap: "Alt+Z".to_owned(),
             toggle_comment: "Ctrl+/".to_owned(),
+            custom: BTreeMap::new(),
+            scopes: BTreeMap::new(),
         }
     }
 }
@@ -333,6 +581,40 @@ pub struct EditorConfig {
     pub cursor_style: CursorStyle,
     #[serde(default)]
     pub reduced_motion: bool,
+    #[serde(default)]
+    pub render_whitespace: RenderWhitespace,
+    #[serde(default)]
+    pub render_line_endings: bool,
+    #[serde(default)]
+    pub rulers: String,
+    #[serde(default)]
+    pub rainbow_brackets: bool,
+    #[serde(default)]
+    pub highlight_current_scope: bool,
+    #[serde(default = "default_line_height")]
+    pub line_height: f32,
+    #[serde(default = "default_font_fallbacks")]
+    pub font_fallbacks: String,
+    #[serde(default = "default_true")]
+    pub font_ligatures: bool,
+    #[serde(default)]
+    pub language_font_sizes: BTreeMap<String, f32>,
+    #[serde(default = "default_large_file_mode_mb")]
+    pub large_file_mode_mb: u64,
+    #[serde(default = "default_true")]
+    pub watch_external_files: bool,
+    #[serde(default = "default_true")]
+    pub auto_reload_external: bool,
+    #[serde(default = "default_true")]
+    pub backup_history: bool,
+    #[serde(default = "default_backup_limit")]
+    pub backup_limit: usize,
+    #[serde(default = "default_chord_timeout_ms")]
+    pub chord_timeout_ms: u64,
+    #[serde(default)]
+    pub theme_overrides: ThemeOverrides,
+    #[serde(default)]
+    pub settings_version: u32,
     pub keys: Keybindings,
     #[serde(default)]
     pub ai: AiConfig,
@@ -342,6 +624,75 @@ pub struct EditorConfig {
     pub lsp: LspConfig,
     #[serde(default)]
     pub terminal: TerminalConfig,
+}
+
+fn default_line_height() -> f32 {
+    1.3125
+}
+
+fn default_font_fallbacks() -> String {
+    "Cascadia Mono, Consolas, Segoe UI".to_owned()
+}
+
+fn default_large_file_mode_mb() -> u64 {
+    64
+}
+
+fn default_backup_limit() -> usize {
+    20
+}
+
+fn default_chord_timeout_ms() -> u64 {
+    1000
+}
+
+pub const CURRENT_SETTINGS_VERSION: u32 = 2;
+
+impl EditorConfig {
+    pub fn migrate(&mut self) -> bool {
+        if self.settings_version >= CURRENT_SETTINGS_VERSION {
+            return false;
+        }
+        if self.settings_version == 0 {
+            if self.line_height <= 0.0 {
+                self.line_height = default_line_height();
+            }
+            if self.backup_limit == 0 {
+                self.backup_limit = default_backup_limit();
+            }
+            if self.chord_timeout_ms == 0 {
+                self.chord_timeout_ms = default_chord_timeout_ms();
+            }
+            if self.font_fallbacks.trim().is_empty() {
+                self.font_fallbacks = default_font_fallbacks();
+            }
+        }
+        self.settings_version = CURRENT_SETTINGS_VERSION;
+        true
+    }
+
+    pub fn ruler_columns(&self) -> Vec<usize> {
+        self.rulers
+            .split(|ch: char| matches!(ch, ',' | ' ' | ';'))
+            .filter_map(|part| part.trim().parse::<usize>().ok())
+            .filter(|column| *column > 0)
+            .collect()
+    }
+
+    pub fn font_size_for_path(&self, path: Option<&Path>) -> f32 {
+        let Some(extension) = path
+            .and_then(|path| path.extension())
+            .and_then(|extension| extension.to_str())
+        else {
+            return self.font_size;
+        };
+        self.language_font_sizes
+            .get(&extension.to_ascii_lowercase())
+            .or_else(|| self.language_font_sizes.get(extension))
+            .copied()
+            .filter(|size| *size >= 6.0 && *size <= 96.0)
+            .unwrap_or(self.font_size)
+    }
 }
 
 impl Default for EditorConfig {
@@ -366,6 +717,23 @@ impl Default for EditorConfig {
             cursor_blink: true,
             cursor_style: CursorStyle::Block,
             reduced_motion: false,
+            render_whitespace: RenderWhitespace::None,
+            render_line_endings: false,
+            rulers: String::new(),
+            rainbow_brackets: false,
+            highlight_current_scope: false,
+            line_height: default_line_height(),
+            font_fallbacks: default_font_fallbacks(),
+            font_ligatures: true,
+            language_font_sizes: BTreeMap::new(),
+            large_file_mode_mb: default_large_file_mode_mb(),
+            watch_external_files: true,
+            auto_reload_external: true,
+            backup_history: true,
+            backup_limit: default_backup_limit(),
+            chord_timeout_ms: default_chord_timeout_ms(),
+            theme_overrides: ThemeOverrides::default(),
+            settings_version: CURRENT_SETTINGS_VERSION,
             keys: Keybindings::default(),
             ai: AiConfig::default(),
             python: PythonConfig::default(),
@@ -551,6 +919,26 @@ pub struct SessionState {
     pub recent_workspaces: Vec<PathBuf>,
     #[serde(default)]
     pub chat_history: Vec<AiChatMessage>,
+    #[serde(default)]
+    pub split: Option<SessionSplit>,
+    #[serde(default)]
+    pub terminal_open: bool,
+    #[serde(default)]
+    pub terminal_cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub terminal_shell: Option<TerminalShell>,
+    #[serde(default)]
+    pub terminal_height: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct SessionSplit {
+    #[serde(default)]
+    pub left_document: Option<usize>,
+    #[serde(default)]
+    pub right_document: Option<usize>,
+    #[serde(default)]
+    pub active_left: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

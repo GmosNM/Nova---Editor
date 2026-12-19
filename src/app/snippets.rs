@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use crate::tabs::CursorPosition;
 
@@ -67,11 +67,28 @@ impl SnippetTemplate {
             (Self::Function, Language::JavaScript) => {
                 "function ${1:name}(${2:args}) {\n    ${0}\n}"
             }
+            (Self::Function, Language::Go) => "func ${1:name}(${2:args}) ${3:error} {\n    ${0}\n}",
+            (Self::Function, Language::JavaLike) => {
+                "${3:void} ${1:name}(${2:args}) {\n    ${0}\n}"
+            }
+            (Self::Function, Language::CSharp) => {
+                "${3:void} ${1:Name}(${2:args}) {\n    ${0}\n}"
+            }
+            (Self::Function, Language::Ruby) => "def ${1:name}(${2:args})\n  ${0}\nend",
             (Self::Function, Language::Generic) => "${1:function} ${2:name}(${3:args}) {\n    ${0}\n}",
             (Self::ForLoop, Language::Rust) => "for ${1:item} in ${2:iter} {\n    ${0}\n}",
             (Self::ForLoop, Language::Python) => "for ${1:item} in ${2:iterable}:\n    ${0:pass}",
             (Self::ForLoop, Language::JavaScript) => {
                 "for (const ${1:item} of ${2:items}) {\n    ${0}\n}"
+            }
+            (Self::ForLoop, Language::Go) => {
+                "for ${1:index}, ${2:item} := range ${3:items} {\n    ${0}\n}"
+            }
+            (Self::ForLoop, Language::JavaLike | Language::CSharp) => {
+                "for (${1:var} ${2:item} : ${3:items}) {\n    ${0}\n}"
+            }
+            (Self::ForLoop, Language::Ruby) => {
+                "${2:items}.each do |${1:item}|\n  ${0}\nend"
             }
             (Self::ForLoop, Language::Generic) => "for (${1:item} : ${2:items}) {\n    ${0}\n}",
             (Self::IfElse, Language::Rust) => {
@@ -80,7 +97,10 @@ impl SnippetTemplate {
             (Self::IfElse, Language::Python) => {
                 "if ${1:condition}:\n    ${2:pass}\nelse:\n    ${0:pass}"
             }
-            (Self::IfElse, Language::JavaScript | Language::Generic) => {
+            (Self::IfElse, Language::Ruby) => {
+                "if ${1:condition}\n  ${2}\nelse\n  ${0}\nend"
+            }
+            (Self::IfElse, Language::JavaScript | Language::JavaLike | Language::CSharp | Language::Go | Language::Generic) => {
                 "if (${1:condition}) {\n    ${2}\n} else {\n    ${0}\n}"
             }
             (Self::Match, Language::Rust) => {
@@ -89,7 +109,13 @@ impl SnippetTemplate {
             (Self::Match, Language::Python) => {
                 "match ${1:value}:\n    case ${2:pattern}:\n        ${3:pass}\n    case _:\n        ${0:pass}"
             }
-            (Self::Match, Language::JavaScript | Language::Generic) => {
+            (Self::Match, Language::Go) => {
+                "switch ${1:value} {\ncase ${2:value1}:\n    ${3}\ndefault:\n    ${0}\n}"
+            }
+            (Self::Match, Language::Ruby) => {
+                "case ${1:value}\nwhen ${2:pattern}\n  ${3}\nelse\n  ${0}\nend"
+            }
+            (Self::Match, Language::JavaScript | Language::JavaLike | Language::CSharp | Language::Generic) => {
                 "switch (${1:value}) {\n    case ${2:value1}:\n        ${3}\n        break;\n    default:\n        ${0}\n}"
             }
             (Self::Class, Language::Rust) => {
@@ -97,6 +123,15 @@ impl SnippetTemplate {
             }
             (Self::Class, Language::Python) => {
                 "class ${1:Name}:\n    def __init__(self, ${2:value}) -> None:\n        ${0:pass}"
+            }
+            (Self::Class, Language::Go) => {
+                "type ${1:Name} struct {\n    ${2:Field} ${3:Type}\n}"
+            }
+            (Self::Class, Language::JavaLike | Language::CSharp) => {
+                "class ${1:Name} {\n    ${2:field}: ${3:Type};\n}"
+            }
+            (Self::Class, Language::Ruby) => {
+                "class ${1:Name}\n  def initialize(${2:value})\n    ${0}\n  end\nend"
             }
             (Self::Class, Language::JavaScript | Language::Generic) => {
                 "class ${1:Name} {\n    constructor(${2:args}) {\n        ${0}\n    }\n}"
@@ -107,12 +142,21 @@ impl SnippetTemplate {
             (Self::Test, Language::Python) => {
                 "def test_${1:name}():\n    ${0:assert True}"
             }
-            (Self::Test, Language::JavaScript | Language::Generic) => {
+            (Self::Test, Language::Go) => {
+                "func Test${1:Name}(t *testing.T) {\n    ${0}\n}"
+            }
+            (Self::Test, Language::Ruby) => {
+                "def test_${1:name}\n  ${0:assert true}\nend"
+            }
+            (Self::Test, Language::JavaScript | Language::JavaLike | Language::CSharp | Language::Generic) => {
                 "test('${1:name}', () => {\n    ${0:expect(true).toBe(true);}\n});"
             }
             (Self::Log, Language::Rust) => "println!(\"${1:message}: {:?}\", ${2:value});",
             (Self::Log, Language::Python) => "print(f\"${1:message}: {${2:value}!r}\")",
-            (Self::Log, Language::JavaScript | Language::Generic) => {
+            (Self::Log, Language::Go) => "fmt.Println(\"${1:message}\", ${2:value})",
+            (Self::Log, Language::CSharp) => "Console.WriteLine(\"${1:message}\", ${2:value});",
+            (Self::Log, Language::Ruby) => "puts \"${1:message}: #{${2:value}}\"",
+            (Self::Log, Language::JavaScript | Language::JavaLike | Language::Generic) => {
                 "console.log('${1:message}', ${2:value});"
             }
             (Self::TryCatch, Language::Rust) => {
@@ -121,7 +165,13 @@ impl SnippetTemplate {
             (Self::TryCatch, Language::Python) => {
                 "try:\n    ${1:result = operation()}\nexcept ${2:Exception} as ${3:error}:\n    ${0:raise}"
             }
-            (Self::TryCatch, Language::JavaScript | Language::Generic) => {
+            (Self::TryCatch, Language::Go) => {
+                "${1:result}, err := ${2:operation()}\nif err != nil {\n    ${0:return err}\n}"
+            }
+            (Self::TryCatch, Language::Ruby) => {
+                "begin\n  ${1}\nrescue ${2:StandardError} => ${3:error}\n  ${0}\nend"
+            }
+            (Self::TryCatch, Language::JavaScript | Language::JavaLike | Language::CSharp | Language::Generic) => {
                 "try {\n    ${1}\n} catch (${2:error}) {\n    ${0}\n}"
             }
         }
@@ -133,15 +183,25 @@ enum Language {
     Rust,
     Python,
     JavaScript,
+    Go,
+    JavaLike,
+    CSharp,
+    Ruby,
     Generic,
 }
 
 impl Language {
     fn from_extension(extension: Option<&str>) -> Self {
-        match extension {
+        match extension.map(str::to_ascii_lowercase).as_deref() {
             Some("rs") => Self::Rust,
             Some("py" | "pyi") => Self::Python,
             Some("js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs") => Self::JavaScript,
+            Some("go") => Self::Go,
+            Some("java" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "kt" | "kts" | "swift" | "php") => {
+                Self::JavaLike
+            }
+            Some("cs") => Self::CSharp,
+            Some("rb" | "rake") => Self::Ruby,
             _ => Self::Generic,
         }
     }
@@ -156,11 +216,11 @@ pub(crate) fn expand_snippet(template: &str, ctx: &SnippetContext<'_>) -> Snippe
         indent: ctx.indent,
         ctx: ctx.clone(),
         stops: Vec::new(),
-        stop_indices: HashMap::new(),
+        stop_indices: HashSet::new(),
     };
     let mut index = 0;
     builder.parse_until(&chars, &mut index, None);
-    if !builder.stop_indices.contains_key(&0) {
+    if !builder.stop_indices.contains(&0) {
         let position = CursorPosition {
             row: builder.row,
             col: builder.col,
@@ -182,7 +242,7 @@ struct Builder<'a> {
     indent: &'a str,
     ctx: SnippetContext<'a>,
     stops: Vec<SnippetStop>,
-    stop_indices: HashMap<usize, usize>,
+    stop_indices: HashSet<usize>,
 }
 
 impl Builder<'_> {
@@ -211,12 +271,8 @@ impl Builder<'_> {
     }
 
     fn record_stop(&mut self, index: usize, start: CursorPosition, end: CursorPosition) {
-        if let Some(&existing) = self.stop_indices.get(&index) {
-            self.stops[existing] = SnippetStop { index, start, end };
-        } else {
-            self.stop_indices.insert(index, self.stops.len());
-            self.stops.push(SnippetStop { index, start, end });
-        }
+        self.stop_indices.insert(index);
+        self.stops.push(SnippetStop { index, start, end });
     }
 
     fn parse_until(&mut self, chars: &[char], index: &mut usize, terminator: Option<char>) {

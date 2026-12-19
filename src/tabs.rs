@@ -43,6 +43,7 @@ pub struct BoxSelection {
 pub enum LineEnding {
     Lf,
     CrLf,
+    Cr,
 }
 
 impl LineEnding {
@@ -50,7 +51,193 @@ impl LineEnding {
         match self {
             Self::Lf => "\n",
             Self::CrLf => "\r\n",
+            Self::Cr => "\r",
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lf => "LF",
+            Self::CrLf => "CRLF",
+            Self::Cr => "CR",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextEncoding {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Latin1,
+}
+
+impl TextEncoding {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+            Self::Latin1 => "ISO-8859-1",
+        }
+    }
+
+    pub const ALL: [Self; 5] = [
+        Self::Utf8,
+        Self::Utf8Bom,
+        Self::Utf16Le,
+        Self::Utf16Be,
+        Self::Latin1,
+    ];
+}
+
+pub fn decode_bytes(bytes: &[u8]) -> (String, TextEncoding) {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let text = String::from_utf8_lossy(&bytes[3..]).into_owned();
+        return (text, TextEncoding::Utf8Bom);
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return (decode_utf16(&bytes[2..], true), TextEncoding::Utf16Le);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return (decode_utf16(&bytes[2..], false), TextEncoding::Utf16Be);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return (text.to_owned(), TextEncoding::Utf8);
+    }
+    let text: String = bytes.iter().map(|byte| char::from(*byte)).collect();
+    (text, TextEncoding::Latin1)
+}
+
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| {
+            if little_endian {
+                u16::from_le_bytes([pair[0], pair[1]])
+            } else {
+                u16::from_be_bytes([pair[0], pair[1]])
+            }
+        })
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+pub fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
+    match encoding {
+        TextEncoding::Utf8 => text.as_bytes().to_vec(),
+        TextEncoding::Utf8Bom => {
+            let mut bytes = vec![0xEF, 0xBB, 0xBF];
+            bytes.extend_from_slice(text.as_bytes());
+            bytes
+        }
+        TextEncoding::Utf16Le => {
+            let mut bytes = vec![0xFF, 0xFE];
+            for unit in text.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            bytes
+        }
+        TextEncoding::Utf16Be => {
+            let mut bytes = vec![0xFE, 0xFF];
+            for unit in text.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_be_bytes());
+            }
+            bytes
+        }
+        TextEncoding::Latin1 => {
+            let mut bytes = Vec::with_capacity(text.len());
+            for ch in text.chars() {
+                let code = ch as u32;
+                bytes.push(if code <= 0xFF { code as u8 } else { b'?' });
+            }
+            bytes
+        }
+    }
+}
+
+pub fn latin1_is_lossy(text: &str) -> bool {
+    text.chars().any(|ch| (ch as u32) > 0xFF)
+}
+
+pub fn detect_line_ending(content: &str) -> (LineEnding, bool) {
+    let bytes = content.as_bytes();
+    let mut first: Option<LineEnding> = None;
+    let mut mixed = false;
+    let mut index = 0;
+    let mut seen_lf = false;
+    let mut seen_crlf = false;
+    let mut seen_cr = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' => {
+                let crlf = bytes.get(index + 1) == Some(&b'\n');
+                let ending = if crlf {
+                    seen_crlf = true;
+                    LineEnding::CrLf
+                } else {
+                    seen_cr = true;
+                    LineEnding::Cr
+                };
+                if let Some(first_ending) = first {
+                    if first_ending != ending {
+                        mixed = true;
+                    }
+                } else {
+                    first = Some(ending);
+                }
+                if crlf {
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+            }
+            b'\n' => {
+                seen_lf = true;
+                if let Some(first_ending) = first {
+                    if first_ending != LineEnding::Lf {
+                        mixed = true;
+                    }
+                } else {
+                    first = Some(LineEnding::Lf);
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    if [seen_lf, seen_crlf, seen_cr]
+        .into_iter()
+        .filter(|seen| *seen)
+        .count()
+        > 1
+    {
+        mixed = true;
+    }
+    (first.unwrap_or(LineEnding::Lf), mixed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskStamp {
+    pub modified: Option<SystemTime>,
+    pub len: u64,
+    pub readonly: bool,
+}
+
+impl DiskStamp {
+    pub fn from_metadata(metadata: &fs::Metadata) -> Self {
+        Self {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+            readonly: metadata.permissions().readonly(),
+        }
+    }
+
+    pub fn of_path(path: &std::path::Path) -> Option<Self> {
+        fs::metadata(path).ok().map(|metadata| Self::from_metadata(&metadata))
     }
 }
 
@@ -59,6 +246,10 @@ pub struct Snapshot {
     pub lines: Arc<[String]>,
     pub row: usize,
     pub col: usize,
+    pub selection_anchor: Option<CursorPosition>,
+    pub extra_cursors: Vec<CursorPosition>,
+    pub extra_selections: Vec<(CursorPosition, CursorPosition)>,
+    pub box_selection: Option<BoxSelection>,
     pub memory_bytes: usize,
 }
 
@@ -73,6 +264,11 @@ pub struct Document {
     pub box_selection: Option<BoxSelection>,
     pub file: Option<PathBuf>,
     pub line_ending: LineEnding,
+    pub encoding: TextEncoding,
+    pub mixed_line_endings: bool,
+    pub read_only: bool,
+    pub externally_deleted: bool,
+    pub disk_stamp: Option<DiskStamp>,
     pub modified: bool,
     pub disk_content: Option<String>,
     pub recovery_name: String,
@@ -95,11 +291,9 @@ pub struct Document {
 impl Document {
     pub fn new(file: Option<PathBuf>, content: String, status: String) -> Self {
         let disk_content = file.as_ref().map(|_| content.clone());
-        let line_ending = content
-            .find('\n')
-            .is_some_and(|index| index > 0 && content.as_bytes()[index - 1] == b'\r')
-            .then_some(LineEnding::CrLf)
-            .unwrap_or(LineEnding::Lf);
+        let (line_ending, mixed_line_endings) = detect_line_ending(&content);
+        let disk_stamp = file.as_deref().and_then(DiskStamp::of_path);
+        let read_only = disk_stamp.as_ref().is_some_and(|stamp| stamp.readonly);
         Self {
             lines: split_lines(&content),
             folded_functions: HashSet::new(),
@@ -111,6 +305,11 @@ impl Document {
             box_selection: None,
             file,
             line_ending,
+            encoding: TextEncoding::Utf8,
+            mixed_line_endings,
+            read_only,
+            externally_deleted: false,
+            disk_stamp,
             modified: false,
             disk_content,
             recovery_name: format!(
@@ -141,6 +340,31 @@ impl Document {
 
     pub fn to_text(&self) -> String {
         self.lines.join(self.line_ending.as_str())
+    }
+
+    pub fn encoded_bytes(&self) -> Vec<u8> {
+        encode_text(&self.to_text(), self.encoding)
+    }
+
+    pub fn refresh_disk_stamp(&mut self) {
+        match self.file.as_deref() {
+            Some(path) => {
+                self.disk_stamp = DiskStamp::of_path(path);
+                self.read_only = self.disk_stamp.as_ref().is_some_and(|stamp| stamp.readonly);
+                self.externally_deleted = self.disk_stamp.is_none();
+            }
+            None => {
+                self.disk_stamp = None;
+                self.read_only = false;
+                self.externally_deleted = false;
+            }
+        }
+    }
+
+    pub fn disk_changed_since_stamp(&self) -> Option<bool> {
+        let path = self.file.as_deref()?;
+        let current = DiskStamp::of_path(path);
+        Some(current != self.disk_stamp)
     }
 
     pub fn title(&self) -> String {
@@ -279,12 +503,15 @@ impl TabManager {
             return Ok(index);
         }
 
-        let content = fs::read_to_string(&path)?;
-        let document = Document::new(
+        let bytes = fs::read(&path)?;
+        let (content, encoding) = decode_bytes(&bytes);
+        let mut document = Document::new(
             Some(path.clone()),
             content,
             format!("Opened {}", path.display()),
         );
+        document.encoding = encoding;
+        document.refresh_disk_stamp();
         if self.active().is_pristine_untitled() {
             self.documents[self.active] = document;
         } else {
@@ -312,10 +539,22 @@ impl TabManager {
 }
 
 fn split_lines(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = text
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
-        .collect();
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                lines.push(std::mem::take(&mut current));
+            }
+            '\n' => lines.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    lines.push(current);
     if lines.is_empty() {
         lines.push(String::new());
     }

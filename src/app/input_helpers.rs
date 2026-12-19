@@ -75,8 +75,29 @@ pub(super) fn shortcut_key(name: &str) -> Option<Key> {
         "x" => Some(Key::X),
         "y" => Some(Key::Y),
         "z" => Some(Key::Z),
+        "f1" => Some(Key::F1),
         "f2" => Some(Key::F2),
+        "f3" => Some(Key::F3),
+        "f4" => Some(Key::F4),
+        "f5" => Some(Key::F5),
+        "f6" => Some(Key::F6),
+        "f7" => Some(Key::F7),
+        "f8" => Some(Key::F8),
+        "f9" => Some(Key::F9),
+        "f10" => Some(Key::F10),
+        "f11" => Some(Key::F11),
         "f12" => Some(Key::F12),
+        "arrowleft" | "left" => Some(Key::ArrowLeft),
+        "arrowright" | "right" => Some(Key::ArrowRight),
+        "arrowup" | "up" => Some(Key::ArrowUp),
+        "arrowdown" | "down" => Some(Key::ArrowDown),
+        "home" => Some(Key::Home),
+        "end" => Some(Key::End),
+        "pageup" => Some(Key::PageUp),
+        "pagedown" => Some(Key::PageDown),
+        "insert" => Some(Key::Insert),
+        "delete" | "del" => Some(Key::Delete),
+        "backspace" => Some(Key::Backspace),
         "tab" => Some(Key::Tab),
         "enter" | "return" => Some(Key::Enter),
         "escape" | "esc" => Some(Key::Escape),
@@ -89,9 +110,16 @@ pub(super) fn shortcut_key(name: &str) -> Option<Key> {
     }
 }
 
-pub(super) fn valid_shortcut(binding: &str) -> bool {
+pub(super) fn shortcut_steps(binding: &str) -> Vec<&str> {
+    binding
+        .split_whitespace()
+        .filter(|step| !step.trim().is_empty())
+        .collect()
+}
+
+fn valid_shortcut_step(step: &str) -> bool {
     let mut key_count = 0;
-    for part in binding.split('+') {
+    for part in step.split('+') {
         match part.trim().to_ascii_lowercase().as_str() {
             "ctrl" | "control" | "shift" | "alt" | "command" | "cmd" | "super" => {}
             name if shortcut_key(name).is_some() => key_count += 1,
@@ -101,6 +129,11 @@ pub(super) fn valid_shortcut(binding: &str) -> bool {
     key_count == 1
 }
 
+pub(super) fn valid_shortcut(binding: &str) -> bool {
+    let steps = shortcut_steps(binding);
+    !steps.is_empty() && steps.len() <= 3 && steps.iter().all(|step| valid_shortcut_step(step))
+}
+
 pub(super) fn remember_recent(entries: &mut Vec<PathBuf>, path: PathBuf) {
     entries.retain(|entry| entry != &path);
     entries.insert(0, path);
@@ -108,9 +141,17 @@ pub(super) fn remember_recent(entries: &mut Vec<PathBuf>, path: PathBuf) {
 }
 
 pub(super) fn shortcut_matches(key: Key, modifiers: egui::Modifiers, binding: &str) -> bool {
+    let steps = shortcut_steps(binding);
+    if steps.len() != 1 {
+        return false;
+    }
+    shortcut_matches_step(key, modifiers, steps[0])
+}
+
+pub(super) fn shortcut_matches_step(key: Key, modifiers: egui::Modifiers, step: &str) -> bool {
     let mut expected = egui::Modifiers::default();
     let mut expected_key = None;
-    for part in binding.split('+') {
+    for part in step.split('+') {
         match part.trim().to_ascii_lowercase().as_str() {
             "ctrl" | "control" => expected.ctrl = true,
             "shift" => expected.shift = true,
@@ -127,6 +168,11 @@ pub(super) fn shortcut_matches(key: Key, modifiers: egui::Modifiers, binding: &s
 }
 
 pub(super) fn shortcut_pressed(ctx: &egui::Context, binding: &str) -> bool {
+    let steps = shortcut_steps(binding);
+    if steps.len() != 1 {
+        return false;
+    }
+    let step = steps[0];
     ctx.input(|input| {
         input.events.iter().any(|event| {
             matches!(
@@ -136,7 +182,7 @@ pub(super) fn shortcut_pressed(ctx: &egui::Context, binding: &str) -> bool {
                     pressed: true,
                     modifiers,
                     ..
-                } if shortcut_matches(*key, *modifiers, binding)
+                } if shortcut_matches_step(*key, *modifiers, step)
             )
         })
     })

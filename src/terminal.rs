@@ -571,6 +571,7 @@ pub struct Terminal {
     search_focus_requested: bool,
     pub search_focused: bool,
     search_signature: Option<(String, bool)>,
+    preferred_height: f32,
 }
 
 impl Default for Terminal {
@@ -602,6 +603,21 @@ impl Terminal {
             search_focus_requested: false,
             search_focused: false,
             search_signature: None,
+            preferred_height: 300.0,
+        }
+    }
+
+    pub fn working_directory(&self) -> Option<PathBuf> {
+        self.working_directory.clone()
+    }
+
+    pub fn panel_height(&self) -> Option<f32> {
+        Some(self.preferred_height)
+    }
+
+    pub fn set_panel_height(&mut self, height: f32) {
+        if height.is_finite() && height >= 120.0 {
+            self.preferred_height = height.clamp(120.0, 1400.0);
         }
     }
 
@@ -953,8 +969,8 @@ impl Terminal {
         ctx: &egui::Context,
         palette: &Palette,
     ) -> egui::Response {
-        egui::Panel::bottom("terminal")
-            .default_size(300.0)
+        let response = egui::Panel::bottom("terminal")
+            .default_size(self.preferred_height)
             .min_size(150.0)
             .resizable(true)
             .frame(
@@ -965,7 +981,12 @@ impl Terminal {
             .show(ui, |ui| {
                 self.show(ui, ctx, palette);
             })
-            .response
+            .response;
+        let height = response.rect.height();
+        if height.is_finite() && height >= 120.0 {
+            self.preferred_height = height;
+        }
+        response
     }
 
     pub fn run_in_new_session(&mut self, directory: &Path, command: &str) -> Result<(), String> {

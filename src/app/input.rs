@@ -2,7 +2,7 @@ use super::*;
 
 impl EditorApp {
     pub(super) fn handle_key(&mut self, key: Key, modifiers: egui::Modifiers, ctx: &egui::Context) {
-        if shortcut_matches(key, modifiers, &self.config.keys.toggle_wrap) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("toggle_wrap")) {
             self.base_config.word_wrap = !self.base_config.word_wrap;
             self.scroll_row = 0;
             self.scroll_col = 0;
@@ -14,23 +14,31 @@ impl EditorApp {
             self.apply_effective_config();
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.toggle_comment) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("toggle_comment")) {
             self.toggle_comment();
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("surround_selection")) {
+            self.open_surround_dialog();
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("jump_matching_bracket")) {
+            self.jump_to_matching_bracket();
             return;
         }
         if key == Key::A && modifiers.ctrl && !modifiers.alt && !modifiers.shift {
             self.select_all();
             return;
         }
-        if key == Key::D && modifiers.ctrl && !modifiers.alt && !modifiers.shift {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("add_next_occurrence")) {
             self.add_next_occurrence();
             return;
         }
-        if key == Key::L && modifiers.ctrl && modifiers.shift && !modifiers.alt {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("select_all_occurrences")) {
             self.select_all_occurrences();
             return;
         }
-        if key == Key::A && modifiers.shift && modifiers.alt && !modifiers.ctrl {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("toggle_block_comment")) {
             self.toggle_block_comment();
             return;
         }
@@ -52,16 +60,16 @@ impl EditorApp {
                     self.extend_box_selection_horizontal(-1);
                     return;
                 }
-                Key::ArrowRight => {
-                    self.expand_selection();
-                    return;
-                }
-                Key::ArrowLeft => {
-                    self.shrink_selection();
-                    return;
-                }
                 _ => {}
             }
+        }
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("expand_selection")) {
+            self.expand_selection();
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("shrink_selection")) {
+            self.shrink_selection();
+            return;
         }
         if key == Key::Escape && self.box_selection.is_some() {
             self.clear_box_selection();
@@ -87,35 +95,35 @@ impl EditorApp {
             self.change_selected_indent(modifiers.shift);
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.signature_help) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("signature_help")) {
             self.lsp.request_signature_help(self.lsp_cursor_position());
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.completion) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("completion")) {
             self.request_lsp_completion();
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.hover) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("hover")) {
             self.lsp.request_hover(self.lsp_cursor_position());
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.definition) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("definition")) {
             self.lsp.request_definition(self.lsp_cursor_position());
             return;
         }
-        if modifiers.ctrl && modifiers.shift && !modifiers.alt && key == Key::M {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("document_symbols")) {
             self.open_document_symbols();
             return;
         }
-        if modifiers.ctrl && !modifiers.shift && !modifiers.alt && key == Key::T {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("workspace_symbols")) {
             self.open_workspace_symbols();
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.rename_symbol) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("rename_symbol")) {
             self.open_rename();
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.find_references) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("find_references")) {
             if self.lsp.request_references(self.lsp_cursor_position()) {
                 self.status = "Finding references...".to_owned();
             } else {
@@ -123,11 +131,11 @@ impl EditorApp {
             }
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.format_document) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("format_document")) {
             self.request_editor_action(true);
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.quick_fix) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("quick_fix")) {
             self.request_editor_action(false);
             return;
         }
@@ -144,16 +152,16 @@ impl EditorApp {
             );
             return;
         }
-        if modifiers.ctrl && modifiers.shift && !modifiers.alt && key == Key::D {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("duplicate_line")) {
             self.duplicate_lines(true);
             return;
         }
-        if modifiers.alt
-            && !modifiers.ctrl
-            && !modifiers.shift
-            && matches!(key, Key::ArrowDown | Key::ArrowUp)
-        {
-            self.move_selected_lines(if key == Key::ArrowDown { 1 } else { -1 });
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("move_line_up")) {
+            self.move_selected_lines(-1);
+            return;
+        }
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("move_line_down")) {
+            self.move_selected_lines(1);
             return;
         }
         if self.lsp.completion_open() {
@@ -194,18 +202,18 @@ impl EditorApp {
                 return;
             }
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.search) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("search")) {
             self.open_search();
             return;
         }
         if modifiers.ctrl && key == Key::Tab {
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.undo) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("undo")) {
             self.undo();
             return;
         }
-        if shortcut_matches(key, modifiers, &self.config.keys.redo) {
+        if shortcut_matches(key, modifiers, &self.shortcut_for_id("redo")) {
             self.redo();
             return;
         }

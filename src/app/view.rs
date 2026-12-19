@@ -57,8 +57,8 @@ impl EditorApp {
                 click_line_height,
                 wrapped_for_hit.len(),
             )?;
-            wrapped_for_hit
-                .get(visual_row)
+            (visual_row < wrapped_for_hit.len())
+                .then(|| self.wrapped_segment(&wrapped_for_hit, visual_row))
                 .filter(|segment| segment.start_col == 0)
                 .map(|segment| segment.row)
         });
@@ -298,7 +298,7 @@ impl EditorApp {
         } else if response.hovered()
             && !response.dragged()
             && let Some(pos) = pointer_pos
-            && pos.x >= rect.left() + GUTTER_WIDTH
+            && pos.x >= rect.left() + self.editor_gutter_width()
             && !pointer_in_minimap
             && self
                 .editor_minimap_rect(rect)
@@ -396,7 +396,7 @@ impl EditorApp {
         let line_height = self.editor_line_height();
         let wrapped = self.wrapped_lines(rect.width());
         let cursor_visual_row = self.visual_row_for_cursor(&wrapped);
-        let cursor_segment = wrapped[cursor_visual_row];
+        let cursor_segment = self.wrapped_segment(&wrapped, cursor_visual_row);
         let cursor_column = visual_column(&self.lines[self.row], self.col).saturating_sub(
             visual_column(&self.lines[self.row], cursor_segment.start_col),
         );
@@ -416,8 +416,7 @@ impl EditorApp {
             0
         };
         let cursor_x = rect.left()
-            + GUTTER_WIDTH
-            + 12.0
+            + self.editor_code_left_offset()
             + (cursor_column.saturating_sub(if self.word_wrap { 0 } else { self.scroll_col })
                 as f32
                 + cursor_hint_shift as f32)
@@ -726,9 +725,11 @@ impl EditorApp {
         self.refresh_syntax_cache();
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, self.palette.bg);
-        let text_left = rect.left() + GUTTER_WIDTH;
+        let text_left = rect.left() + self.editor_gutter_width();
         let line_height = self.editor_line_height();
         let char_width = self.editor_char_width();
+        let line_number_right =
+            rect.left() + GUTTER_NUMBER_LEFT + self.editor_gutter_digits() as f32 * char_width;
         let font = FontId::monospace(self.editor_font_size());
         let wrapped = self.wrapped_lines(rect.width());
         let max_scroll = wrapped
@@ -773,6 +774,7 @@ impl EditorApp {
         } else {
             HashMap::new()
         };
+        let large_document = self.large_document_mode;
         let owned_diagnostics;
         let pane_diagnostics: &[Diagnostic] = if let Some(path) = self.file.as_deref() {
             if self.lsp.active_path_matches(path) {
@@ -789,8 +791,57 @@ impl EditorApp {
         } else {
             (display_scroll.floor().max(0.0) as usize).min(wrapped.len() - 1)
         };
-        for visual_row in start_visual..(start_visual + visible_rows).min(wrapped.len()) {
-            let segment = wrapped[visual_row];
+        let visible_end = (start_visual + visible_rows).min(wrapped.len());
+        let rainbow_colors: HashMap<usize, Vec<Option<Color32>>> =
+            if self.config.rainbow_brackets
+                && !self.split_render_inactive
+                && self.lines.len() <= 20_000
+                && !wrapped.is_empty()
+            {
+                let first_row = self
+                    .wrapped_segment(&wrapped, start_visual.min(wrapped.len() - 1))
+                    .row;
+                let last_row = self
+                    .wrapped_segment(&wrapped, visible_end.saturating_sub(1))
+                    .row;
+                bracket_color_map(&self.lines, first_row, last_row, &self.palette)
+            } else {
+                HashMap::new()
+            };
+        let scope_rows = if self.config.highlight_current_scope
+            && !self.split_render_inactive
+            && !large_document
+        {
+            super::editing_tools::enclosing_scope(&self.lines, self.cursor_position())
+                .map(|(start, end)| (start.row.min(end.row), start.row.max(end.row)))
+        } else {
+            None
+        };
+        {
+            let ruler_right = rect.right() - minimap_width;
+            let ruler_scroll = if self.word_wrap { 0 } else { self.scroll_col };
+            for column in self.config.ruler_columns() {
+                let x = text_left
+                    + 12.0
+                    + (column.saturating_sub(ruler_scroll)) as f32 * char_width;
+                if x >= text_left + 12.0 && x < ruler_right {
+                    painter.line_segment(
+                        [Pos2::new(x, text_top), Pos2::new(x, rect.bottom())],
+                        Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(
+                                self.palette.border.r(),
+                                self.palette.border.g(),
+                                self.palette.border.b(),
+                                140,
+                            ),
+                        ),
+                    );
+                }
+            }
+        }
+        for visual_row in start_visual..visible_end {
+            let segment = self.wrapped_segment(&wrapped, visual_row);
             let row = segment.row;
             let line = &self.lines[row];
             let line_char_len = line.chars().count();
@@ -861,6 +912,22 @@ impl EditorApp {
                     guide_col += indent_size;
                 }
             }
+            if let Some((scope_start, scope_end)) = scope_rows
+                && row >= scope_start
+                && row <= scope_end
+                && row != self.row
+            {
+                painter.rect_filled(
+                    line_rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(
+                        self.palette.accent.r(),
+                        self.palette.accent.g(),
+                        self.palette.accent.b(),
+                        16,
+                    ),
+                );
+            }
             if row == self.row {
                 painter.rect_filled(line_rect, 0.0, self.palette.surface);
                 painter.rect_filled(
@@ -888,17 +955,19 @@ impl EditorApp {
                 }
             }
             if let Some(diagnostic) = row_diagnostic {
-                painter.rect_filled(line_rect, 0.0, diagnostic_background_color(diagnostic));
+                painter.rect_filled(line_rect, 0.0, diagnostic_background_color(diagnostic, &self.palette));
                 painter.rect_filled(
                     Rect::from_min_size(Pos2::new(text_left - 4.0, y), Vec2::new(3.0, line_height)),
                     0.0,
-                    diagnostic_color(diagnostic),
+                    diagnostic_color_for(diagnostic, &self.palette),
                 );
             }
+            let mut whitespace_selection: Vec<(usize, usize)> = Vec::new();
             if let Some((start, end)) = self.visual_line_range()
                 && row >= start
                 && row <= end
             {
+                whitespace_selection.push((0, line_char_len));
                 painter.rect_filled(line_rect, 0.0, self.palette.selection);
             } else if let Some((start, end)) = self.selection_range()
                 && row >= start.row
@@ -913,6 +982,10 @@ impl EditorApp {
                 let local_start = selection_start.max(segment.start_col);
                 let local_end = selection_end.min(segment.end_col);
                 if local_start < local_end {
+                    whitespace_selection.push((
+                        local_start - segment.start_col,
+                        local_end - segment.start_col,
+                    ));
                     let left = display_x(local_start);
                     let mut right = display_x(local_end);
                     if row < end.row && local_end == segment.end_col {
@@ -945,6 +1018,10 @@ impl EditorApp {
                 let local_start = selection_start.max(segment.start_col);
                 let local_end = selection_end.min(segment.end_col);
                 if local_start < local_end {
+                    whitespace_selection.push((
+                        local_start - segment.start_col,
+                        local_end - segment.start_col,
+                    ));
                     let left = display_x(local_start);
                     let mut right = display_x(local_end);
                     if row < end.row && local_end == segment.end_col {
@@ -1001,16 +1078,16 @@ impl EditorApp {
                         Stroke::new(1.5, self.palette.muted),
                     ));
                 }
-                let number = format!("{:>4}", row + 1);
+                let number = (row + 1).to_string();
                 painter.text(
-                    Pos2::new(rect.left() + 19.0, y + 2.0),
-                    Align2::LEFT_TOP,
+                    Pos2::new(line_number_right, y + 2.0),
+                    Align2::RIGHT_TOP,
                     number,
                     font.clone(),
                     if row == self.row {
                         self.palette.accent
                     } else {
-                        row_diagnostic.map_or(self.palette.muted, diagnostic_color)
+                        row_diagnostic.map_or(self.palette.muted, |diagnostic| diagnostic_color_for(diagnostic, &self.palette))
                     },
                 );
             }
@@ -1029,6 +1106,12 @@ impl EditorApp {
                     })
                 })
                 .collect::<Vec<_>>();
+            let char_colors: Option<Vec<Option<Color32>>> = rainbow_colors
+                .get(&row)
+                .and_then(|colors| {
+                    (segment.end_col <= colors.len())
+                        .then(|| colors[segment.start_col..segment.end_col].to_vec())
+                });
             paint_code_line(
                 &painter,
                 segment_text,
@@ -1039,6 +1122,13 @@ impl EditorApp {
                 &segment_hints,
                 &self.palette,
                 char_width,
+                self.config.render_whitespace,
+                &whitespace_selection,
+                char_colors.as_deref(),
+                (self.config.render_line_endings
+                    && segment.end_col == line_char_len
+                    && !self.folded_functions.contains(&row))
+                .then_some(self.line_ending),
             );
             if self.folded_functions.contains(&row)
                 && segment.end_col == line_char_len
@@ -1074,6 +1164,7 @@ impl EditorApp {
                     Pos2::new(x, y + 2.0),
                     rect.right() - 8.0,
                     &font,
+                    &self.palette,
                 );
             }
             for diagnostic in pane_diagnostics.iter().filter(|diagnostic| {
@@ -1101,14 +1192,14 @@ impl EditorApp {
                         Pos2::new(left, y + line_height - 2.0),
                         Pos2::new(right, y + line_height - 2.0),
                     ],
-                    Stroke::new(1.5, diagnostic_color(diagnostic)),
+                    Stroke::new(1.5, diagnostic_color_for(diagnostic, &self.palette)),
                 );
             }
         }
 
         if !self.split_render_inactive {
             let cursor_visual_row = self.visual_row_for_cursor(&wrapped);
-            let segment = wrapped[cursor_visual_row];
+            let segment = self.wrapped_segment(&wrapped, cursor_visual_row);
             let cursor_visual_col = visual_column(&self.lines[self.row], self.col)
                 .saturating_sub(visual_column(&self.lines[self.row], segment.start_col));
             let cursor_x = text_left
@@ -1218,16 +1309,8 @@ impl EditorApp {
                     );
                 }
                 for position in &self.extra_cursors {
-                    let visual_row = wrapped
-                        .iter()
-                        .position(|segment| {
-                            segment.row == position.row
-                                && position.col >= segment.start_col
-                                && (position.col < segment.end_col
-                                    || segment.end_col == self.line_len(position.row))
-                        })
-                        .unwrap_or(cursor_visual_row);
-                    let extra_segment = wrapped[visual_row];
+                    let visual_row = self.visual_row_for_position(&wrapped, *position);
+                    let extra_segment = self.wrapped_segment(&wrapped, visual_row);
                     let visual_col = visual_column(&self.lines[position.row], position.col)
                         .saturating_sub(visual_column(
                             &self.lines[position.row],
@@ -1281,9 +1364,9 @@ impl EditorApp {
                 Stroke::new(1.0, self.palette.border),
             );
             painter.text(
-                Pos2::new(rect.left() + 19.0, y + 2.0),
-                Align2::LEFT_TOP,
-                format!("{:>4}", row + 1),
+                Pos2::new(line_number_right, y + 2.0),
+                Align2::RIGHT_TOP,
+                (row + 1).to_string(),
                 font.clone(),
                 self.palette.muted,
             );
@@ -1307,7 +1390,7 @@ impl EditorApp {
             let stride = ((total as f32 / minimap.height().max(1.0)).ceil() as usize).max(1);
             let marker_base = self.palette.muted.gamma_multiply(0.75);
             for visual_row in (0..wrapped.len()).step_by(stride) {
-                let segment = wrapped[visual_row];
+                let segment = self.wrapped_segment(&wrapped, visual_row);
                 let line = &self.lines[segment.row];
                 if line.trim().is_empty() {
                     continue;
@@ -1379,7 +1462,7 @@ impl EditorApp {
                         Pos2::new(minimap.right() - 2.0, y),
                         Pos2::new(minimap.right() - 2.0, y + 2.0),
                     ],
-                    Stroke::new(1.5, diagnostic_color(diagnostic)),
+                    Stroke::new(1.5, diagnostic_color_for(diagnostic, &self.palette)),
                 );
             }
         }

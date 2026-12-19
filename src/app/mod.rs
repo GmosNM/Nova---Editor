@@ -32,6 +32,9 @@ mod tests;
 #[cfg(test)]
 mod feature_tests;
 
+#[cfg(test)]
+mod v02_tests;
+
 use self::editing::clamp_document_cursor;
 use self::editing_tools::{ActiveSnippet, SelectionSnapshot};
 use self::lsp_actions::RenamePreview;
@@ -82,7 +85,10 @@ use lsp::{Diagnostic, LspClient, LspStatus, Position as LspPosition};
 use search::SearchState;
 use settings::{EditorConfig, SessionDocument, SessionState, ThemeChoice};
 use syntax::{HighlightKind, HighlightSpan, SyntaxCacheUpdate, SyntaxHighlighter};
-use tabs::{BoxSelection, CursorPosition, Document, LineEnding, Mode, Pending, Snapshot, TabManager};
+use tabs::{
+    BoxSelection, CursorPosition, Document, LineEnding, Mode, Pending, Snapshot, TabManager,
+    TextEncoding,
+};
 use terminal::Terminal;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -108,7 +114,10 @@ const SEARCH_CURRENT_MATCH: Color32 = Color32::from_rgb(150, 100, 30);
 const CHAR_WIDTH: f32 = 9.6;
 const LINE_HEIGHT: f32 = 21.0;
 const WHEEL_SCROLL_MULTIPLIER: f32 = 3.0;
-const GUTTER_WIDTH: f32 = 58.0;
+const GUTTER_NUMBER_LEFT: f32 = 19.0;
+const GUTTER_NUMBER_GAP: f32 = 18.0;
+const GUTTER_CODE_PADDING: f32 = 12.0;
+const GUTTER_MIN_DIGITS: usize = 4;
 const MINIMAP_WIDTH: f32 = 64.0;
 const MINIMAP_MIN_VIEWPORT: f32 = 480.0;
 const BREADCRUMB_HEIGHT: f32 = 24.0;
@@ -134,13 +143,30 @@ pub(crate) struct Palette {
     pub(crate) search_match: Color32,
     pub(crate) search_current: Color32,
     pub(crate) bracket_match: Color32,
+    pub(crate) error: Color32,
+    pub(crate) warning: Color32,
 }
 
 #[derive(Clone, Copy)]
-struct WrappedLine {
+pub(super) struct WrappedLine {
     row: usize,
     start_col: usize,
     end_col: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct HistoryEntry {
+    pub(super) path: PathBuf,
+    pub(super) label: String,
+    pub(super) content: String,
+}
+
+#[derive(Clone)]
+pub(super) struct ExternalChange {
+    pub(super) doc_id: String,
+    pub(super) path: PathBuf,
+    pub(super) disk_text: Option<String>,
+    pub(super) encoding: TextEncoding,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,11 +191,73 @@ struct TabSyntaxState {
 }
 
 #[derive(Clone)]
+pub(super) enum WrappedLines {
+    Materialized(Rc<[WrappedLine]>),
+    Virtual { rows: usize },
+}
+
+impl WrappedLines {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Materialized(lines) => lines.len(),
+            Self::Virtual { rows } => *rows,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(super) fn materialized(&self) -> Option<&[WrappedLine]> {
+        match self {
+            Self::Materialized(lines) => Some(lines),
+            Self::Virtual { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn ptr_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Materialized(left), Self::Materialized(right)) => Rc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn iter(&self) -> std::vec::IntoIter<WrappedLine> {
+        match self {
+            Self::Materialized(lines) => lines.to_vec().into_iter(),
+            Self::Virtual { rows } => (0..*rows)
+                .map(|row| WrappedLine {
+                    row,
+                    start_col: 0,
+                    end_col: 0,
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn last(&self) -> Option<WrappedLine> {
+        match self {
+            Self::Materialized(lines) => lines.last().copied(),
+            Self::Virtual { rows } => rows.checked_sub(1).map(|row| WrappedLine {
+                row,
+                start_col: 0,
+                end_col: 0,
+            }),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct WrappedLinesCache {
     viewport_width: f32,
     char_width: f32,
+    gutter_width: f32,
     word_wrap: bool,
-    lines: Rc<[WrappedLine]>,
+    lines: WrappedLines,
 }
 
 #[derive(Clone, Default)]
@@ -201,6 +289,8 @@ pub(crate) fn palette_for(theme: ThemeChoice) -> Palette {
             search_match: SEARCH_MATCH,
             search_current: SEARCH_CURRENT_MATCH,
             bracket_match: Color32::from_rgb(70, 95, 125),
+            error: Color32::from_rgb(240, 95, 95),
+            warning: Color32::from_rgb(255, 150, 60),
         },
         ThemeChoice::Light => Palette {
             bg: Color32::from_rgb(250, 251, 253),
@@ -220,7 +310,77 @@ pub(crate) fn palette_for(theme: ThemeChoice) -> Palette {
             search_match: Color32::from_rgb(255, 227, 155),
             search_current: Color32::from_rgb(250, 192, 88),
             bracket_match: Color32::from_rgb(190, 215, 242),
+            error: Color32::from_rgb(205, 55, 55),
+            warning: Color32::from_rgb(180, 105, 15),
         },
+        ThemeChoice::HighContrast => Palette {
+            bg: Color32::from_rgb(0, 0, 0),
+            panel: Color32::from_rgb(12, 12, 12),
+            surface: Color32::from_rgb(26, 26, 26),
+            border: Color32::from_rgb(230, 230, 230),
+            text: Color32::from_rgb(255, 255, 255),
+            muted: Color32::from_rgb(205, 205, 205),
+            accent: Color32::from_rgb(107, 211, 255),
+            insert: Color32::from_rgb(126, 255, 168),
+            keyword: Color32::from_rgb(255, 160, 255),
+            string: Color32::from_rgb(255, 224, 130),
+            comment: Color32::from_rgb(170, 255, 190),
+            number: Color32::from_rgb(255, 190, 120),
+            type_color: Color32::from_rgb(130, 235, 255),
+            selection: Color32::from_rgb(0, 82, 155),
+            search_match: Color32::from_rgb(120, 85, 0),
+            search_current: Color32::from_rgb(190, 120, 0),
+            bracket_match: Color32::from_rgb(120, 170, 255),
+            error: Color32::from_rgb(255, 110, 110),
+            warning: Color32::from_rgb(255, 190, 70),
+        },
+    }
+}
+
+pub(crate) fn palette_with_overrides(theme: ThemeChoice, overrides: &settings::ThemeOverrides) -> Palette {
+    let mut palette = palette_for(theme);
+    apply_palette_overrides(&mut palette, overrides);
+    palette
+}
+
+fn apply_palette_overrides(palette: &mut Palette, overrides: &settings::ThemeOverrides) {
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.background) {
+        palette.bg = color;
+        palette.panel = color.gamma_multiply(1.12);
+        palette.surface = color.gamma_multiply(1.22);
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.foreground) {
+        palette.text = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.accent) {
+        palette.accent = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.selection) {
+        palette.selection = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.gutter) {
+        palette.muted = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.comment) {
+        palette.comment = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.keyword) {
+        palette.keyword = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.string) {
+        palette.string = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.number) {
+        palette.number = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.function) {
+        palette.type_color = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.error) {
+        palette.error = color;
+    }
+    if let Some(color) = settings::ThemeOverrides::color(&overrides.warning) {
+        palette.warning = color;
     }
 }
 
@@ -318,6 +478,17 @@ struct EditorApp {
     goto_focus: bool,
     settings_open: bool,
     settings_draft: EditorConfig,
+    settings_tab: usize,
+    settings_search: String,
+    settings_binding_drafts: HashMap<String, String>,
+    settings_new_language: String,
+    settings_new_language_size: String,
+    history_open: bool,
+    history_entries: Vec<HistoryEntry>,
+    history_selected: usize,
+    external_prompt: Option<ExternalChange>,
+    last_disk_poll: Instant,
+    recovery_prompt_open: bool,
     recent_open: bool,
     recent_files: Vec<PathBuf>,
     recent_workspaces: Vec<PathBuf>,
@@ -337,6 +508,10 @@ struct EditorApp {
     cursor_render_pos: Option<Pos2>,
     selection_history: Vec<SelectionSnapshot>,
     active_snippet: Option<ActiveSnippet>,
+    pending_chord: Option<(String, Instant)>,
+    surround_open: bool,
+    surround_input: String,
+    surround_focus_pending: bool,
     ai_chat: ai::AiChatState,
     lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge,
 }
@@ -361,7 +536,9 @@ impl EditorApp {
     }
 
     fn editor_font_size(&self) -> f32 {
-        self.config.font_size.clamp(10.0, 19.0)
+        self.config
+            .font_size_for_path(self.file.as_deref())
+            .clamp(8.0, 48.0)
     }
 
     fn editor_char_width(&self) -> f32 {
@@ -369,7 +546,27 @@ impl EditorApp {
     }
 
     fn editor_line_height(&self) -> f32 {
-        self.editor_font_size() * 1.3125
+        self.editor_font_size() * self.config.line_height.clamp(0.8, 3.0)
+    }
+
+    pub(super) fn editor_gutter_digits(&self) -> usize {
+        self.lines
+            .len()
+            .max(1)
+            .to_string()
+            .len()
+            .max(GUTTER_MIN_DIGITS)
+    }
+
+    pub(super) fn editor_gutter_width(&self) -> f32 {
+        GUTTER_NUMBER_LEFT
+            + self.editor_gutter_digits() as f32 * self.editor_char_width()
+            + GUTTER_NUMBER_GAP
+            - GUTTER_CODE_PADDING
+    }
+
+    pub(super) fn editor_code_left_offset(&self) -> f32 {
+        self.editor_gutter_width() + GUTTER_CODE_PADDING
     }
 
     #[cfg(test)]
@@ -384,7 +581,7 @@ impl EditorApp {
         config: EditorConfig,
         config_dir: Option<PathBuf>,
     ) -> Self {
-        let palette = palette_for(config.theme);
+        let palette = palette_with_overrides(config.theme, &config.theme_overrides);
         Self {
             tabs: TabManager::new(Document::new(file, content, status)),
             workspace: Workspace::default(),
@@ -481,6 +678,17 @@ impl EditorApp {
             goto_focus: false,
             settings_open: false,
             settings_draft: config.clone(),
+            settings_tab: 0,
+            settings_search: String::new(),
+            settings_binding_drafts: HashMap::new(),
+            settings_new_language: String::new(),
+            settings_new_language_size: String::new(),
+            history_open: false,
+            history_entries: Vec::new(),
+            history_selected: 0,
+            external_prompt: None,
+            last_disk_poll: Instant::now(),
+            recovery_prompt_open: false,
             recent_open: false,
             recent_files: Vec::new(),
             recent_workspaces: Vec::new(),
@@ -498,6 +706,10 @@ impl EditorApp {
             lsp_setup_open: false,
             selection_history: Vec::new(),
             active_snippet: None,
+            pending_chord: None,
+            surround_open: false,
+            surround_input: String::new(),
+            surround_focus_pending: false,
             ai_chat: ai::AiChatState::default(),
             lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge::default(),
         }
@@ -517,6 +729,10 @@ impl EditorApp {
             lines: Arc::from(self.lines.clone()),
             row: self.row,
             col: self.col,
+            selection_anchor: self.selection_anchor,
+            extra_cursors: self.extra_cursors.clone(),
+            extra_selections: self.extra_selections.clone(),
+            box_selection: self.box_selection,
             memory_bytes,
         }
     }
@@ -541,6 +757,12 @@ impl EditorApp {
         if self.undo.len() > 200 {
             let removed = self.undo.remove(0);
             self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
+        }
+        if memory_bytes > MAX_UNDO_HISTORY_BYTES {
+            while self.undo.len() > 1 && self.history_bytes > MAX_UNDO_HISTORY_BYTES {
+                let removed = self.undo.remove(0);
+                self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
+            }
         }
         self.trim_history();
     }
@@ -623,10 +845,16 @@ impl EditorApp {
     pub(super) fn is_large_document(&mut self) -> bool {
         let mut large = self.lines.len() > LARGE_DOCUMENT_MAX_LINES;
         if !large {
+            let configured = self
+                .config
+                .large_file_mode_mb
+                .clamp(1, 2048)
+                .saturating_mul(1024 * 1024) as usize;
+            let byte_limit = LARGE_DOCUMENT_MAX_BYTES.min(configured);
             let mut bytes = self.lines.len().saturating_sub(1);
             for line in &self.lines {
                 bytes = bytes.saturating_add(line.len());
-                if bytes > LARGE_DOCUMENT_MAX_BYTES {
+                if bytes > byte_limit {
                     large = true;
                     break;
                 }
@@ -698,7 +926,7 @@ impl EditorApp {
             self.display_scroll_row = self.scroll_row as f32;
         }
         self.terminal.set_shell_config(self.config.terminal.clone());
-        self.palette = palette_for(self.config.theme);
+        self.palette = palette_with_overrides(self.config.theme, &self.config.theme_overrides);
         if previous_vim != self.config.vim_mode {
             for (_, document) in self.tabs.iter_mut() {
                 document.mode = if self.config.vim_mode {
@@ -900,9 +1128,9 @@ impl EditorApp {
             || self.commands.open
             || self.git_panel.open
             || self.git_push_confirmation_open()
-            || shortcut_pressed(ctx, &self.config.keys.command_palette)
-            || shortcut_pressed(ctx, &self.config.keys.project_run)
-            || shortcut_pressed(ctx, &self.config.keys.project_test)
+            || shortcut_pressed(ctx, &self.shortcut_for_id("command_palette"))
+            || shortcut_pressed(ctx, &self.shortcut_for_id("project_run"))
+            || shortcut_pressed(ctx, &self.shortcut_for_id("project_test"))
         {
             return;
         }
@@ -1087,14 +1315,17 @@ pub(crate) fn run() -> eframe::Result {
             format!("Workspace: {}", path.display()),
             Some(path),
         ),
-        Some(path) => match fs::read_to_string(&path) {
-            Ok(content) => match fs::canonicalize(&path) {
-                Ok(canonical_path) => (
-                    Some(canonical_path),
-                    content,
-                    format!("Opened {}", path.display()),
-                    None,
-                ),
+        Some(path) => match fs::read(&path) {
+            Ok(bytes) => match fs::canonicalize(&path) {
+                Ok(canonical_path) => {
+                    let (content, encoding) = tabs::decode_bytes(&bytes);
+                    let status = if encoding == TextEncoding::Utf8 {
+                        format!("Opened {}", path.display())
+                    } else {
+                        format!("Opened {} ({})", path.display(), encoding.label())
+                    };
+                    (Some(canonical_path), content, status, None)
+                }
                 Err(error) => (
                     None,
                     String::new(),
@@ -1127,11 +1358,16 @@ pub(crate) fn run() -> eframe::Result {
         "Nova",
         options,
         Box::new(move |creation_context| {
-            let palette = palette_for(config.theme);
+            let palette = palette_with_overrides(config.theme, &config.theme_overrides);
             let mut visuals = match config.theme {
-                ThemeChoice::Dark => egui::Visuals::dark(),
+                ThemeChoice::Dark | ThemeChoice::HighContrast => egui::Visuals::dark(),
                 ThemeChoice::Light => egui::Visuals::light(),
             };
+            if config.theme == ThemeChoice::HighContrast {
+                visuals.window_stroke = egui::Stroke::new(1.5, palette.border);
+                visuals.selection.bg_fill = palette.selection;
+                visuals.selection.stroke = egui::Stroke::new(1.0, palette.text);
+            }
             visuals.panel_fill = palette.panel;
             visuals.window_fill = palette.panel;
             visuals.extreme_bg_color = palette.bg;
@@ -1155,7 +1391,7 @@ pub(crate) fn run() -> eframe::Result {
             }
             creation_context.egui_ctx.set_visuals(visuals);
             let egui_theme = match config.theme {
-                ThemeChoice::Dark => egui::Theme::Dark,
+                ThemeChoice::Dark | ThemeChoice::HighContrast => egui::Theme::Dark,
                 ThemeChoice::Light => egui::Theme::Light,
             };
             creation_context.egui_ctx.style_mut_of(egui_theme, |style| {
@@ -1175,8 +1411,20 @@ pub(crate) fn run() -> eframe::Result {
                 config,
                 config_dir,
             );
+            if let Some(path) = app.file.clone()
+                && let Ok(bytes) = fs::read(&path)
+            {
+                let (_, encoding) = tabs::decode_bytes(&bytes);
+                app.encoding = encoding;
+                app.refresh_disk_stamp();
+            }
             app.welcome_open = !app.config.onboarding_complete;
-            let font_error = configure_windows_fonts(&creation_context.egui_ctx).err();
+            let font_error = configure_windows_fonts(
+                &creation_context.egui_ctx,
+                &app.config.font_fallbacks,
+                app.config.font_ligatures,
+            )
+            .err();
             app.lsp
                 .set_repaint_context(creation_context.egui_ctx.clone());
             if let Some(path) = workspace_path {
@@ -1194,6 +1442,7 @@ pub(crate) fn run() -> eframe::Result {
                 }
             } else if restore_on_startup {
                 app.restore_session();
+                app.detect_crash_recovery();
             }
             app.sync_terminal_working_directory();
             app.sync_lsp_document();

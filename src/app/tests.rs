@@ -196,7 +196,7 @@ fn twenty_tabs_fit_flexible_topbar_width() {
 fn wrapped_lines_keep_cursor_and_mouse_positions_on_the_logical_line() {
     let mut editor = EditorApp::new(None, "abcdefghij\nnext".to_owned(), String::new());
     editor.word_wrap = true;
-    let width = GUTTER_WIDTH + 24.0 + CHAR_WIDTH * 4.0 + 0.1;
+    let width = editor.editor_gutter_width() + 24.0 + CHAR_WIDTH * 4.0 + 0.1;
     let wrapped = editor.wrapped_lines(width);
     assert_eq!(
         wrapped
@@ -211,7 +211,7 @@ fn wrapped_lines_keep_cursor_and_mouse_positions_on_the_logical_line() {
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 120.0));
     let cursor = editor.cursor_from_pointer(
         Pos2::new(
-            GUTTER_WIDTH + 12.0 + CHAR_WIDTH + 1.0,
+            editor.editor_code_left_offset() + CHAR_WIDTH + 1.0,
             12.0 + LINE_HEIGHT + 5.0,
         ),
         rect,
@@ -223,16 +223,16 @@ fn wrapped_lines_keep_cursor_and_mouse_positions_on_the_logical_line() {
 fn wrapped_layout_is_reused_and_invalidated_for_edits_tabs_and_size() {
     let mut editor = EditorApp::new(None, "abcdefghij".to_owned(), String::new());
     editor.word_wrap = true;
-    let narrow = GUTTER_WIDTH + 24.0 + CHAR_WIDTH * 4.0 + 0.1;
+    let narrow = editor.editor_gutter_width() + 24.0 + CHAR_WIDTH * 4.0 + 0.1;
     let first = editor.wrapped_lines(narrow);
-    assert!(Rc::ptr_eq(&first, &editor.wrapped_lines(narrow)));
+    assert!(first.ptr_eq(&editor.wrapped_lines(narrow)));
     assert_eq!(first.len(), 3);
 
     editor.mode = Mode::Insert;
     editor.col = 0;
     editor.insert_text("x");
     let edited = editor.wrapped_lines(narrow);
-    assert!(!Rc::ptr_eq(&first, &edited));
+    assert!(!first.ptr_eq(&edited));
     assert_eq!(edited.last().unwrap().end_col, 11);
 
     let wide = editor.wrapped_lines(narrow + CHAR_WIDTH * 10.0);
@@ -251,7 +251,7 @@ fn wrapping_preserves_unicode_grapheme_boundaries_at_narrow_widths() {
         for columns in 1..=5 {
             let mut editor = EditorApp::new(None, text.to_owned(), String::new());
             editor.word_wrap = true;
-            let width = GUTTER_WIDTH + 24.0 + CHAR_WIDTH * columns as f32 + 0.1;
+            let width = editor.editor_gutter_width() + 24.0 + CHAR_WIDTH * columns as f32 + 0.1;
             let mut expected = Vec::new();
             let len = text.chars().count();
             if len == 0 {
@@ -398,7 +398,7 @@ fn gutter_click_toggles_a_function_fold() {
 #[test]
 fn windows_fallback_fonts_include_editor_symbols() {
     let ctx = egui::Context::default();
-    configure_windows_fonts(&ctx).expect("load Windows fallback fonts");
+    configure_windows_fonts(&ctx, "", true).expect("load Windows fallback fonts");
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         for font in [FontId::proportional(14.0), FontId::monospace(14.0)] {
             for character in "▾▸↻−×•…ع".chars() {
@@ -579,11 +579,7 @@ fn autosave_conflict_preserves_external_file_and_recovers_draft() {
     assert!(restored.modified);
     assert!(restored.persist_session().is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "external");
-    fs::remove_file(directory.join(&restored.recovery_name)).unwrap();
-    fs::remove_file(path).unwrap();
-    fs::remove_file(directory.join("session.json")).unwrap();
-    fs::remove_file(directory.join(&editor.recovery_name)).unwrap();
-    fs::remove_dir(directory).unwrap();
+    fs::remove_dir_all(&directory).unwrap();
 }
 
 #[test]
@@ -1250,11 +1246,45 @@ fn ctrl_tab_is_left_for_the_tab_switch_shortcut() {
 }
 
 #[test]
+fn gutter_gap_scales_with_font_size_and_line_count() {
+    let mut editor = EditorApp::new(None, "fn main() {}\n".to_owned(), String::new());
+    let default_code_left = editor.editor_code_left_offset();
+    editor.config.font_size = 24.0;
+    let large_code_left = editor.editor_code_left_offset();
+    assert!(large_code_left > default_code_left);
+
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        editor.paint_editor(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 120.0)),
+            &ctx,
+        );
+    });
+    output.textures_delta.clear();
+    let number = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "1" => Some(text),
+            _ => None,
+        })
+        .expect("line number was not painted");
+    let number_right = number.pos.x + number.galley.size().x;
+    assert!(large_code_left - number_right >= GUTTER_NUMBER_GAP - 0.5);
+
+    let many_lines = EditorApp::new(None, "x\n".repeat(10_000), String::new());
+    assert_eq!(many_lines.editor_gutter_digits(), 5);
+    let short = EditorApp::new(None, "x".to_owned(), String::new());
+    assert!(many_lines.editor_gutter_width() > short.editor_gutter_width());
+}
+
+#[test]
 fn mouse_drag_selects_text_and_typing_replaces_it() {
     let mut editor = EditorApp::new(None, "hello world".to_owned(), String::new());
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 240.0));
-    let start = Pos2::new(GUTTER_WIDTH + 12.0 + CHAR_WIDTH + 1.0, 13.0);
-    let end = Pos2::new(GUTTER_WIDTH + 12.0 + CHAR_WIDTH * 5.0 + 1.0, 13.0);
+    let start = Pos2::new(editor.editor_code_left_offset() + CHAR_WIDTH + 1.0, 13.0);
+    let end = Pos2::new(editor.editor_code_left_offset() + CHAR_WIDTH * 5.0 + 1.0, 13.0);
 
     editor.begin_mouse_selection(start, rect);
     editor.extend_mouse_selection(end, rect);
@@ -1277,8 +1307,8 @@ fn mouse_drag_selects_text_and_typing_replaces_it() {
 fn mouse_drag_selects_across_lines_and_normal_mode_x_deletes_selection() {
     let mut editor = EditorApp::new(None, "abc\ndef".to_owned(), String::new());
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 240.0));
-    let start = Pos2::new(GUTTER_WIDTH + 12.0 + CHAR_WIDTH + 1.0, 13.0);
-    let end = Pos2::new(GUTTER_WIDTH + 12.0 + CHAR_WIDTH + 1.0, 13.0 + LINE_HEIGHT);
+    let start = Pos2::new(editor.editor_code_left_offset() + CHAR_WIDTH + 1.0, 13.0);
+    let end = Pos2::new(editor.editor_code_left_offset() + CHAR_WIDTH + 1.0, 13.0 + LINE_HEIGHT);
 
     editor.begin_mouse_selection(start, rect);
     editor.extend_mouse_selection(end, rect);
@@ -1299,8 +1329,8 @@ fn mouse_drag_selects_across_lines_and_normal_mode_x_deletes_selection() {
 fn mouse_dragging_backwards_keeps_selection_ordered() {
     let mut editor = EditorApp::new(None, "abcdef".to_owned(), String::new());
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 240.0));
-    let start = Pos2::new(GUTTER_WIDTH + 12.0 + CHAR_WIDTH * 5.0 + 1.0, 13.0);
-    let end = Pos2::new(GUTTER_WIDTH + 12.0 + CHAR_WIDTH * 2.0 + 1.0, 13.0);
+    let start = Pos2::new(editor.editor_code_left_offset() + CHAR_WIDTH * 5.0 + 1.0, 13.0);
+    let end = Pos2::new(editor.editor_code_left_offset() + CHAR_WIDTH * 2.0 + 1.0, 13.0);
 
     editor.begin_mouse_selection(start, rect);
     editor.extend_mouse_selection(end, rect);
@@ -1319,7 +1349,7 @@ fn mouse_hover_maps_pointer_to_the_correct_utf16_position() {
     let editor = EditorApp::new(None, "a😀f()\nnext".to_owned(), String::new());
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 240.0));
     let pointer = Pos2::new(
-        rect.left() + GUTTER_WIDTH + 12.0 + CHAR_WIDTH * 3.5,
+        rect.left() + editor.editor_code_left_offset() + CHAR_WIDTH * 3.5,
         rect.top() + 12.0 + LINE_HEIGHT * 0.5,
     );
 
@@ -2101,7 +2131,7 @@ fn inline_error_is_shortened_to_fit_without_covering_code() {
         &shape.shape,
         egui::Shape::Text(text) if text.galley.job.text.starts_with("ex")
             && text.galley.job.text.ends_with('…')
-            && text.pos.x > GUTTER_WIDTH + 12.0 + 9.0 * CHAR_WIDTH
+            && text.pos.x > editor.editor_code_left_offset() + 9.0 * CHAR_WIDTH
             && text.pos.x + text.galley.size().x <= 242.0
     )));
 }
@@ -2119,11 +2149,12 @@ fn wrapped_line_shows_inline_diagnostic_only_after_its_final_segment() {
         message: "bad".to_owned(),
         raw: serde_json::Value::Null,
     }]);
+    let width = editor.editor_gutter_width() + 24.0 + CHAR_WIDTH * 7.0 + 0.1;
     let ctx = egui::Context::default();
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         editor.paint_editor(
             ui,
-            Rect::from_min_size(Pos2::ZERO, Vec2::new(150.0, 100.0)),
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 100.0)),
             &ctx,
         );
     });
@@ -2857,9 +2888,10 @@ fn pointer_mapping_accounts_for_inline_inlay_hint_width() {
     let mut editor = EditorApp::new(None, "values".to_owned(), String::new());
     editor.config.inlay_hints = true;
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 240.0));
+    let code_left = editor.editor_code_left_offset();
     let pointer_at = |columns: f32| {
         Pos2::new(
-            GUTTER_WIDTH + 12.0 + CHAR_WIDTH * columns + 0.1,
+            code_left + CHAR_WIDTH * columns + 0.1,
             12.0 + LINE_HEIGHT * 0.5,
         )
     };
@@ -2912,8 +2944,8 @@ fn editor_paints_inline_inlay_hints_between_characters() {
         _ => None,
     });
     let hint_pos = hint.expect("inlay hint text was not painted");
-    assert!(hint_pos.x >= GUTTER_WIDTH + 12.0 + 9.0 * CHAR_WIDTH - 1.0);
-    assert!(hint_pos.x <= GUTTER_WIDTH + 12.0 + 10.0 * CHAR_WIDTH);
+    assert!(hint_pos.x >= editor.editor_code_left_offset() + 9.0 * CHAR_WIDTH - 1.0);
+    assert!(hint_pos.x <= editor.editor_code_left_offset() + 10.0 * CHAR_WIDTH);
 }
 
 #[test]

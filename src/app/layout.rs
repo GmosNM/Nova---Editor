@@ -1,77 +1,113 @@
 use super::*;
 
 impl EditorApp {
-    pub(super) fn wrapped_lines(&self, viewport_width: f32) -> Rc<[WrappedLine]> {
+    pub(super) fn wrapped_lines(&self, viewport_width: f32) -> WrappedLines {
         let char_width = self.editor_char_width();
+        let gutter_width = self.editor_gutter_width();
         if let Some(cache) = self.wrapped_lines_cache.borrow().as_ref()
             && cache.viewport_width == viewport_width
             && cache.char_width == char_width
+            && cache.gutter_width == gutter_width
             && cache.word_wrap == self.word_wrap
         {
-            return Rc::clone(&cache.lines);
+            return cache.lines.clone();
         }
-        let usable_width = viewport_width - self.editor_minimap_width(viewport_width);
-        let max_columns =
-            ((usable_width - GUTTER_WIDTH - 24.0).max(char_width) / char_width).floor() as usize;
-        let mut wrapped = Vec::new();
-        let mut hidden_until = None;
-        let mut folds = self.function_folds.iter().peekable();
-        for (row, line) in self.lines.iter().enumerate() {
-            while folds.peek().is_some_and(|fold| fold.start < row) {
-                folds.next();
+        let lines = if self.large_document_mode
+            && !self.word_wrap
+            && self.function_folds.is_empty()
+            && self.folded_functions.is_empty()
+        {
+            WrappedLines::Virtual {
+                rows: self.lines.len(),
             }
-            if hidden_until.is_some_and(|end| row <= end) {
-                continue;
-            }
-            if let Some(fold) = folds.peek()
-                && fold.start == row
-                && self.folded_functions.contains(&row)
-            {
-                hidden_until = Some(fold.end);
-            }
-            let line_len = line.chars().count();
-            if !self.word_wrap || line_len == 0 {
-                wrapped.push(WrappedLine {
-                    row,
-                    start_col: 0,
-                    end_col: line_len,
-                });
-                continue;
-            }
-            let mut graphemes = line.graphemes(true).peekable();
-            let mut start_col = 0;
-            while graphemes.peek().is_some() {
-                let mut width = 0usize;
-                let mut end_col = start_col;
-                while let Some(grapheme) = graphemes.peek() {
-                    let next_width = width.saturating_add(grapheme_width(grapheme));
-                    if next_width > max_columns && end_col > start_col {
-                        break;
-                    }
-                    width = next_width;
-                    end_col += grapheme.chars().count();
-                    graphemes.next();
-                    if width > max_columns {
-                        break;
-                    }
+        } else {
+            let usable_width = viewport_width - self.editor_minimap_width(viewport_width);
+            let max_columns = ((usable_width - gutter_width - 2.0 * GUTTER_CODE_PADDING).max(char_width)
+                / char_width)
+                .floor() as usize;
+            let mut wrapped = Vec::new();
+            let mut hidden_until = None;
+            let mut folds = self.function_folds.iter().peekable();
+            for (row, line) in self.lines.iter().enumerate() {
+                while folds.peek().is_some_and(|fold| fold.start < row) {
+                    folds.next();
                 }
-                wrapped.push(WrappedLine {
-                    row,
-                    start_col,
-                    end_col,
-                });
-                start_col = end_col;
+                if hidden_until.is_some_and(|end| row <= end) {
+                    continue;
+                }
+                if let Some(fold) = folds.peek()
+                    && fold.start == row
+                    && self.folded_functions.contains(&row)
+                {
+                    hidden_until = Some(fold.end);
+                }
+                let line_len = line.chars().count();
+                if !self.word_wrap || line_len == 0 {
+                    wrapped.push(WrappedLine {
+                        row,
+                        start_col: 0,
+                        end_col: line_len,
+                    });
+                    continue;
+                }
+                let mut graphemes = line.graphemes(true).peekable();
+                let mut start_col = 0;
+                while graphemes.peek().is_some() {
+                    let mut width = 0usize;
+                    let mut end_col = start_col;
+                    while let Some(grapheme) = graphemes.peek() {
+                        let next_width = width.saturating_add(grapheme_width(grapheme));
+                        if next_width > max_columns && end_col > start_col {
+                            break;
+                        }
+                        width = next_width;
+                        end_col += grapheme.chars().count();
+                        graphemes.next();
+                        if width > max_columns {
+                            break;
+                        }
+                    }
+                    wrapped.push(WrappedLine {
+                        row,
+                        start_col,
+                        end_col,
+                    });
+                    start_col = end_col;
+                }
             }
-        }
-        let wrapped: Rc<[WrappedLine]> = wrapped.into();
-        let wrapped_cache = WrappedLinesCache {
+            WrappedLines::Materialized(Rc::from(wrapped))
+        };
+        let cache = WrappedLinesCache {
             viewport_width,
             char_width,
+            gutter_width,
             word_wrap: self.word_wrap,
-            lines: Rc::clone(&wrapped),
+            lines: lines.clone(),
         };
-        *self.wrapped_lines_cache.borrow_mut() = Some(wrapped_cache);
-        wrapped
+        *self.wrapped_lines_cache.borrow_mut() = Some(cache);
+        lines
+    }
+
+    pub(super) fn wrapped_segment(&self, wrapped: &WrappedLines, visual_row: usize) -> WrappedLine {
+        match wrapped {
+            WrappedLines::Materialized(lines) => lines
+                .get(visual_row)
+                .copied()
+                .or_else(|| lines.last().copied())
+                .unwrap_or(WrappedLine {
+                    row: 0,
+                    start_col: 0,
+                    end_col: 0,
+                }),
+            WrappedLines::Virtual { rows } => {
+                let row = visual_row.min(rows.saturating_sub(1));
+                WrappedLine {
+                    row,
+                    start_col: 0,
+                    end_col: self.lines.get(row).map_or(0, |line| line.chars().count()),
+                }
+            }
+        }
     }
 
     pub(super) fn reveal_folded_cursor(&mut self) {
@@ -120,17 +156,28 @@ impl EditorApp {
         true
     }
 
-    pub(super) fn visual_row_for_cursor(&self, wrapped: &[WrappedLine]) -> usize {
+    pub(super) fn visual_row_for_position(
+        &self,
+        wrapped: &WrappedLines,
+        position: CursorPosition,
+    ) -> usize {
         let last = wrapped.len().saturating_sub(1);
-        wrapped
+        let Some(lines) = wrapped.materialized() else {
+            return position.row.min(last);
+        };
+        lines
             .iter()
             .position(|segment| {
-                segment.row == self.row
-                    && (self.col < segment.end_col
+                segment.row == position.row
+                    && (position.col < segment.end_col
                         || (segment.end_col == self.line_len(segment.row)
-                            && self.col <= segment.end_col))
+                            && position.col <= segment.end_col))
             })
             .unwrap_or(last)
+    }
+
+    pub(super) fn visual_row_for_cursor(&self, wrapped: &WrappedLines) -> usize {
+        self.visual_row_for_position(wrapped, self.cursor_position())
     }
 
     pub(super) fn editor_minimap_width(&self, viewport_width: f32) -> f32 {
@@ -151,11 +198,17 @@ impl EditorApp {
         })
     }
 
-    pub(super) fn editor_sticky_rows(&self, wrapped: &[WrappedLine], scroll_row: usize) -> Vec<usize> {
-        if !self.config.sticky_scroll || wrapped.is_empty() || scroll_row == 0 {
+    pub(super) fn editor_sticky_rows(&self, wrapped: &WrappedLines, scroll_row: usize) -> Vec<usize> {
+        if wrapped.materialized().is_none()
+            || !self.config.sticky_scroll
+            || wrapped.is_empty()
+            || scroll_row == 0
+        {
             return Vec::new();
         }
-        let top_row = wrapped[scroll_row.min(wrapped.len() - 1)].row;
+        let top_row = self
+            .wrapped_segment(wrapped, scroll_row.min(wrapped.len() - 1))
+            .row;
         let mut rows: Vec<usize> = self
             .function_folds
             .iter()
@@ -176,7 +229,7 @@ impl EditorApp {
         rows
     }
 
-    pub(super) fn editor_content_top(&self, rect: Rect, wrapped: &[WrappedLine]) -> f32 {
+    pub(super) fn editor_content_top(&self, rect: Rect, wrapped: &WrappedLines) -> f32 {
         let sticky = self.editor_sticky_rows(wrapped, self.scroll_row).len();
         rect.top() + 12.0 + sticky as f32 * self.editor_line_height()
     }
@@ -250,8 +303,8 @@ impl EditorApp {
         let visual_row = (self.display_scroll_row + (y / line_height).floor())
             .max(0.0) as usize;
         let visual_row = visual_row.min(wrapped.len().saturating_sub(1));
-        let segment = wrapped[visual_row];
-        let x = (pos.x - rect.left() - GUTTER_WIDTH - 12.0).max(0.0);
+        let segment = self.wrapped_segment(&wrapped, visual_row);
+        let x = (pos.x - rect.left() - self.editor_code_left_offset()).max(0.0);
         let char_width = self.editor_char_width();
         let line = &self.lines[segment.row];
         let target = visual_column(line, segment.start_col)
@@ -322,7 +375,8 @@ impl EditorApp {
         let cursor_visual_row = self.visual_row_for_cursor(&wrapped);
         let usable_width = rect.width() - self.editor_minimap_width(rect.width());
         let visible_cols =
-            ((usable_width - GUTTER_WIDTH - 24.0).max(char_width) / char_width) as usize;
+            ((usable_width - self.editor_gutter_width() - 2.0 * GUTTER_CODE_PADDING).max(char_width)
+                / char_width) as usize;
         let previous_scroll = self.scroll_row;
         if cursor_visual_row < self.scroll_row {
             self.scroll_row = cursor_visual_row;
@@ -337,7 +391,7 @@ impl EditorApp {
             self.scroll_col = 0;
             return;
         }
-        let segment = wrapped[cursor_visual_row];
+        let segment = self.wrapped_segment(&wrapped, cursor_visual_row);
         let visual_col = visual_column(&self.lines[self.row], self.col)
             - visual_column(&self.lines[self.row], segment.start_col);
         if visual_col < self.scroll_col {

@@ -1165,9 +1165,10 @@ impl EditorApp {
             self.lines = snapshot.lines.as_ref().to_vec();
             self.row = snapshot.row;
             self.col = snapshot.col;
-            self.extra_cursors.clear();
-            self.extra_selections.clear();
-            self.box_selection = None;
+            self.selection_anchor = snapshot.selection_anchor;
+            self.extra_cursors = snapshot.extra_cursors.clone();
+            self.extra_selections = snapshot.extra_selections.clone();
+            self.box_selection = snapshot.box_selection;
             self.cancel_snippet();
             self.undo_group_active = false;
             self.changed();
@@ -1183,9 +1184,10 @@ impl EditorApp {
             self.lines = snapshot.lines.as_ref().to_vec();
             self.row = snapshot.row;
             self.col = snapshot.col;
-            self.extra_cursors.clear();
-            self.extra_selections.clear();
-            self.box_selection = None;
+            self.selection_anchor = snapshot.selection_anchor;
+            self.extra_cursors = snapshot.extra_cursors.clone();
+            self.extra_selections = snapshot.extra_selections.clone();
+            self.box_selection = snapshot.box_selection;
             self.cancel_snippet();
             self.undo_group_active = false;
             self.changed();

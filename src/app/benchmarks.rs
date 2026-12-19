@@ -397,3 +397,103 @@ fn pyproj_multi_tab_and_split_scroll_profile() {
         saved_bytes
     );
 }
+
+#[test]
+#[ignore = "measures 10k-line typing frame budget"]
+fn ten_thousand_line_typing_budget() {
+    let line = "fn example() { let value = 12345; }\n";
+    let content = line.repeat(10_000);
+    let line_count = content.lines().count();
+    let byte_count = content.len();
+    let mut editor = EditorApp::new(Some(PathBuf::from("bench.rs")), content, String::new());
+    editor.mode = Mode::Insert;
+    let ctx = egui::Context::default();
+    let frame = |editor: &mut EditorApp, events: Vec<Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.show_editor(ui, &ctx),
+        );
+        output.textures_delta.clear();
+    };
+    frame(&mut editor, Vec::new());
+    for _ in 0..5 {
+        frame(&mut editor, vec![Event::Text("w".into())]);
+    }
+    let mut timings = Vec::new();
+    for _ in 0..30 {
+        let started = Instant::now();
+        frame(&mut editor, vec![Event::Text("x".into())]);
+        timings.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    timings.sort_by(f64::total_cmp);
+    let median = timings[timings.len() / 2];
+    let max = timings[timings.len() - 1];
+    println!(
+        "BENCH typing_10k_lines lines={} bytes={} median_ms={:.2} max_ms={:.2} median_fps={:.1} large_mode={}",
+        line_count,
+        byte_count,
+        median,
+        max,
+        1000.0 / median.max(0.001),
+        editor.large_document_mode
+    );
+    assert!(editor.lines[0].starts_with('w') || editor.lines[0].starts_with('x'));
+}
+
+#[test]
+#[ignore = "measures ~100 MB large-file mode typing responsiveness"]
+fn hundred_mb_large_file_typing_budget() {
+    let line = "fn example() { let value = 12345; }\n";
+    let target_bytes = 100 * 1024 * 1024;
+    let repeats = target_bytes / line.len();
+    let content = line.repeat(repeats);
+    let byte_count = content.len();
+    let line_count = content.lines().count();
+    let mut editor = EditorApp::new(Some(PathBuf::from("large.rs")), content, String::new());
+    editor.mode = Mode::Insert;
+    let ctx = egui::Context::default();
+    let frame = |editor: &mut EditorApp, events: Vec<Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.show_editor(ui, &ctx),
+        );
+        output.textures_delta.clear();
+    };
+    frame(&mut editor, Vec::new());
+    assert!(editor.large_document_mode);
+    let first_started = Instant::now();
+    frame(&mut editor, vec![Event::Text("w".into())]);
+    let first_edit_ms = first_started.elapsed().as_secs_f64() * 1000.0;
+    for _ in 0..5 {
+        frame(&mut editor, vec![Event::Text("w".into())]);
+    }
+    let mut timings = Vec::new();
+    for _ in 0..30 {
+        let started = Instant::now();
+        frame(&mut editor, vec![Event::Text("x".into())]);
+        timings.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    timings.sort_by(f64::total_cmp);
+    let median = timings[timings.len() / 2];
+    let max = timings[timings.len() - 1];
+    println!(
+        "BENCH typing_100mb lines={} bytes={} huge={} first_edit_ms={:.2} median_ms={:.2} max_ms={:.2} median_fps={:.1}",
+        line_count,
+        byte_count,
+        editor.large_document_mode,
+        first_edit_ms,
+        median,
+        max,
+        1000.0 / median.max(0.001)
+    );
+    assert!(editor.large_document_mode);
+    assert!(editor.lines[0].starts_with('w') || editor.lines[0].starts_with('x'));
+}

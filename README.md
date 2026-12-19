@@ -140,7 +140,7 @@ Run tests:
 cargo test
 ```
 
-See [BENCHMARKS.md](BENCHMARKS.md) for startup, typing, and project-search measurements and current large-file limitations.
+See [BENCHMARKS.md](BENCHMARKS.md) for startup, typing, and project-search measurements, and [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md) for the manual checks that complement the automated test suite.
 
 ### Project layout
 

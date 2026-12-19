@@ -99,8 +99,14 @@ pub(super) fn load_editor_config(directory: &Path) -> io::Result<EditorConfig> {
     fs::create_dir_all(directory)?;
     let path = directory.join("config.json");
     match fs::read(&path) {
-        Ok(contents) => serde_json::from_slice(&contents)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Ok(contents) => {
+            let mut config: EditorConfig = serde_json::from_slice(&contents)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            if config.migrate() {
+                let _ = save_editor_config(directory, &config);
+            }
+            Ok(config)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let config = EditorConfig::default();
             save_editor_config(directory, &config)?;

@@ -51,6 +51,8 @@ Already present in the 0.1 foundation:
 
 **Goal:** make everyday editing feel comparable to mature editors and eliminate data-loss classes of bugs.
 
+**Status:** implemented in the current 0.2 development line; automated coverage is in `src/app/v02_tests.rs` and manual checks are in [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md).
+
 ### Editing engine
 
 - Undo/redo history with grouped typing, selection-aware undo, and durable per-tab history during a session.

@@ -93,7 +93,11 @@ pub(super) fn toolbar_button(
             .min_size(egui::Vec2::new(0.0, height)),
     )
 }
-pub(super) fn configure_windows_fonts(ctx: &egui::Context) -> Result<(), String> {
+pub(super) fn configure_windows_fonts(
+    ctx: &egui::Context,
+    fallbacks: &str,
+    _ligatures: bool,
+) -> Result<(), String> {
     let windows = env::var_os("WINDIR").ok_or("Windows font directory is unavailable")?;
     let directory = PathBuf::from(windows).join("Fonts");
     let mut fonts = egui::FontDefinitions::default();
@@ -119,6 +123,61 @@ pub(super) fn configure_windows_fonts(ctx: &egui::Context) -> Result<(), String>
                 }
             }
             Err(error) => errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    let mut configured = Vec::new();
+    for (index, fallback) in fallbacks
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .enumerate()
+    {
+        let filename = match fallback.to_ascii_lowercase().as_str() {
+            "cascadia mono" | "cascadia mono regular" => {
+                ["CascadiaMono.ttf", "CascadiaCode.ttf"].as_slice()
+            }
+            "cascadia code" => ["CascadiaCode.ttf", "CascadiaMono.ttf"].as_slice(),
+            "consolas" => ["consola.ttf"].as_slice(),
+            "segoe ui" => ["segoeui.ttf"].as_slice(),
+            "courier new" => ["cour.ttf"].as_slice(),
+            "lucida console" => ["lucon.ttf"].as_slice(),
+            "jetbrains mono" => ["JetBrainsMono-Regular.ttf"].as_slice(),
+            "fira code" => ["FiraCode-Regular.ttf"].as_slice(),
+            "source code pro" => ["SourceCodePro-Regular.ttf"].as_slice(),
+            _ => {
+                let direct = directory.join(fallback);
+                if direct.is_file() {
+                    let key = format!("custom-{index}");
+                    if let Ok(data) = fs::read(&direct) {
+                        fonts.font_data.insert(
+                            key.clone(),
+                            std::sync::Arc::new(egui::FontData::from_owned(data)),
+                        );
+                        configured.push(key);
+                    }
+                }
+                continue;
+            }
+        };
+        if let Some((_, data)) = filename.iter().find_map(|name| {
+            let path = directory.join(name);
+            fs::read(&path).ok().map(|data| (*name, data))
+        }) {
+            let key = format!("custom-{index}");
+            fonts.font_data.insert(
+                key.clone(),
+                std::sync::Arc::new(egui::FontData::from_owned(data)),
+            );
+            configured.push(key);
+        }
+    }
+    if !configured.is_empty() {
+        let monospace = fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default();
+        for (offset, key) in configured.iter().enumerate() {
+            monospace.insert(offset, key.clone());
         }
     }
     ctx.set_fonts(fonts);

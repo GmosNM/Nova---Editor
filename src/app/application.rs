@@ -54,6 +54,18 @@ impl eframe::App for EditorApp {
         self.poll_git_overview(&ctx);
         self.poll_git_push();
         self.autosave_if_due();
+        self.poll_external_changes();
+        let dropped_paths: Vec<PathBuf> = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| Some(file.path().to_path_buf()))
+                .collect()
+        });
+        if !dropped_paths.is_empty() {
+            self.handle_dropped_paths(dropped_paths);
+        }
         self.route_editor_keys_before_controls(&ctx);
         if let Some(location) = self.lsp.take_definition() {
             self.open_lsp_definition(location);
@@ -248,7 +260,6 @@ impl eframe::App for EditorApp {
             }
         }
         ctx.request_repaint_after(Duration::from_millis(450));
-        let reverse_tab_binding = format!("Shift+{}", self.config.keys.next_tab);
         let modal_open = self.commands.open
             || self.close_tab_pending.is_some()
             || self.welcome_open
@@ -266,7 +277,11 @@ impl eframe::App for EditorApp {
             || self.quick_fixes_open
             || self.symbols_open
             || self.rename_preview.is_some()
-            || self.lsp_setup_open;
+            || self.lsp_setup_open
+            || self.surround_open
+            || self.history_open
+            || self.external_prompt.is_some()
+            || self.recovery_prompt_open;
         if !modal_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
             if self.explorer.has_keyboard_focus(&ctx) {
                 if let Some(id) = self.editor_widget_id {
@@ -277,81 +292,7 @@ impl eframe::App for EditorApp {
             }
         }
         if !modal_open {
-            if shortcut_pressed(&ctx, &self.config.keys.command_palette) {
-                self.open_command_palette();
-            } else if shortcut_pressed(&ctx, &self.config.keys.markdown_preview) {
-                self.toggle_markdown_preview();
-            } else if shortcut_pressed(&ctx, &self.config.keys.split_editor) {
-                self.toggle_split_editor();
-            } else if shortcut_pressed(&ctx, &self.config.keys.project_run) {
-                self.run_project(false);
-            } else if shortcut_pressed(&ctx, &self.config.keys.project_test) {
-                self.run_project(true);
-            }
-        }
-        let shortcuts = if modal_open || self.commands.open {
-            [false; 9]
-        } else {
-            [
-                shortcut_pressed(&ctx, &self.config.keys.new_tab),
-                shortcut_pressed(&ctx, &self.config.keys.close_tab),
-                shortcut_pressed(&ctx, &self.config.keys.next_tab)
-                    || shortcut_pressed(&ctx, &reverse_tab_binding),
-                shortcut_pressed(&ctx, &self.config.keys.search),
-                shortcut_pressed(&ctx, &self.config.keys.terminal),
-                shortcut_pressed(&ctx, &self.config.keys.quick_open),
-                shortcut_pressed(&ctx, &self.config.keys.find_in_files),
-                shortcut_pressed(&ctx, &self.config.keys.open_file),
-                shortcut_pressed(&ctx, &self.config.keys.open_workspace),
-            ]
-        };
-        if !self.search.input_focused
-            && !self.terminal.input_focused
-            && !self.terminal.search_focused
-            && !self.ai_chat.input_focused
-            && !self.goto_open
-            && !self.settings_open
-            && !self.recent_open
-            && !self.quick_open_open
-            && !self.find_files_open
-            && !self.rename_open
-            && !self.references_open
-            && !self.symbols_open
-            && self.rename_preview.is_none()
-            && !self.commands.open
-            && !self.git_panel.open
-            && !self.git_push_confirmation_open()
-            && shortcut_pressed(&ctx, &self.config.keys.goto_line)
-        {
-            self.goto_line.clear();
-            self.goto_focus = true;
-            self.goto_open = true;
-        }
-        if shortcuts[4] {
-            self.toggle_terminal();
-        } else if shortcuts[8] {
-            self.open_workspace();
-        } else if shortcuts[7] {
-            self.open_file();
-        } else if shortcuts[5] {
-            self.open_quick_open();
-        } else if shortcuts[6] {
-            self.open_find_files();
-        } else if shortcuts[3] {
-            self.open_search();
-        } else if shortcuts[0] {
-            self.new_tab();
-        } else if shortcuts[1] {
-            self.close_active_tab();
-        } else if shortcuts[2] {
-            let backwards = ctx.input(|input| input.modifiers.shift);
-            self.store_active_syntax_state();
-            self.tabs.switch_relative(if backwards { -1 } else { 1 });
-            self.load_active_syntax_state();
-            self.adopt_active_tab_in_split();
-            self.focus_initialized = false;
-            self.reset_search_for_active_document();
-            self.lsp_document_sync_needed = true;
+            self.handle_global_command_shortcuts(&ctx);
         }
         if self.search.open && ctx.input(|input| input.key_pressed(Key::Escape)) {
             self.close_search();
@@ -362,12 +303,15 @@ impl eframe::App for EditorApp {
         if close_requested && has_modified_tabs && !self.force_quit {
             if confirm_discard() {
                 self.force_quit = true;
+                self.clear_crash_marker();
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         } else if close_requested && !has_modified_tabs && !self.force_quit {
             if let Err(error) = self.persist_session() {
                 self.status = format!("Could not save session: {error}");
+            } else {
+                self.clear_crash_marker();
             }
         }
 
@@ -819,7 +763,31 @@ impl eframe::App for EditorApp {
                                     .color(self.palette.text),
                             );
                             ui.add_space(16.0);
-                            ui.label(RichText::new("UTF-8").small().color(self.palette.muted));
+                            let mut status_bits = vec![
+                                self.encoding.label().to_owned(),
+                                self.line_ending.label().to_owned(),
+                            ];
+                            if self.mixed_line_endings {
+                                status_bits.push("mixed EOL".to_owned());
+                            }
+                            if self.read_only {
+                                status_bits.push("read-only".to_owned());
+                            }
+                            if self.externally_deleted {
+                                status_bits.push("deleted on disk".to_owned());
+                            }
+                            if self.large_document_mode {
+                                status_bits.push("large file mode".to_owned());
+                            }
+                            ui.label(
+                                RichText::new(status_bits.join(" · "))
+                                    .small()
+                                    .color(if self.read_only || self.externally_deleted || self.mixed_line_endings {
+                                        Color32::from_rgb(240, 185, 80)
+                                    } else {
+                                        self.palette.muted
+                                    }),
+                            );
                         }
                         let diagnostic_count = self.lsp.status_diagnostic_count(
                             self.workspace.roots(),
@@ -921,6 +889,18 @@ impl eframe::App for EditorApp {
         }
         if self.rename_preview.is_some() {
             self.show_rename_preview(&ctx);
+        }
+        if self.surround_open {
+            self.show_surround_dialog(&ctx);
+        }
+        if self.history_open {
+            self.show_local_history(&ctx);
+        }
+        if self.recovery_prompt_open {
+            self.show_recovery_prompt(&ctx);
+        }
+        if self.external_prompt.is_some() {
+            self.show_external_change_dialog(&ctx);
         }
         if self.lsp_setup_open {
             let lsp_status = self.lsp.status.clone();

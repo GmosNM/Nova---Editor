@@ -1,5 +1,6 @@
 use super::*;
 use crate::terminal::TerminalOpenRequest;
+use similar::{ChangeTag, TextDiff};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CloseChoice {
@@ -476,10 +477,28 @@ impl EditorApp {
             self.status = "Save failed: that file is already open in another tab".to_owned();
             return false;
         }
+        let mut previous_disk_text = None;
+        if path.exists() {
+            if fs::metadata(&path).is_ok_and(|metadata| metadata.permissions().readonly()) {
+                self.status = format!("Save failed: {} is read-only", path.display());
+                return false;
+            }
+            if let Ok(bytes) = fs::read(&path) {
+                previous_disk_text = Some(tabs::decode_bytes(&bytes).0);
+            }
+        }
         if self.file.as_ref() == Some(&path) {
-            match fs::read_to_string(&path) {
-                Ok(disk) if self.disk_content.as_deref() == Some(&disk) => {}
-                Ok(_) | Err(_) => {
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    let disk = tabs::decode_bytes(&bytes).0;
+                    if self.disk_content.as_deref() != Some(disk.as_str())
+                        && !confirm_external_overwrite(&path)
+                    {
+                        self.status = format!("Save cancelled: {} changed on disk", path.display());
+                        return false;
+                    }
+                }
+                Err(_) => {
                     if !confirm_external_overwrite(&path) {
                         self.status = format!("Save cancelled: {} changed on disk", path.display());
                         return false;
@@ -488,7 +507,14 @@ impl EditorApp {
             }
         }
         let content = self.to_text();
-        match atomic_replace_file(&path, content.as_bytes()) {
+        let encoded = self.encoded_bytes();
+        if self.config.backup_history
+            && let Some(previous) = previous_disk_text.as_deref()
+            && previous != content
+        {
+            self.write_backup(&path, previous);
+        }
+        match atomic_replace_file(&path, &encoded) {
             Ok(()) => {
                 let path = match fs::canonicalize(&path) {
                     Ok(path) => path,
@@ -499,6 +525,8 @@ impl EditorApp {
                 };
                 self.file = Some(path.clone());
                 self.disk_content = Some(content);
+                self.mixed_line_endings = false;
+                self.refresh_disk_stamp();
                 self.modified = false;
                 self.syntax_dirty = true;
                 if self.lsp.has_active_document() {
@@ -509,7 +537,16 @@ impl EditorApp {
                 self.diagnostics_dirty = false;
                 self.diagnostics_ready = None;
                 self.lsp.save_document();
-                self.status = format!("Saved {}", path.display());
+                let lossy = self.encoding == TextEncoding::Latin1 && tabs::latin1_is_lossy(&self.to_text());
+                self.status = if lossy {
+                    format!(
+                        "Saved {} ({}, unsupported characters written as ?)",
+                        path.display(),
+                        self.encoding.label()
+                    )
+                } else {
+                    format!("Saved {} ({})", path.display(), self.encoding.label())
+                };
                 if allow_format
                     && self.config.format_on_save
                     && self.file.as_ref() == Some(&path)
@@ -544,6 +581,7 @@ impl EditorApp {
         let mut first_error = None;
         let active_path = self.file.clone();
         let mut saved_active = false;
+        let mut wrote_recovery = false;
         for (_, document) in self.tabs.iter_mut() {
             if !document.modified {
                 continue;
@@ -559,12 +597,31 @@ impl EditorApp {
                     ),
                 )
             })?;
-            let Some(path) = document.file.as_ref() else {
+            let Some(path) = document.file.clone() else {
+                wrote_recovery = true;
                 continue;
             };
-            match fs::read_to_string(path) {
-                Ok(disk) if document.disk_content.as_deref() == Some(disk.as_str()) => {}
+            if fs::metadata(&path)
+                .is_ok_and(|metadata| metadata.permissions().readonly())
+            {
+                wrote_recovery = true;
+                if first_error.is_none() {
+                    first_error = Some(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!(
+                            "Autosave skipped: {} is read-only; recovery draft saved",
+                            path.display()
+                        ),
+                    ));
+                }
+                continue;
+            }
+            match fs::read(&path) {
+                Ok(bytes)
+                    if document.disk_content.as_deref()
+                        == Some(tabs::decode_bytes(&bytes).0.as_str()) => {}
                 Ok(_) => {
+                    wrote_recovery = true;
                     if first_error.is_none() {
                         first_error = Some(io::Error::new(
                             io::ErrorKind::Other,
@@ -577,6 +634,7 @@ impl EditorApp {
                     continue;
                 }
                 Err(error) => {
+                    wrote_recovery = true;
                     if first_error.is_none() {
                         first_error = Some(io::Error::new(
                             error.kind(),
@@ -589,15 +647,21 @@ impl EditorApp {
                     continue;
                 }
             }
-            match atomic_replace_file(path, content.as_bytes()) {
+            let encoded = tabs::encode_text(&content, document.encoding);
+            if document.mixed_line_endings {
+                document.mixed_line_endings = false;
+            }
+            match atomic_replace_file(&path, &encoded) {
                 Ok(()) => {
                     document.disk_content = Some(content);
+                    document.refresh_disk_stamp();
                     document.modified = false;
                     if active_path.as_deref() == Some(path.as_path()) {
                         saved_active = true;
                     }
                 }
                 Err(error) if first_error.is_none() => {
+                    wrote_recovery = true;
                     first_error = Some(io::Error::new(
                         error.kind(),
                         format!("Autosave failed for {}: {error}", path.display()),
@@ -610,6 +674,9 @@ impl EditorApp {
             self.diagnostics_dirty = false;
             self.diagnostics_ready = None;
             self.lsp.save_document();
+        }
+        if wrote_recovery || saved_active {
+            self.write_crash_marker(&directory);
         }
         self.last_autosave = Instant::now();
         Ok(first_error)
@@ -625,6 +692,7 @@ impl EditorApp {
         let autosave_error = if self.config.autosave {
             self.autosave_all()?
         } else {
+            self.write_recovery_journal(&directory)?;
             None
         };
         let documents = self
@@ -632,13 +700,19 @@ impl EditorApp {
             .iter()
             .map(|(_, document)| SessionDocument {
                 path: document.file.clone(),
-                scratch: (self.config.autosave && document.modified)
+                scratch: document
+                    .modified
                     .then(|| directory.join(&document.recovery_name)),
                 row: document.row,
                 col: document.col,
                 scroll_row: document.scroll_row,
                 scroll_col: document.scroll_col,
             })
+            .collect();
+        let tab_ids: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|(_, document)| document.recovery_name.clone())
             .collect();
         let session = SessionState {
             workspace: self.workspace.root().map(Path::to_path_buf),
@@ -654,10 +728,22 @@ impl EditorApp {
                 .filter(|message| message.role != settings::AiChatRole::Output)
                 .cloned()
                 .collect(),
+            split: self.split.as_ref().map(|split| settings::SessionSplit {
+                left_document: tab_ids.iter().position(|id| id == &split.left),
+                right_document: tab_ids.iter().position(|id| id == &split.right),
+                active_left: split.active_left,
+            }),
+            terminal_open: self.terminal.open,
+            terminal_cwd: self.terminal.working_directory(),
+            terminal_shell: Some(self.config.terminal.shell),
+            terminal_height: self.terminal.panel_height(),
         };
         let contents = serde_json::to_vec_pretty(&session)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         atomic_replace_file(&directory.join("session.json"), &contents)?;
+        if self.tabs.iter().any(|(_, document)| document.modified) {
+            self.write_crash_marker(&directory);
+        }
         autosave_error.map_or(Ok(()), Err)
     }
 
@@ -681,6 +767,12 @@ impl EditorApp {
                 return;
             }
         };
+        let saved_split = session.split.clone();
+        let saved_terminal_open = session.terminal_open;
+        let saved_terminal_cwd = session.terminal_cwd.clone();
+        let saved_terminal_shell = session.terminal_shell;
+        let saved_terminal_height = session.terminal_height;
+        let saved_active_index = session.active_index;
         self.recent_files = session.recent_files;
         self.recent_workspaces = session.recent_workspaces;
         self.ai_chat.messages = session.chat_history;
@@ -705,7 +797,7 @@ impl EditorApp {
                         if let Some((_, document)) = self.tabs.iter_mut().find(|(i, _)| *i == index)
                         {
                             if let Some(scratch) = saved.scratch.as_ref() {
-                                match fs::read_to_string(scratch) {
+                                match fs::read(scratch).map(|bytes| tabs::decode_bytes(&bytes).0) {
                                     Ok(content) => {
                                         let mut recovered = Document::new(
                                             Some(path.clone()),
@@ -715,7 +807,12 @@ impl EditorApp {
                                                 path.display()
                                             ),
                                         );
+                                        recovered.encoding = document.encoding;
+                                        recovered.line_ending = document.line_ending;
+                                        recovered.mixed_line_endings = document.mixed_line_endings;
                                         recovered.disk_content = None;
+                                        recovered.disk_stamp = None;
+                                        recovered.read_only = document.read_only;
                                         recovered.modified = true;
                                         *document = recovered;
                                     }
@@ -737,7 +834,7 @@ impl EditorApp {
                     }
                     Err(error) => {
                         if let Some(scratch) = saved.scratch.as_ref() {
-                            match fs::read_to_string(scratch) {
+                            match fs::read(scratch).map(|bytes| tabs::decode_bytes(&bytes).0) {
                                 Ok(content) => {
                                     let mut recovered = Document::new(
                                         Some(path.clone()),
@@ -768,7 +865,7 @@ impl EditorApp {
                     }
                 }
             } else if let Some(scratch) = saved.scratch.as_ref() {
-                match fs::read_to_string(scratch) {
+                match fs::read(scratch).map(|bytes| tabs::decode_bytes(&bytes).0) {
                     Ok(content) => {
                         let mut document =
                             Document::new(None, content, "Restored autosave".to_owned());
@@ -805,8 +902,58 @@ impl EditorApp {
         for (_, document) in self.tabs.iter_mut() {
             clamp_document_cursor(document);
         }
-        if let Some(index) = restored_indices.get(session.active_index) {
+        if let Some(index) = restored_indices.get(saved_active_index) {
             self.tabs.switch(*index);
+        }
+        if let Some(split) = saved_split {
+            let resolve = |saved: Option<usize>, tabs: &TabManager, restored: &[usize]| -> Option<String> {
+                let tab_index = *restored.get(saved?)?;
+                tabs.iter()
+                    .find(|(index, _)| *index == tab_index)
+                    .map(|(_, document)| document.recovery_name.clone())
+            };
+            let left = resolve(split.left_document, &self.tabs, &restored_indices);
+            let right = resolve(split.right_document, &self.tabs, &restored_indices);
+            if let (Some(left), Some(right)) = (left, right)
+                && left != right
+            {
+                let active_id = self.tabs.active().recovery_name.clone();
+                let active_left = if active_id == right {
+                    false
+                } else if active_id == left {
+                    true
+                } else {
+                    split.active_left
+                };
+                self.split = Some(split::SplitState {
+                    left: left.clone(),
+                    right: right.clone(),
+                    active_left,
+                });
+                if active_id != left && active_id != right {
+                    let target = if active_left { left } else { right };
+                    let target_index = self
+                        .tabs
+                        .iter()
+                        .find(|(_, document)| document.recovery_name == target)
+                        .map(|(index, _)| index);
+                    if let Some(index) = target_index {
+                        self.tabs.switch(index);
+                        self.load_active_syntax_state();
+                    }
+                }
+            }
+        }
+        if let Some(shell) = saved_terminal_shell {
+            self.base_config.terminal.shell = shell;
+            self.config.terminal.shell = shell;
+            self.terminal.set_shell_config(self.config.terminal.clone());
+        }
+        if let Some(height) = saved_terminal_height {
+            self.terminal.set_panel_height(height);
+        }
+        if saved_terminal_open && !self.terminal.open {
+            self.toggle_terminal();
         }
         if self.workspace.root().is_some() {
             let roots = self.workspace.roots().to_vec();
@@ -816,7 +963,13 @@ impl EditorApp {
         if self.workspace.root().is_none() {
             self.reset_search_for_active_document();
         }
-        if !self.sync_terminal_working_directory() {
+        let synced_terminal_directory = self.sync_terminal_working_directory();
+        if let Some(cwd) = saved_terminal_cwd
+            && cwd.is_dir()
+        {
+            let _ = self.terminal.set_working_directory(&cwd);
+        }
+        if !synced_terminal_directory {
             return;
         }
         if self.tabs.iter().any(|(_, document)| document.modified) {
@@ -857,4 +1010,796 @@ impl EditorApp {
             self.status = format!("{error}");
         }
     }
+
+    fn backup_directory(&self, path: &Path) -> Option<PathBuf> {
+        let directory = self.config_dir.as_ref()?;
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let key = canonical.to_string_lossy().to_ascii_lowercase();
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in key.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        Some(directory.join("backups").join(format!("{hash:016x}")))
+    }
+
+    fn write_backup(&self, path: &Path, content: &str) {
+        let Some(directory) = self.backup_directory(path) else {
+            return;
+        };
+        if fs::create_dir_all(&directory).is_err() {
+            return;
+        }
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let id = NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed);
+        let file = directory.join(format!("{millis:013}-{id:010}.bak"));
+        if fs::write(&file, content.as_bytes()).is_err() {
+            return;
+        }
+        let limit = self.config.backup_limit.max(1);
+        let mut entries: Vec<PathBuf> = fs::read_dir(&directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|entry| entry.extension().and_then(|ext| ext.to_str()) == Some("bak"))
+            .collect();
+        entries.sort();
+        while entries.len() > limit {
+            if let Some(oldest) = entries.first().cloned() {
+                let _ = fs::remove_file(oldest);
+                entries.remove(0);
+            }
+        }
+    }
+
+    pub(super) fn list_history_entries(&self, path: &Path) -> Vec<HistoryEntry> {
+        let Some(directory) = self.backup_directory(path) else {
+            return Vec::new();
+        };
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(_) => return Vec::new(),
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|entry| entry.extension().and_then(|ext| ext.to_str()) == Some("bak"))
+            .collect();
+        files.sort();
+        files.reverse();
+        files
+            .into_iter()
+            .filter_map(|file| {
+                let content = fs::read_to_string(&file).ok()?;
+                let name = file
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let label = format!("{name}  ({} bytes)", content.len());
+                Some(HistoryEntry {
+                    path: file,
+                    label,
+                    content,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn open_local_history(&mut self) {
+        let Some(path) = self.file.clone() else {
+            self.status = "Save the file first to create local history backups".to_owned();
+            return;
+        };
+        self.history_entries = self.list_history_entries(&path);
+        self.history_selected = 0;
+        self.history_open = true;
+        self.status = format!(
+            "{} backup(s) for {}",
+            self.history_entries.len(),
+            path.display()
+        );
+    }
+
+    pub(super) fn restore_history_entry(&mut self, index: usize) {
+        let Some(entry) = self.history_entries.get(index).cloned() else {
+            return;
+        };
+        self.record_undo();
+        let (line_ending, mixed) = tabs::detect_line_ending(&entry.content);
+        self.lines = split_document_text(&entry.content);
+        self.line_ending = line_ending;
+        self.mixed_line_endings = mixed;
+        self.selection_anchor = None;
+        self.extra_cursors.clear();
+        self.extra_selections.clear();
+        self.box_selection = None;
+        self.undo_group_active = false;
+        self.clamp_cursor();
+        self.modified = true;
+        self.changed();
+        self.history_open = false;
+        self.status = format!(
+            "Restored version {} from local history",
+            entry
+                .label
+                .split_whitespace()
+                .next()
+                .unwrap_or("backup")
+        );
+    }
+
+    pub(super) fn show_local_history(&mut self, ctx: &egui::Context) {
+        if !self.history_open {
+            return;
+        }
+        let entries = self.history_entries.clone();
+        let mut visible = self.history_open;
+        let mut restore = None;
+        let mut close = false;
+        let current = self.to_text();
+        egui::Window::new("Local history")
+            .open(&mut visible)
+            .default_size([760.0, 460.0])
+            .collapsible(false)
+            .show(ctx, |ui| {
+                if entries.is_empty() {
+                    ui.label("No backups recorded yet for this file. Backups are created when a file is saved over an older version.");
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Restore selected version").clicked() {
+                        restore = Some(self.history_selected);
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_min_width(220.0);
+                        ui.set_max_width(240.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("history-list")
+                            .max_height(380.0)
+                            .show(ui, |ui| {
+                                for (index, entry) in entries.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(
+                                            self.history_selected == index,
+                                            entry.label.clone(),
+                                        )
+                                        .on_hover_text(entry.path.display().to_string())
+                                        .clicked()
+                                    {
+                                        self.history_selected = index;
+                                    }
+                                }
+                            });
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        if let Some(entry) = entries.get(self.history_selected) {
+                            ui.label(
+                                RichText::new("Diff: current editor vs selected backup")
+                                    .strong(),
+                            );
+                            egui::ScrollArea::both()
+                                .id_salt("history-diff")
+                                .max_height(380.0)
+                                .show(ui, |ui| {
+                                    for (tag, line) in history_diff_lines(&entry.content, &current) {
+                                        let (prefix, color) = match tag {
+                                            ChangeTag::Delete => ("-", Color32::from_rgb(230, 110, 110)),
+                                            ChangeTag::Insert => ("+", Color32::from_rgb(120, 205, 135)),
+                                            ChangeTag::Equal => (" ", self.palette.muted),
+                                        };
+                                        ui.label(
+                                            RichText::new(format!("{prefix}{line}"))
+                                                .monospace()
+                                                .color(color),
+                                        );
+                                    }
+                                });
+                        }
+                    });
+                });
+            });
+        if close {
+            visible = false;
+        }
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            visible = false;
+        }
+        self.history_open = visible;
+        if let Some(index) = restore {
+            self.restore_history_entry(index);
+        }
+    }
+
+    fn write_recovery_journal(&self, directory: &Path) -> io::Result<()> {
+        let mut wrote_any = false;
+        for (_, document) in self.tabs.iter() {
+            if !document.modified {
+                continue;
+            }
+            wrote_any = true;
+            let content = document.to_text();
+            let scratch = directory.join(&document.recovery_name);
+            atomic_replace_file(&scratch, content.as_bytes()).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "Could not save recovery draft {}: {error}",
+                        scratch.display()
+                    ),
+                )
+            })?;
+        }
+        if wrote_any {
+            self.write_crash_marker(directory);
+        }
+        Ok(())
+    }
+
+    fn write_crash_marker(&self, directory: &Path) {
+        let marker = format!(
+            "pid={}\nmodified={}\n",
+            std::process::id(),
+            self.tabs
+                .iter()
+                .filter(|(_, document)| document.modified)
+                .count()
+        );
+        let _ = atomic_replace_file(&directory.join("session.lock"), marker.as_bytes());
+    }
+
+    pub(super) fn clear_crash_marker(&self) {
+        if let Some(directory) = self.config_dir.as_ref() {
+            let _ = fs::remove_file(directory.join("session.lock"));
+        }
+    }
+
+    pub(super) fn detect_crash_recovery(&mut self) {
+        let Some(directory) = self.config_dir.as_ref() else {
+            return;
+        };
+        if directory.join("session.lock").is_file() {
+            self.recovery_prompt_open = true;
+            self.status = "Recovered unsaved drafts after an interrupted session".to_owned();
+        }
+    }
+
+    pub(super) fn show_recovery_prompt(&mut self, ctx: &egui::Context) {
+        if !self.recovery_prompt_open {
+            return;
+        }
+        let modified: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|(_, document)| document.modified)
+            .map(|(_, document)| document.title())
+            .collect();
+        let mut keep = false;
+        let mut discard = false;
+        egui::Modal::new(egui::Id::unique("crash-recovery-prompt")).show(ctx, |ui| {
+            ui.heading("Recovered session");
+            ui.label("Nova found a crash recovery journal from a previous session.");
+            if modified.is_empty() {
+                ui.label("No unsaved drafts remain; the session was restored cleanly.");
+            } else {
+                ui.label("Unsaved drafts restored:");
+                for title in &modified {
+                    ui.label(format!("• {title}"));
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Keep recovered drafts").clicked() {
+                    keep = true;
+                }
+                if !modified.is_empty() && ui.button("Discard recovered drafts").clicked() {
+                    discard = true;
+                }
+            });
+        });
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            keep = true;
+        }
+        if keep || discard {
+            self.resolve_recovery_prompt(discard);
+        }
+    }
+
+    pub(super) fn resolve_recovery_prompt(&mut self, discard: bool) {
+        if discard {
+            for (_, document) in self.tabs.iter_mut() {
+                if !document.modified {
+                    continue;
+                }
+                if let Some(path) = document.file.clone() {
+                    if let Ok(bytes) = fs::read(&path) {
+                        let (content, encoding) = tabs::decode_bytes(&bytes);
+                        apply_disk_text(document, &content, encoding);
+                    } else {
+                        document.lines = vec![String::new()];
+                        document.modified = false;
+                        document.disk_content = None;
+                    }
+                } else {
+                    document.lines = vec![String::new()];
+                    document.modified = false;
+                    document.row = 0;
+                    document.col = 0;
+                    document.selection_anchor = None;
+                }
+                clamp_document_cursor(document);
+            }
+            self.syntax_dirty = true;
+            self.invalidate_wrapped_lines_cache();
+            self.status = "Discarded recovered drafts".to_owned();
+        }
+        self.recovery_prompt_open = false;
+        self.clear_crash_marker();
+    }
+
+    pub(super) fn reload_active_from_disk(&mut self) {
+        let Some(path) = self.file.clone() else {
+            self.status = "Reload from disk requires a saved file".to_owned();
+            return;
+        };
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let (text, encoding) = tabs::decode_bytes(&bytes);
+                let document = self.tabs.active_mut();
+                let modified = document.modified;
+                apply_disk_text(document, &text, encoding);
+                self.syntax_dirty = true;
+                self.syntax_spans.clear();
+                self.function_folds.clear();
+                self.invalidate_wrapped_lines_cache();
+                self.lsp_document_sync_needed = true;
+                self.status = if modified {
+                    format!(
+                        "Reloaded {} from disk (discarded unsaved edits)",
+                        path.display()
+                    )
+                } else {
+                    format!("Reloaded {} from disk", path.display())
+                };
+            }
+            Err(error) => {
+                self.tabs.active_mut().externally_deleted = true;
+                self.status = format!("Could not reload {}: {error}", path.display());
+            }
+        }
+    }
+
+    pub(super) fn poll_external_changes(&mut self) {
+        if !self.config.watch_external_files {
+            return;
+        }
+        if self.last_disk_poll.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.last_disk_poll = Instant::now();
+        let candidates: Vec<(String, PathBuf, Option<tabs::DiskStamp>, Option<String>, bool)> = self
+            .tabs
+            .iter()
+            .filter_map(|(_, document)| {
+                Some((
+                    document.recovery_name.clone(),
+                    document.file.clone()?,
+                    document.disk_stamp.clone(),
+                    document.disk_content.clone(),
+                    document.modified,
+                ))
+            })
+            .collect();
+        let auto_reload = self.config.auto_reload_external;
+        let mut pending_prompt: Option<ExternalChange> = None;
+        let mut last_status = None;
+        for (id, path, old_stamp, disk_content, modified) in candidates {
+            let current = tabs::DiskStamp::of_path(&path);
+            if current == old_stamp {
+                continue;
+            }
+            match current {
+                None => {
+                    if let Some((_, document)) = self
+                        .tabs
+                        .iter_mut()
+                        .find(|(_, document)| document.recovery_name == id)
+                    {
+                        document.disk_stamp = None;
+                        document.externally_deleted = true;
+                        document.read_only = false;
+                    }
+                    last_status = Some(format!("{} was deleted on disk", path.display()));
+                    if pending_prompt.is_none() {
+                        pending_prompt = Some(ExternalChange {
+                            doc_id: id,
+                            path,
+                            disk_text: None,
+                            encoding: TextEncoding::Utf8,
+                        });
+                    }
+                }
+                Some(stamp) => {
+                    let bytes = match fs::read(&path) {
+                        Ok(bytes) => bytes,
+                        Err(_) => continue,
+                    };
+                    let (text, encoding) = tabs::decode_bytes(&bytes);
+                    let changed = disk_content.as_deref() != Some(text.as_str());
+                    let mut reloaded = false;
+                    if let Some((_, document)) = self
+                        .tabs
+                        .iter_mut()
+                        .find(|(_, document)| document.recovery_name == id)
+                    {
+                        document.disk_stamp = Some(stamp.clone());
+                        document.read_only = stamp.readonly;
+                        document.externally_deleted = false;
+                        if !changed {
+                            continue;
+                        }
+                        if !modified && auto_reload {
+                            apply_disk_text(document, &text, encoding);
+                            reloaded = true;
+                        }
+                    }
+                    if reloaded {
+                        last_status = Some(format!("Reloaded {} from disk", path.display()));
+                        continue;
+                    }
+                    if changed && pending_prompt.is_none() {
+                        pending_prompt = Some(ExternalChange {
+                            doc_id: id,
+                            path,
+                            disk_text: Some(text),
+                            encoding,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(prompt) = pending_prompt {
+            if self.external_prompt.is_none() {
+                self.external_prompt = Some(prompt);
+                self.syntax_dirty = true;
+                self.invalidate_wrapped_lines_cache();
+            }
+        } else if let Some(status) = last_status {
+            self.status = status;
+        }
+    }
+
+    pub(super) fn show_external_change_dialog(&mut self, ctx: &egui::Context) {
+        let Some(change) = self.external_prompt.clone() else {
+            return;
+        };
+        let mut reload = false;
+        let mut keep = false;
+        egui::Modal::new(egui::Id::unique("external-change-prompt")).show(ctx, |ui| {
+            ui.heading("File changed on disk");
+            match &change.disk_text {
+                Some(_) => {
+                    ui.label(format!(
+                        "{} was modified by another program.",
+                        change.path.display()
+                    ));
+                    ui.label("Reload the disk version or keep your editor buffer.");
+                }
+                None => {
+                    ui.label(format!("{} was deleted on disk.", change.path.display()));
+                    ui.label(
+                        "You can keep the buffer open and save it again to recreate the file.",
+                    );
+                }
+            }
+            ui.horizontal(|ui| {
+                if change.disk_text.is_some() && ui.button("Reload from disk").clicked() {
+                    reload = true;
+                }
+                if ui.button("Keep editor version").clicked() {
+                    keep = true;
+                }
+            });
+        });
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            keep = true;
+        }
+        if reload || keep {
+            self.resolve_external_change(reload);
+        }
+    }
+
+    pub(super) fn resolve_external_change(&mut self, reload: bool) {
+        let Some(change) = self.external_prompt.clone() else {
+            return;
+        };
+        if reload {
+            let mut reloaded = false;
+            if let Some(disk_text) = change.disk_text.as_deref()
+                && let Some((_, document)) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|(_, document)| document.recovery_name == change.doc_id)
+            {
+                apply_disk_text(document, disk_text, change.encoding);
+                reloaded = true;
+            }
+            if reloaded {
+                self.syntax_dirty = true;
+                self.invalidate_wrapped_lines_cache();
+                self.status = format!("Reloaded {} from disk", change.path.display());
+            }
+        }
+        self.external_prompt = None;
+    }
+
+    pub(super) fn handle_dropped_paths(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            if path.is_dir() {
+                self.open_workspace_path(path);
+            } else {
+                self.open_path(path);
+            }
+        }
+    }
+
+    pub(super) fn save_pasted_image_bytes(&mut self, dib: &[u8]) -> bool {
+        let Some(bmp) = bmp_from_dib(dib) else {
+            self.status = "Clipboard image format is not supported".to_owned();
+            return false;
+        };
+        let base_dir = self
+            .file
+            .as_ref()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .or_else(|| self.workspace.root().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let id = NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed);
+        let file_name = format!("pasted-image-{millis}-{id}.bmp");
+        let path = base_dir.join(&file_name);
+        if let Err(error) = fs::write(&path, bmp) {
+            self.status = format!("Could not save pasted image: {error}");
+            return false;
+        }
+        let insert = if self.is_markdown() {
+            format!("![]({file_name})")
+        } else {
+            file_name
+        };
+        self.insert_text(&insert);
+        self.status = format!("Saved pasted image to {}", path.display());
+        true
+    }
+
+    pub(super) fn paste_image_from_clipboard(&mut self) {
+        match clipboard_dib() {
+            Some(dib) => {
+                self.save_pasted_image_bytes(&dib);
+            }
+            None => {
+                self.status = "Clipboard does not contain an image".to_owned();
+            }
+        }
+    }
+
+    pub(super) fn import_settings_from_path(&mut self, path: &Path) -> bool {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = format!("Could not read settings file: {error}");
+                return false;
+            }
+        };
+        let mut config: EditorConfig = match serde_json::from_slice(&bytes) {
+            Ok(config) => config,
+            Err(error) => {
+                self.status = format!("Invalid settings JSON: {error}");
+                return false;
+            }
+        };
+        config.migrate();
+        if let Some(directory) = self.config_dir.as_deref()
+            && let Err(error) = save_editor_config(directory, &config)
+        {
+            self.status = format!("Could not save settings: {error}");
+            return false;
+        }
+        self.base_config = config.clone();
+        self.settings_draft = config;
+        self.apply_effective_config();
+        self.status = format!("Imported settings from {}", path.display());
+        true
+    }
+
+    pub(super) fn export_settings_to_path(&mut self, path: &Path) -> bool {
+        let contents = match serde_json::to_vec_pretty(&self.base_config) {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.status = format!("Could not serialize settings: {error}");
+                return false;
+            }
+        };
+        match fs::write(path, contents) {
+            Ok(()) => {
+                self.status = format!("Exported settings to {}", path.display());
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not export settings: {error}");
+                false
+            }
+        }
+    }
+
+    pub(super) fn open_settings_import(&mut self) -> bool {
+        match choose_file(false, None) {
+            Ok(Some(path)) => self.import_settings_from_path(&path),
+            Ok(None) => false,
+            Err(error) => {
+                self.status = error;
+                false
+            }
+        }
+    }
+
+    pub(super) fn export_settings(&mut self) {
+        let default = self
+            .config_dir
+            .as_ref()
+            .map(|directory| directory.join("nova-settings.json"));
+        match choose_file(true, default.as_ref()) {
+            Ok(Some(path)) => {
+                self.export_settings_to_path(&path);
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error,
+        }
+    }
+}
+
+pub(super) fn history_diff_lines<'a>(backup: &'a str, current: &'a str) -> Vec<(ChangeTag, &'a str)> {
+    TextDiff::from_lines(backup, current)
+        .iter_all_changes()
+        .map(|change| (change.tag(), change.value()))
+        .collect()
+}
+
+fn split_document_text(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                lines.push(std::mem::take(&mut current));
+            }
+            '\n' => lines.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    lines.push(current);
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn apply_disk_text(document: &mut Document, text: &str, encoding: TextEncoding) {
+    let (line_ending, mixed) = tabs::detect_line_ending(text);
+    document.lines = split_document_text(text);
+    document.line_ending = line_ending;
+    document.mixed_line_endings = mixed;
+    document.encoding = encoding;
+    document.disk_content = Some(text.to_owned());
+    document.modified = false;
+    document.externally_deleted = false;
+    document.selection_anchor = None;
+    document.extra_cursors.clear();
+    document.extra_selections.clear();
+    document.box_selection = None;
+    document.undo.clear();
+    document.redo.clear();
+    document.history_bytes = 0;
+    document.undo_group_active = false;
+    document.refresh_disk_stamp();
+    clamp_document_cursor(document);
+}
+
+pub(super) fn bmp_from_dib(dib: &[u8]) -> Option<Vec<u8>> {
+    if dib.len() < 40 {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
+    if header_size < 40 || dib.len() < header_size {
+        return None;
+    }
+    let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+    let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
+    let clr_used = u32::from_le_bytes(dib[32..36].try_into().ok()?) as usize;
+    let palette_entries = if clr_used > 0 {
+        clr_used
+    } else if bit_count <= 8 {
+        1usize << bit_count.max(1)
+    } else {
+        0
+    };
+    let extra_masks = if header_size == 40 {
+        match compression {
+            3 => 12,
+            6 => 16,
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    let offset = 14usize
+        .checked_add(header_size)?
+        .checked_add(palette_entries.checked_mul(4)?)?
+        .checked_add(extra_masks)?;
+    let file_size = 14u32.checked_add(u32::try_from(dib.len()).ok()?)?;
+    let mut bmp = Vec::with_capacity(14 + dib.len());
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&file_size.to_le_bytes());
+    bmp.extend_from_slice(&[0u8; 4]);
+    bmp.extend_from_slice(&u32::try_from(offset).ok()?.to_le_bytes());
+    bmp.extend_from_slice(dib);
+    Some(bmp)
+}
+
+#[cfg(windows)]
+fn clipboard_dib() -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_DIB: u32 = 8;
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_DIB);
+        let result = if handle.is_null() {
+            None
+        } else {
+            let pointer = GlobalLock(handle) as *const u8;
+            if pointer.is_null() {
+                None
+            } else {
+                let size = GlobalSize(handle);
+                let bytes = if size == 0 {
+                    None
+                } else {
+                    Some(std::slice::from_raw_parts(pointer, size).to_vec())
+                };
+                GlobalUnlock(handle);
+                bytes
+            }
+        };
+        CloseClipboard();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn clipboard_dib() -> Option<Vec<u8>> {
+    None
 }

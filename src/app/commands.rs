@@ -10,8 +10,18 @@ pub(super) struct CommandPalette {
     focus: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Action {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action {
+    CommandPalette,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    Undo,
+    Redo,
+    Completion,
+    Hover,
+    SignatureHelp,
+    ToggleWrap,
     OpenFile,
     OpenWorkspace,
     AddWorkspaceFolder,
@@ -62,77 +72,300 @@ enum Action {
     ConvertIndentToTabs,
     LineEndingLf,
     LineEndingCrLf,
+    LineEndingCr,
+    Encoding(TextEncoding),
     ToggleBlockComment,
     InsertSnippet(SnippetTemplate),
+    SurroundSelection,
+    JumpMatchingBracket,
+    CycleWhitespaceRendering,
+    ToggleLineEndingMarkers,
+    ToggleRainbowBrackets,
+    ToggleCurrentScopeHighlight,
+    LocalHistory,
+    ReloadFromDisk,
+    PasteImage,
+    ImportSettings,
+    ExportSettings,
 }
 
-const ACTIONS: &[(&str, Action)] = &[
-    ("File: Open file", Action::OpenFile),
-    ("Workspace: Open folder", Action::OpenWorkspace),
-    ("Workspace: Add folder to workspace", Action::AddWorkspaceFolder),
-    ("File: Quick open", Action::QuickOpen),
-    ("Search: Find and replace in files", Action::FindFiles),
-    ("Search: Find and replace in current file", Action::Find),
-    ("File: Save", Action::Save),
-    ("File: Save As", Action::SaveAs),
-    ("File: New tab", Action::NewTab),
-    ("Go to line", Action::Goto),
-    ("File: Recent files and workspaces", Action::Recent),
-    ("View: Problems (Workspace diagnostics)", Action::Diagnostics),
-    ("Git: Status, diff and stage", Action::Git),
-    ("Project: Run", Action::Run),
-    ("Project: Test", Action::Test),
-    ("Editor: Settings", Action::Settings),
-    ("Terminal: Toggle", Action::Terminal),
-    ("Language: Format document", Action::Format),
-    ("Language: Organize imports", Action::OrganizeImports),
-    ("Language: Auto import (quick fixes)", Action::AutoImport),
-    ("Language: Quick fix", Action::QuickFix),
-    ("Language: Rename symbol", Action::Rename),
-    ("Language: Find references", Action::References),
-    ("Language: Go to definition", Action::Definition),
-    ("Language: Document symbols", Action::DocumentSymbols),
-    ("Language: Workspace symbols", Action::WorkspaceSymbols),
-    ("Editor: Duplicate line", Action::DuplicateLine),
-    ("Editor: Move line up", Action::MoveLineUp),
-    ("Editor: Move line down", Action::MoveLineDown),
-    ("Editor: Toggle comment", Action::ToggleComment),
-    ("Help: Welcome and shortcuts", Action::Welcome),
-    ("Markdown: Toggle preview", Action::MarkdownPreview),
-    ("Editor: Toggle split", Action::SplitEditor),
-    ("AI: Toggle chat", Action::AiChat),
-    ("Selection: Expand selection", Action::ExpandSelection),
-    ("Selection: Shrink selection", Action::ShrinkSelection),
-    ("Selection: Add next occurrence", Action::AddNextOccurrence),
-    ("Selection: Select all occurrences", Action::SelectAllOccurrences),
-    ("Lines: Sort ascending", Action::SortLinesAscending),
-    ("Lines: Sort descending", Action::SortLinesDescending),
-    ("Lines: Remove duplicate lines", Action::DeduplicateLines),
-    ("Lines: Trim trailing whitespace", Action::TrimTrailingWhitespace),
-    ("Lines: Trim leading and trailing whitespace", Action::TrimWhitespace),
-    ("Lines: Join lines", Action::JoinLines),
-    ("Lines: Split lines at commas or semicolons", Action::SplitLines),
-    ("Indentation: Convert to spaces", Action::ConvertIndentToSpaces),
-    ("Indentation: Convert to tabs", Action::ConvertIndentToTabs),
-    ("Line endings: Convert to LF", Action::LineEndingLf),
-    ("Line endings: Convert to CRLF", Action::LineEndingCrLf),
-    ("Editor: Toggle block comment", Action::ToggleBlockComment),
-    ("Editor: Toggle block comment", Action::ToggleBlockComment),
-];
+#[derive(Clone, Copy)]
+pub(super) struct CommandDef {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub default_shortcut: &'static str,
+    pub scope: settings::CommandScope,
+    pub action: Action,
+}
+
+pub(super) fn command_definitions() -> Vec<CommandDef> {
+    use settings::CommandScope::{Editor, Global};
+    let mut defs = vec![
+        CommandDef { id: "command_palette", label: "Command palette", default_shortcut: "Ctrl+Shift+P", scope: Global, action: Action::CommandPalette },
+        CommandDef { id: "close_tab", label: "File: Close tab", default_shortcut: "Ctrl+W", scope: Global, action: Action::CloseTab },
+        CommandDef { id: "next_tab", label: "File: Next tab", default_shortcut: "Ctrl+Tab", scope: Global, action: Action::NextTab },
+        CommandDef { id: "previous_tab", label: "File: Previous tab", default_shortcut: "Ctrl+Shift+Tab", scope: Global, action: Action::PreviousTab },
+        CommandDef { id: "undo", label: "Edit: Undo", default_shortcut: "Ctrl+Z", scope: Editor, action: Action::Undo },
+        CommandDef { id: "redo", label: "Edit: Redo", default_shortcut: "Ctrl+Y", scope: Editor, action: Action::Redo },
+        CommandDef { id: "completion", label: "Language: Trigger completion", default_shortcut: "Ctrl+Space", scope: Editor, action: Action::Completion },
+        CommandDef { id: "hover", label: "Language: Show hover", default_shortcut: "Ctrl+K", scope: Editor, action: Action::Hover },
+        CommandDef { id: "signature_help", label: "Language: Signature help", default_shortcut: "Ctrl+Shift+Space", scope: Editor, action: Action::SignatureHelp },
+        CommandDef { id: "toggle_wrap", label: "View: Toggle word wrap", default_shortcut: "Alt+Z", scope: Editor, action: Action::ToggleWrap },
+        CommandDef { id: "open_file", label: "File: Open file", default_shortcut: "Ctrl+O", scope: Global, action: Action::OpenFile },
+        CommandDef { id: "open_workspace", label: "Workspace: Open folder", default_shortcut: "Ctrl+Shift+O", scope: Global, action: Action::OpenWorkspace },
+        CommandDef { id: "add_workspace_folder", label: "Workspace: Add folder to workspace", default_shortcut: "", scope: Global, action: Action::AddWorkspaceFolder },
+        CommandDef { id: "quick_open", label: "File: Quick open", default_shortcut: "Ctrl+P", scope: Global, action: Action::QuickOpen },
+        CommandDef { id: "find_in_files", label: "Search: Find and replace in files", default_shortcut: "Ctrl+Shift+F", scope: Global, action: Action::FindFiles },
+        CommandDef { id: "search", label: "Search: Find and replace in current file", default_shortcut: "Ctrl+F", scope: Editor, action: Action::Find },
+        CommandDef { id: "save", label: "File: Save", default_shortcut: "Ctrl+S", scope: Global, action: Action::Save },
+        CommandDef { id: "save_as", label: "File: Save As", default_shortcut: "Ctrl+Shift+S", scope: Global, action: Action::SaveAs },
+        CommandDef { id: "new_tab", label: "File: New tab", default_shortcut: "Ctrl+N", scope: Global, action: Action::NewTab },
+        CommandDef { id: "goto_line", label: "Go to line", default_shortcut: "Ctrl+G", scope: Global, action: Action::Goto },
+        CommandDef { id: "recent", label: "File: Recent files and workspaces", default_shortcut: "", scope: Global, action: Action::Recent },
+        CommandDef { id: "diagnostics", label: "View: Problems (Workspace diagnostics)", default_shortcut: "", scope: Global, action: Action::Diagnostics },
+        CommandDef { id: "git", label: "Git: Status, diff and stage", default_shortcut: "", scope: Global, action: Action::Git },
+        CommandDef { id: "project_run", label: "Project: Run", default_shortcut: "Ctrl+Shift+R", scope: Global, action: Action::Run },
+        CommandDef { id: "project_test", label: "Project: Test", default_shortcut: "Ctrl+Shift+T", scope: Global, action: Action::Test },
+        CommandDef { id: "settings", label: "Editor: Settings", default_shortcut: "", scope: Global, action: Action::Settings },
+        CommandDef { id: "terminal", label: "Terminal: Toggle", default_shortcut: "Ctrl+`", scope: Global, action: Action::Terminal },
+        CommandDef { id: "format_document", label: "Language: Format document", default_shortcut: "Alt+Shift+F", scope: Editor, action: Action::Format },
+        CommandDef { id: "organize_imports", label: "Language: Organize imports", default_shortcut: "", scope: Editor, action: Action::OrganizeImports },
+        CommandDef { id: "auto_import", label: "Language: Auto import (quick fixes)", default_shortcut: "", scope: Editor, action: Action::AutoImport },
+        CommandDef { id: "quick_fix", label: "Language: Quick fix", default_shortcut: "Ctrl+.", scope: Editor, action: Action::QuickFix },
+        CommandDef { id: "rename_symbol", label: "Language: Rename symbol", default_shortcut: "F2", scope: Editor, action: Action::Rename },
+        CommandDef { id: "find_references", label: "Language: Find references", default_shortcut: "Shift+F12", scope: Editor, action: Action::References },
+        CommandDef { id: "definition", label: "Language: Go to definition", default_shortcut: "F12", scope: Editor, action: Action::Definition },
+        CommandDef { id: "document_symbols", label: "Language: Document symbols", default_shortcut: "Ctrl+Shift+M", scope: Editor, action: Action::DocumentSymbols },
+        CommandDef { id: "workspace_symbols", label: "Language: Workspace symbols", default_shortcut: "Ctrl+T", scope: Global, action: Action::WorkspaceSymbols },
+        CommandDef { id: "duplicate_line", label: "Editor: Duplicate line", default_shortcut: "Ctrl+Shift+D", scope: Editor, action: Action::DuplicateLine },
+        CommandDef { id: "move_line_up", label: "Editor: Move line up", default_shortcut: "Alt+ArrowUp", scope: Editor, action: Action::MoveLineUp },
+        CommandDef { id: "move_line_down", label: "Editor: Move line down", default_shortcut: "Alt+ArrowDown", scope: Editor, action: Action::MoveLineDown },
+        CommandDef { id: "toggle_comment", label: "Editor: Toggle comment", default_shortcut: "Ctrl+/", scope: Editor, action: Action::ToggleComment },
+        CommandDef { id: "toggle_block_comment", label: "Editor: Toggle block comment", default_shortcut: "Shift+Alt+A", scope: Editor, action: Action::ToggleBlockComment },
+        CommandDef { id: "welcome", label: "Help: Welcome and shortcuts", default_shortcut: "", scope: Global, action: Action::Welcome },
+        CommandDef { id: "markdown_preview", label: "Markdown: Toggle preview", default_shortcut: "Ctrl+Shift+V", scope: Global, action: Action::MarkdownPreview },
+        CommandDef { id: "split_editor", label: "Editor: Toggle split", default_shortcut: "Ctrl+\\", scope: Global, action: Action::SplitEditor },
+        CommandDef { id: "ai_chat", label: "AI: Toggle chat", default_shortcut: "", scope: Global, action: Action::AiChat },
+        CommandDef { id: "expand_selection", label: "Selection: Expand selection", default_shortcut: "Shift+Alt+Right", scope: Editor, action: Action::ExpandSelection },
+        CommandDef { id: "shrink_selection", label: "Selection: Shrink selection", default_shortcut: "Shift+Alt+Left", scope: Editor, action: Action::ShrinkSelection },
+        CommandDef { id: "add_next_occurrence", label: "Selection: Add next occurrence", default_shortcut: "Ctrl+D", scope: Editor, action: Action::AddNextOccurrence },
+        CommandDef { id: "select_all_occurrences", label: "Selection: Select all occurrences", default_shortcut: "Ctrl+Shift+L", scope: Editor, action: Action::SelectAllOccurrences },
+        CommandDef { id: "surround_selection", label: "Editor: Surround selection", default_shortcut: "Shift+Alt+S", scope: Editor, action: Action::SurroundSelection },
+        CommandDef { id: "jump_matching_bracket", label: "Editor: Jump to matching bracket", default_shortcut: "Alt+B", scope: Editor, action: Action::JumpMatchingBracket },
+        CommandDef { id: "cycle_whitespace_rendering", label: "View: Cycle visible whitespace", default_shortcut: "", scope: Global, action: Action::CycleWhitespaceRendering },
+        CommandDef { id: "toggle_line_ending_markers", label: "View: Toggle line-ending markers", default_shortcut: "", scope: Global, action: Action::ToggleLineEndingMarkers },
+        CommandDef { id: "toggle_rainbow_brackets", label: "View: Toggle rainbow brackets", default_shortcut: "", scope: Global, action: Action::ToggleRainbowBrackets },
+        CommandDef { id: "toggle_current_scope", label: "View: Toggle current-scope highlight", default_shortcut: "", scope: Global, action: Action::ToggleCurrentScopeHighlight },
+        CommandDef { id: "sort_lines_ascending", label: "Lines: Sort ascending", default_shortcut: "", scope: Editor, action: Action::SortLinesAscending },
+        CommandDef { id: "sort_lines_descending", label: "Lines: Sort descending", default_shortcut: "", scope: Editor, action: Action::SortLinesDescending },
+        CommandDef { id: "deduplicate_lines", label: "Lines: Remove duplicate lines", default_shortcut: "", scope: Editor, action: Action::DeduplicateLines },
+        CommandDef { id: "trim_trailing_whitespace", label: "Lines: Trim trailing whitespace", default_shortcut: "", scope: Editor, action: Action::TrimTrailingWhitespace },
+        CommandDef { id: "trim_whitespace", label: "Lines: Trim leading and trailing whitespace", default_shortcut: "", scope: Editor, action: Action::TrimWhitespace },
+        CommandDef { id: "join_lines", label: "Lines: Join lines", default_shortcut: "", scope: Editor, action: Action::JoinLines },
+        CommandDef { id: "split_lines", label: "Lines: Split lines at commas or semicolons", default_shortcut: "", scope: Editor, action: Action::SplitLines },
+        CommandDef { id: "indent_to_spaces", label: "Indentation: Convert to spaces", default_shortcut: "", scope: Editor, action: Action::ConvertIndentToSpaces },
+        CommandDef { id: "indent_to_tabs", label: "Indentation: Convert to tabs", default_shortcut: "", scope: Editor, action: Action::ConvertIndentToTabs },
+        CommandDef { id: "line_ending_lf", label: "Line endings: Convert to LF", default_shortcut: "", scope: Editor, action: Action::LineEndingLf },
+        CommandDef { id: "line_ending_crlf", label: "Line endings: Convert to CRLF", default_shortcut: "", scope: Editor, action: Action::LineEndingCrLf },
+        CommandDef { id: "line_ending_cr", label: "Line endings: Convert to CR", default_shortcut: "", scope: Editor, action: Action::LineEndingCr },
+        CommandDef { id: "encoding_utf8", label: "Encoding: Convert to UTF-8", default_shortcut: "", scope: Editor, action: Action::Encoding(TextEncoding::Utf8) },
+        CommandDef { id: "encoding_utf8_bom", label: "Encoding: Convert to UTF-8 with BOM", default_shortcut: "", scope: Editor, action: Action::Encoding(TextEncoding::Utf8Bom) },
+        CommandDef { id: "encoding_utf16le", label: "Encoding: Convert to UTF-16 LE", default_shortcut: "", scope: Editor, action: Action::Encoding(TextEncoding::Utf16Le) },
+        CommandDef { id: "encoding_utf16be", label: "Encoding: Convert to UTF-16 BE", default_shortcut: "", scope: Editor, action: Action::Encoding(TextEncoding::Utf16Be) },
+        CommandDef { id: "encoding_latin1", label: "Encoding: Convert to ISO-8859-1", default_shortcut: "", scope: Editor, action: Action::Encoding(TextEncoding::Latin1) },
+        CommandDef { id: "local_history", label: "File: Local history and backups", default_shortcut: "", scope: Global, action: Action::LocalHistory },
+        CommandDef { id: "reload_from_disk", label: "File: Reload from disk", default_shortcut: "", scope: Global, action: Action::ReloadFromDisk },
+        CommandDef { id: "paste_image", label: "Editor: Paste image from clipboard", default_shortcut: "", scope: Editor, action: Action::PasteImage },
+        CommandDef { id: "import_settings", label: "Settings: Import from JSON", default_shortcut: "", scope: Global, action: Action::ImportSettings },
+        CommandDef { id: "export_settings", label: "Settings: Export to JSON", default_shortcut: "", scope: Global, action: Action::ExportSettings },
+    ];
+    for &(label, kind) in CaseTransform::ALL {
+        let id = match kind {
+            CaseTransform::Upper => "case_upper",
+            CaseTransform::Lower => "case_lower",
+            CaseTransform::Title => "case_title",
+            CaseTransform::Snake => "case_snake",
+            CaseTransform::Constant => "case_constant",
+            CaseTransform::Kebab => "case_kebab",
+            CaseTransform::Camel => "case_camel",
+            CaseTransform::Pascal => "case_pascal",
+            CaseTransform::Toggle => "case_toggle",
+        };
+        defs.push(CommandDef { id, label, default_shortcut: "", scope: Editor, action: Action::TransformCase(kind) });
+    }
+    for (index, template) in SnippetTemplate::ALL.iter().enumerate() {
+        const IDS: [&str; 8] = [
+            "snippet_function",
+            "snippet_for_loop",
+            "snippet_if_else",
+            "snippet_match",
+            "snippet_class",
+            "snippet_test",
+            "snippet_log",
+            "snippet_try_catch",
+        ];
+        defs.push(CommandDef {
+            id: IDS[index],
+            label: template.label(),
+            default_shortcut: "",
+            scope: Editor,
+            action: Action::InsertSnippet(*template),
+        });
+    }
+    defs
+}
+
+impl EditorApp {
+    pub(super) fn shortcut_for_id(&self, id: &str) -> String {
+        if let Some(binding) = self.config.keys.custom.get(id) {
+            return binding.clone();
+        }
+        if let Some(binding) = self.config.keys.binding_for(id) {
+            return binding;
+        }
+        command_definitions()
+            .into_iter()
+            .find(|definition| definition.id == id)
+            .map(|definition| definition.default_shortcut.to_owned())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn command_scope(&self, id: &str) -> settings::CommandScope {
+        self.config.keys.scopes.get(id).copied().unwrap_or_else(|| {
+            command_definitions()
+                .into_iter()
+                .find(|definition| definition.id == id)
+                .map(|definition| definition.scope)
+                .unwrap_or(settings::CommandScope::Global)
+        })
+    }
+
+    pub(super) fn binding_conflicts(&self) -> Vec<(String, Vec<String>)> {
+        let defs = command_definitions();
+        let pairs: Vec<(&str, &str)> = defs
+            .iter()
+            .map(|definition| (definition.id, definition.default_shortcut))
+            .collect();
+        self.config.keys.conflicts(&pairs)
+    }
+
+    pub(super) fn open_surround_dialog(&mut self) {
+        self.surround_open = true;
+        self.surround_input.clear();
+        self.surround_focus_pending = true;
+        self.lsp.close_completion();
+    }
+
+    pub(super) fn show_surround_dialog(&mut self, ctx: &egui::Context) {
+        if !self.surround_open {
+            return;
+        }
+        let mut open = self.surround_open;
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Window::new("Surround selection")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("Brackets, quotes or two characters (e.g. ( ), \" \", < >)");
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.surround_input)
+                        .hint_text("(")
+                        .desired_width(220.0),
+                );
+                if self.surround_focus_pending {
+                    response.request_focus();
+                    self.surround_focus_pending = false;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Surround").clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input(|input| input.key_pressed(Key::Enter)) {
+            apply = true;
+        }
+        if cancel || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            open = false;
+        }
+        self.surround_open = open;
+        if apply {
+            match super::editing_tools::surround_pair_from_input(&self.surround_input) {
+                Some((open, close)) => {
+                    self.surround_open = false;
+                    self.surround_selection_with(&open, &close);
+                    self.editor_focus_pending = true;
+                }
+                None => {
+                    self.status = "Enter a bracket, quote or two characters to surround with"
+                        .to_owned();
+                }
+            }
+        }
+    }
+
+    pub(super) fn cycle_whitespace_rendering(&mut self) {
+        let next = match self.base_config.render_whitespace {
+            settings::RenderWhitespace::None => settings::RenderWhitespace::Selection,
+            settings::RenderWhitespace::Selection => settings::RenderWhitespace::All,
+            settings::RenderWhitespace::All => settings::RenderWhitespace::None,
+        };
+        self.base_config.render_whitespace = next;
+        self.save_base_config();
+        self.apply_effective_config();
+        self.status = format!("Visible whitespace: {}", next.label());
+    }
+
+    pub(super) fn save_base_config(&mut self) {
+        if let Some(directory) = self.config_dir.as_deref()
+            && let Err(error) = save_editor_config(directory, &self.base_config)
+        {
+            self.status = format!("Could not save settings: {error}");
+        }
+    }
+
+    pub(super) fn toggle_line_ending_markers(&mut self) {
+        self.base_config.render_line_endings = !self.base_config.render_line_endings;
+        self.save_base_config();
+        self.apply_effective_config();
+        self.status = format!(
+            "Line-ending markers {}",
+            if self.config.render_line_endings { "on" } else { "off" }
+        );
+    }
+
+    pub(super) fn toggle_rainbow_brackets(&mut self) {
+        self.base_config.rainbow_brackets = !self.base_config.rainbow_brackets;
+        self.save_base_config();
+        self.apply_effective_config();
+        self.status = format!(
+            "Rainbow brackets {}",
+            if self.config.rainbow_brackets { "on" } else { "off" }
+        );
+    }
+
+    pub(super) fn toggle_current_scope_highlight(&mut self) {
+        self.base_config.highlight_current_scope = !self.base_config.highlight_current_scope;
+        self.save_base_config();
+        self.apply_effective_config();
+        self.status = format!(
+            "Current-scope highlight {}",
+            if self.config.highlight_current_scope { "on" } else { "off" }
+        );
+    }
+}
 
 fn palette_actions() -> Vec<(&'static str, Action)> {
-    let mut actions: Vec<_> = ACTIONS.to_vec();
-    actions.extend(
-        CaseTransform::ALL
-            .iter()
-            .map(|(label, kind)| (*label, Action::TransformCase(*kind))),
-    );
-    actions.extend(
-        SnippetTemplate::ALL
-            .iter()
-            .map(|template| (template.label(), Action::InsertSnippet(*template))),
-    );
-    actions
+    command_definitions()
+        .into_iter()
+        .map(|definition| (definition.label, definition.action))
+        .collect()
 }
 
 fn project_command(root: &Path, test: bool) -> Result<&'static str, String> {
@@ -239,6 +472,16 @@ mod tests {
 }
 
 impl EditorApp {
+    pub(super) fn switch_tab_relative(&mut self, delta: isize) {
+        self.store_active_syntax_state();
+        self.tabs.switch_relative(delta);
+        self.load_active_syntax_state();
+        self.adopt_active_tab_in_split();
+        self.focus_initialized = false;
+        self.reset_search_for_active_document();
+        self.lsp_document_sync_needed = true;
+    }
+
     pub(super) fn open_command_palette(&mut self) {
         self.commands.open = true;
         self.commands.query.clear();
@@ -310,34 +553,11 @@ impl EditorApp {
                     .max_height(320.0)
                     .show(ui, |ui| {
                         for (index, (_, label, action)) in candidates.iter().enumerate() {
-                            let shortcut = match action {
-                                Action::OpenFile => Some(self.config.keys.open_file.as_str()),
-                                Action::OpenWorkspace => Some(self.config.keys.open_workspace.as_str()),
-                                Action::QuickOpen => Some(self.config.keys.quick_open.as_str()),
-                                Action::FindFiles => Some(self.config.keys.find_in_files.as_str()),
-                                Action::Find => Some(self.config.keys.search.as_str()),
-                                Action::Save => Some(self.config.keys.save.as_str()),
-                                Action::SaveAs => Some(self.config.keys.save_as.as_str()),
-                                Action::MarkdownPreview => Some(self.config.keys.markdown_preview.as_str()),
-                                Action::SplitEditor => Some(self.config.keys.split_editor.as_str()),
-                                Action::NewTab => Some(self.config.keys.new_tab.as_str()),
-                                Action::Goto => Some(self.config.keys.goto_line.as_str()),
-                                Action::Run => Some(self.config.keys.project_run.as_str()),
-                                Action::Test => Some(self.config.keys.project_test.as_str()),
-                                Action::Terminal => Some(self.config.keys.terminal.as_str()),
-                                Action::Format => Some(self.config.keys.format_document.as_str()),
-                                Action::QuickFix => Some(self.config.keys.quick_fix.as_str()),
-                                Action::Rename => Some(self.config.keys.rename_symbol.as_str()),
-                                Action::References => Some(self.config.keys.find_references.as_str()),
-                                Action::Definition => Some(self.config.keys.definition.as_str()),
-                                Action::ToggleComment => Some(self.config.keys.toggle_comment.as_str()),
-                                Action::ExpandSelection => Some("Shift+Alt+Right"),
-                                Action::ShrinkSelection => Some("Shift+Alt+Left"),
-                                Action::AddNextOccurrence => Some("Ctrl+D"),
-                                Action::SelectAllOccurrences => Some("Ctrl+Shift+L"),
-                                Action::ToggleBlockComment => Some("Shift+Alt+A"),
-                                _ => None,
-                            };
+                            let shortcut = command_definitions()
+                                .into_iter()
+                                .find(|definition| definition.action == *action)
+                                .map(|definition| self.shortcut_for_id(definition.id))
+                                .filter(|shortcut| !shortcut.trim().is_empty());
                             let display = shortcut.map_or_else(
                                 || (*label).to_owned(),
                                 |shortcut| format!("{label}    {shortcut}"),
@@ -362,7 +582,36 @@ impl EditorApp {
         }
         self.commands.open = visible && selected.is_none();
         if let Some(action) = selected {
-            match action {
+            self.run_action(ctx, action);
+        }
+    }
+
+    pub(super) fn run_action(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+                Action::CommandPalette => self.open_command_palette(),
+                Action::CloseTab => self.close_active_tab(),
+                Action::NextTab => self.switch_tab_relative(1),
+                Action::PreviousTab => self.switch_tab_relative(-1),
+                Action::Undo => {
+                    self.undo();
+                }
+                Action::Redo => {
+                    self.redo();
+                }
+                Action::Completion => self.request_lsp_completion(),
+                Action::Hover => {
+                    self.lsp.request_hover(self.lsp_cursor_position());
+                }
+                Action::SignatureHelp => {
+                    self.lsp.request_signature_help(self.lsp_cursor_position());
+                }
+                Action::ToggleWrap => {
+                    self.base_config.word_wrap = !self.base_config.word_wrap;
+                    self.scroll_row = 0;
+                    self.scroll_col = 0;
+                    self.save_base_config();
+                    self.apply_effective_config();
+                }
                 Action::OpenFile => self.open_file(),
                 Action::OpenWorkspace => self.open_workspace(),
                 Action::AddWorkspaceFolder => self.add_workspace_folder(),
@@ -434,12 +683,186 @@ impl EditorApp {
                 Action::ConvertIndentToTabs => self.convert_indentation(true),
                 Action::LineEndingLf => self.set_line_ending(LineEnding::Lf),
                 Action::LineEndingCrLf => self.set_line_ending(LineEnding::CrLf),
+                Action::LineEndingCr => self.set_line_ending(LineEnding::Cr),
+                Action::Encoding(encoding) => self.set_encoding(encoding),
                 Action::ToggleBlockComment => self.toggle_block_comment(),
                 Action::InsertSnippet(template) => {
                     self.insert_snippet_template(template);
                     self.editor_focus_pending = true;
                 }
+                Action::SurroundSelection => self.open_surround_dialog(),
+                Action::JumpMatchingBracket => {
+                    self.jump_to_matching_bracket();
+                }
+                Action::CycleWhitespaceRendering => self.cycle_whitespace_rendering(),
+                Action::ToggleLineEndingMarkers => self.toggle_line_ending_markers(),
+                Action::ToggleRainbowBrackets => self.toggle_rainbow_brackets(),
+                Action::ToggleCurrentScopeHighlight => self.toggle_current_scope_highlight(),
+                Action::LocalHistory => self.open_local_history(),
+                Action::ReloadFromDisk => self.reload_active_from_disk(),
+                Action::PasteImage => self.paste_image_from_clipboard(),
+                Action::ImportSettings => {
+                    let _ = self.open_settings_import();
+                }
+                Action::ExportSettings => self.export_settings(),
             }
+        }
+
+    pub(super) fn handle_global_command_shortcuts(&mut self, ctx: &egui::Context) {
+        let editor_focused = self.editor_widget_id.is_some()
+            && ctx.memory(|memory| {
+                memory
+                    .focused()
+                    .is_none_or(|id| Some(id) == self.editor_widget_id)
+            });
+        let text_input_focused = ctx.memory(|memory| memory.focused().is_some()) && !editor_focused;
+        let mut eligible: Vec<(CommandDef, String)> = Vec::new();
+        for definition in command_definitions() {
+            let scope = self
+                .config
+                .keys
+                .scopes
+                .get(definition.id)
+                .copied()
+                .unwrap_or(definition.scope);
+            let allowed = match scope {
+                settings::CommandScope::Global => true,
+                settings::CommandScope::Editor => editor_focused,
+                settings::CommandScope::TextInput => text_input_focused,
+            };
+            if !allowed {
+                continue;
+            }
+            let binding = self.shortcut_for_id(definition.id);
+            if binding.trim().is_empty() {
+                continue;
+            }
+            let handled_in_editor = matches!(
+                definition.action,
+                Action::Find
+                    | Action::Format
+                    | Action::QuickFix
+                    | Action::Rename
+                    | Action::References
+                    | Action::Definition
+                    | Action::DocumentSymbols
+                    | Action::DuplicateLine
+                    | Action::MoveLineUp
+                    | Action::MoveLineDown
+                    | Action::ToggleComment
+                    | Action::ToggleBlockComment
+                    | Action::ExpandSelection
+                    | Action::ShrinkSelection
+                    | Action::AddNextOccurrence
+                    | Action::SelectAllOccurrences
+                    | Action::SurroundSelection
+                    | Action::JumpMatchingBracket
+                    | Action::InsertSnippet(_)
+                    | Action::TransformCase(_)
+                    | Action::Undo
+                    | Action::Redo
+                    | Action::Completion
+                    | Action::Hover
+                    | Action::SignatureHelp
+                    | Action::ToggleWrap
+            );
+            let single_step = shortcut_steps(&binding).len() == 1;
+            if handled_in_editor && editor_focused && single_step {
+                continue;
+            }
+            eligible.push((definition, binding));
+        }
+        let timeout = Duration::from_millis(self.config.chord_timeout_ms.clamp(100, 10_000));
+        let events: Vec<(Key, egui::Modifiers)> = ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        let mut chosen: Option<Action> = None;
+        for (key, modifiers) in events {
+            let now = Instant::now();
+            if self
+                .pending_chord
+                .as_ref()
+                .is_some_and(|(_, started)| now.duration_since(*started) > timeout)
+            {
+                self.pending_chord = None;
+            }
+            if let Some((prefix, _)) = self.pending_chord.clone() {
+                let mut matched = false;
+                let mut next_pending = None;
+                let prefix_steps = prefix.split_whitespace().count();
+                for (definition, binding) in &eligible {
+                    let steps = shortcut_steps(binding);
+                    if prefix_steps >= steps.len() {
+                        continue;
+                    }
+                    let normalized: Vec<String> = steps
+                        .iter()
+                        .map(|step| settings::normalize_binding(step))
+                        .collect();
+                    let expected_prefix = normalized[..prefix_steps].join(" ");
+                    if expected_prefix != prefix {
+                        continue;
+                    }
+                    if shortcut_matches_step(key, modifiers, &steps[prefix_steps]) {
+                        matched = true;
+                        if prefix_steps + 1 == steps.len() {
+                            chosen = Some(definition.action);
+                        } else {
+                            next_pending =
+                                Some(format!("{prefix} {}", normalized[prefix_steps]));
+                        }
+                        break;
+                    }
+                }
+                if matched {
+                    self.pending_chord = next_pending.map(|pending| (pending, now));
+                    if chosen.is_some() {
+                        break;
+                    }
+                    continue;
+                }
+                self.pending_chord = None;
+            }
+            let mut started_chord = false;
+            for (_, binding) in &eligible {
+                let steps = shortcut_steps(binding);
+                if steps.len() < 2 || !shortcut_matches_step(key, modifiers, steps[0]) {
+                    continue;
+                }
+                self.pending_chord = Some((settings::normalize_binding(steps[0]), now));
+                started_chord = true;
+                break;
+            }
+            if started_chord {
+                ctx.request_repaint_after(timeout);
+                continue;
+            }
+            for (definition, binding) in &eligible {
+                let steps = shortcut_steps(binding);
+                if steps.len() == 1 && shortcut_matches_step(key, modifiers, steps[0]) {
+                    chosen = Some(definition.action);
+                    break;
+                }
+            }
+            if chosen.is_some() {
+                break;
+            }
+        }
+        if let Some(action) = chosen {
+            self.pending_chord = None;
+            self.run_action(ctx, action);
         }
     }
 }

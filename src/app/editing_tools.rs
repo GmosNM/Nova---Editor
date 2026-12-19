@@ -219,6 +219,109 @@ fn position_after_text(start: CursorPosition, text: &str) -> CursorPosition {
     CursorPosition { row, col }
 }
 
+pub(crate) fn surround_pair_from_input(input: &str) -> Option<(String, String)> {
+    let trimmed = input.trim();
+    let mut chars = trimmed.chars().filter(|ch| !ch.is_whitespace());
+    let open = chars.next()?;
+    let close = chars.next().unwrap_or(match open {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '<' => '>',
+        '"' => '"',
+        '\'' => '\'',
+        '`' => '`',
+        other => other,
+    });
+    Some((open.to_string(), close.to_string()))
+}
+
+pub(crate) fn enclosing_scope(
+    lines: &[String],
+    cursor: CursorPosition,
+) -> Option<(CursorPosition, CursorPosition)> {
+    let mut stack: Vec<(char, CursorPosition)> = Vec::new();
+    let mut quote: Option<char> = None;
+    for (row, line) in lines.iter().enumerate() {
+        let mut escaped = false;
+        for (col, ch) in line.chars().enumerate() {
+            if row == cursor.row && col >= cursor.col {
+                break;
+            }
+            if let Some(active_quote) = quote {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == active_quote {
+                    quote = None;
+                }
+                continue;
+            }
+            if matches!(ch, '"' | '\'' | '`') {
+                quote = Some(ch);
+                continue;
+            }
+            match ch {
+                '(' | '[' | '{' => stack.push((ch, CursorPosition { row, col })),
+                ')' | ']' | '}' => {
+                    if stack
+                        .last()
+                        .is_some_and(|(open, _)| closing_bracket(*open) == Some(ch))
+                    {
+                        stack.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if row == cursor.row {
+            break;
+        }
+        quote = None;
+    }
+    let (open_ch, open_pos) = stack.last().copied()?;
+    let close_ch = closing_bracket(open_ch)?;
+    let mut depth = 1usize;
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    for (row, line) in lines.iter().enumerate().skip(open_pos.row) {
+        let mut escaped = false;
+        for (col, ch) in line.chars().enumerate() {
+            if row == open_pos.row && col <= open_pos.col {
+                continue;
+            }
+            if !started {
+                started = true;
+            }
+            if let Some(active_quote) = quote {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == active_quote {
+                    quote = None;
+                }
+                continue;
+            }
+            if matches!(ch, '"' | '\'' | '`') {
+                quote = Some(ch);
+                continue;
+            }
+            if ch == open_ch {
+                depth += 1;
+            } else if ch == close_ch {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some((open_pos, CursorPosition { row, col }));
+                }
+            }
+        }
+        quote = None;
+    }
+    None
+}
+
 fn word_bounds_in_line(line: &str, col: usize) -> Option<(usize, usize)> {
     let chars: Vec<char> = line.chars().collect();
     let col = col.min(chars.len());
@@ -957,15 +1060,21 @@ impl EditorApp {
             doc_id: self.recovery_name.clone(),
         });
         if let Some(first) = first {
-            if first.start != first.end {
-                self.selection_anchor = Some(first.start);
-                self.row = first.end.row;
-                self.col = first.end.col;
-            } else {
-                self.selection_anchor = None;
-                self.row = first.start.row;
-                self.col = first.start.col;
-            }
+            let first_index = first.index;
+            let mirrors: Vec<SnippetStop> = self
+                .active_snippet
+                .as_ref()
+                .map(|snippet| {
+                    snippet
+                        .stops
+                        .iter()
+                        .skip(1)
+                        .copied()
+                        .filter(|stop| stop.index == first_index)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.select_snippet_stop(first, &mirrors);
         }
         self.mode = Mode::Insert;
         self.undo_group_active = false;
@@ -990,8 +1099,39 @@ impl EditorApp {
         true
     }
 
+    fn select_snippet_stop(&mut self, stop: SnippetStop, mirrors: &[SnippetStop]) {
+        if stop.start != stop.end {
+            self.selection_anchor = Some(stop.start);
+            self.row = stop.end.row;
+            self.col = stop.end.col;
+        } else {
+            self.selection_anchor = None;
+            self.row = stop.start.row;
+            self.col = stop.start.col;
+        }
+        self.extra_selections.clear();
+        self.extra_cursors.clear();
+        for mirror in mirrors {
+            if mirror.start == mirror.end {
+                if mirror.start
+                    != (CursorPosition {
+                        row: self.row,
+                        col: self.col,
+                    })
+                {
+                    self.extra_cursors.push(mirror.start);
+                }
+            } else {
+                self.extra_selections.push((mirror.start, mirror.end));
+            }
+        }
+        self.box_selection = None;
+        self.clamp_cursor();
+        self.cursor_follow_pending = true;
+    }
+
     pub(super) fn jump_snippet_stop(&mut self, forward: bool) -> bool {
-        let (next, stop) = {
+        let (next, stop, mirrors) = {
             let Some(active) = self.active_snippet.as_ref() else {
                 return false;
             };
@@ -999,37 +1139,46 @@ impl EditorApp {
                 self.active_snippet = None;
                 return false;
             }
+            let current_pos = active.current.min(active.stops.len() - 1);
+            let current_index = active.stops[current_pos].index;
             let next = if forward {
-                active.current + 1
+                active.stops.iter().enumerate().skip(current_pos + 1).find_map(|(index, stop)| {
+                    (stop.index != current_index).then_some(index)
+                })
             } else {
-                active.current.saturating_sub(1)
+                active.stops[..current_pos]
+                    .iter()
+                    .rposition(|stop| stop.index != current_index)
             };
-            if next >= active.stops.len() {
-                self.active_snippet = None;
-                self.selection_anchor = None;
-                self.status = "Snippet finished".to_owned();
-                return true;
+            if next.is_none() && forward {
+                (usize::MAX, active.stops[current_pos], Vec::new())
+            } else if let Some(next) = next {
+                let stop = active.stops[next];
+                let mirrors = active
+                    .stops
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, candidate)| *index != next && candidate.index == stop.index)
+                    .map(|(_, candidate)| *candidate)
+                    .collect::<Vec<_>>();
+                (next, stop, mirrors)
+            } else {
+                (current_pos, active.stops[current_pos], Vec::new())
             }
-            (next, active.stops[next])
         };
+        if next == usize::MAX {
+            self.active_snippet = None;
+            self.selection_anchor = None;
+            self.extra_cursors.clear();
+            self.extra_selections.clear();
+            self.status = "Snippet finished".to_owned();
+            return true;
+        }
         if let Some(active) = self.active_snippet.as_mut() {
             active.current = next;
         }
         self.lsp.close_completion();
-        if stop.start == stop.end {
-            self.selection_anchor = None;
-            self.row = stop.start.row;
-            self.col = stop.start.col;
-        } else {
-            self.selection_anchor = Some(stop.start);
-            self.row = stop.end.row;
-            self.col = stop.end.col;
-        }
-        self.extra_cursors.clear();
-        self.extra_selections.clear();
-        self.box_selection = None;
-        self.clamp_cursor();
-        self.cursor_follow_pending = true;
+        self.select_snippet_stop(stop, &mirrors);
         true
     }
 
@@ -1038,61 +1187,231 @@ impl EditorApp {
     }
 
     pub(super) fn sync_active_snippet(&mut self) {
-        if self.active_snippet.is_none() {
+        let Some(mut active) = self.active_snippet.take() else {
             return;
-        }
+        };
         let doc_id = self.recovery_name.clone();
-        if self
-            .active_snippet
-            .as_ref()
-            .is_some_and(|active| active.doc_id != doc_id)
-        {
-            self.active_snippet = None;
+        if active.doc_id != doc_id {
             return;
         }
         let new_text = self.lines.join("\n");
-        if self
-            .active_snippet
-            .as_ref()
-            .is_some_and(|active| active.last_text == new_text)
-        {
+        if active.last_text == new_text {
+            self.active_snippet = Some(active);
             return;
         }
-        let Some(active) = self.active_snippet.as_mut() else {
-            return;
-        };
-        let old_chars: Vec<char> = active.last_text.chars().collect();
+        let old_text = active.last_text.clone();
         let new_chars: Vec<char> = new_text.chars().collect();
-        let mut prefix = 0usize;
-        let common = old_chars.len().min(new_chars.len());
-        while prefix < common && old_chars[prefix] == new_chars[prefix] {
-            prefix += 1;
-        }
-        let mut suffix = 0usize;
-        while suffix < old_chars.len() - prefix
-            && suffix < new_chars.len() - prefix
-            && old_chars[old_chars.len() - 1 - suffix] == new_chars[new_chars.len() - 1 - suffix]
-        {
-            suffix += 1;
-        }
-        let old_end = old_chars.len() - suffix;
-        let new_end = new_chars.len() - suffix;
-        let map_offset = |offset: usize| -> usize {
-            if offset <= prefix {
-                offset
-            } else if offset >= old_end {
-                new_end + (offset - old_end)
-            } else {
-                new_end
+        let changes: Vec<(similar::ChangeTag, usize)> = similar::TextDiff::from_chars(&old_text, &new_text)
+            .iter_all_changes()
+            .map(|change| (change.tag(), change.value().chars().count()))
+            .filter(|(_, len)| *len > 0)
+            .collect();
+        let mut blocks: Vec<(usize, usize, usize, usize)> = Vec::new();
+        let mut old_pos = 0usize;
+        let mut new_pos = 0usize;
+        let mut index = 0usize;
+        while index < changes.len() {
+            let (tag, len) = changes[index];
+            if tag == similar::ChangeTag::Equal {
+                old_pos += len;
+                new_pos += len;
+                index += 1;
+                continue;
             }
+            let old_start = old_pos;
+            let new_start = new_pos;
+            let mut deleted = 0usize;
+            let mut inserted = 0usize;
+            while index < changes.len() && changes[index].0 != similar::ChangeTag::Equal {
+                match changes[index].0 {
+                    similar::ChangeTag::Delete => deleted += changes[index].1,
+                    similar::ChangeTag::Insert => inserted += changes[index].1,
+                    similar::ChangeTag::Equal => {}
+                }
+                index += 1;
+            }
+            old_pos += deleted;
+            new_pos += inserted;
+            blocks.push((old_start, old_pos, new_start, new_pos));
+        }
+        let old_count = old_text.chars().count();
+        let map_stop_range = |start_offset: usize, end_offset: usize| -> (usize, usize) {
+            let a = start_offset.min(old_count);
+            let b = end_offset.max(a).min(old_count);
+            let has_deletion_overlap = blocks
+                .iter()
+                .any(|&(old_start, old_end, _, _)| old_start < old_end && old_start < b && old_end > a);
+            let mut start = a as isize;
+            let mut end = b as isize;
+            for &(old_start, old_end, new_start, new_end) in &blocks {
+                if old_start == old_end {
+                    let inserted = (new_end - new_start) as isize;
+                    if old_start < a {
+                        start += inserted;
+                    } else if old_start == a && !has_deletion_overlap {
+                        start += inserted;
+                    }
+                    if old_start < b || (old_start == b && (has_deletion_overlap || a == b)) {
+                        end += inserted;
+                    }
+                    continue;
+                }
+                let delta = (new_end - new_start) as isize - (old_end - old_start) as isize;
+                if old_end <= a {
+                    start += delta;
+                    end += delta;
+                } else if old_start >= b {
+                    continue;
+                } else if old_start < a {
+                    start = new_start as isize;
+                    if old_end > b {
+                        end = new_end as isize;
+                    } else {
+                        end += delta;
+                    }
+                } else if old_start == a && old_end > b {
+                    end = new_end as isize;
+                } else if old_end > b {
+                    end = new_end as isize;
+                } else {
+                    end += delta;
+                }
+            }
+            let final_start = start.clamp(0, new_chars.len() as isize) as usize;
+            let final_end = end.clamp(final_start as isize, new_chars.len() as isize) as usize;
+            (final_start, final_end)
         };
         for stop in &mut active.stops {
-            let start = map_offset(offset_of_position_in_text(&active.last_text, stop.start));
-            let end = map_offset(offset_of_position_in_text(&active.last_text, stop.end));
+            let old_start = offset_of_position_in_text(&old_text, stop.start);
+            let old_end = offset_of_position_in_text(&old_text, stop.end);
+            let (start, end) = map_stop_range(old_start, old_end);
             stop.start = position_of_offset_in_text(&new_text, start);
             stop.end = position_of_offset_in_text(&new_text, end.max(start));
         }
-        active.last_text = new_text;
+        active.last_text = new_text.clone();
+        let Some(current_stop) = active.stops.get(active.current).copied() else {
+            self.active_snippet = Some(active);
+            return;
+        };
+        let current_start = offset_of_position_in_text(&new_text, current_stop.start);
+        let current_end = offset_of_position_in_text(&new_text, current_stop.end).max(current_start);
+        let new_value: String = new_chars
+            .get(current_start..current_end)
+            .unwrap_or(&[])
+            .iter()
+            .collect();
+        let mut mirror_edits: Vec<(usize, usize, String)> = Vec::new();
+        for (index, stop) in active.stops.iter().enumerate() {
+            if index == active.current || stop.index != current_stop.index {
+                continue;
+            }
+            let start = offset_of_position_in_text(&new_text, stop.start);
+            let end = offset_of_position_in_text(&new_text, stop.end).max(start);
+            if start < current_end && current_start < end {
+                continue;
+            }
+            if start == current_start && end == current_end {
+                continue;
+            }
+            let existing: String = new_chars
+                .get(start..end)
+                .unwrap_or(&[])
+                .iter()
+                .collect();
+            if existing == new_value {
+                continue;
+            }
+            mirror_edits.push((start, end, new_value.clone()));
+        }
+        if mirror_edits.is_empty() {
+            self.active_snippet = Some(active);
+            return;
+        }
+        mirror_edits.sort_by_key(|(start, _, _)| *start);
+        mirror_edits.dedup_by_key(|(start, end, _)| (*start, *end));
+        let map_through_edits = |offset: usize| -> usize {
+            let mut delta: isize = 0;
+            for (start, end, replacement) in &mirror_edits {
+                let replacement_len = replacement.chars().count();
+                if offset <= *start {
+                    return (offset as isize + delta).max(0) as usize;
+                }
+                if offset < *end {
+                    return (*start as isize + delta + replacement_len as isize).max(0) as usize;
+                }
+                delta += replacement_len as isize - (*end - *start) as isize;
+            }
+            (offset as isize + delta).max(0) as usize
+        };
+        let cursor_position = CursorPosition {
+            row: self.row,
+            col: self.col,
+        };
+        let cursor_before = offset_of_position_in_text(&new_text, cursor_position);
+        let anchor_before = self
+            .selection_anchor
+            .map(|anchor| offset_of_position_in_text(&new_text, anchor));
+        let mut final_chars = new_chars;
+        for (start, end, replacement) in mirror_edits.iter().rev() {
+            let start = (*start).min(final_chars.len());
+            let end = (*end).min(final_chars.len()).max(start);
+            let replacement: Vec<char> = replacement.chars().collect();
+            final_chars.splice(start..end, replacement);
+        }
+        let final_text: String = final_chars.into_iter().collect();
+        let cursor_after = map_through_edits(cursor_before);
+        let mapped_cursor = position_of_offset_in_text(&final_text, cursor_after);
+        self.lines = final_text
+            .split('\n')
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        self.row = mapped_cursor.row.min(self.lines.len() - 1);
+        self.col = mapped_cursor
+            .col
+            .min(self.lines[self.row].chars().count());
+        self.selection_anchor = anchor_before.map(|anchor| {
+            position_of_offset_in_text(&final_text, map_through_edits(anchor))
+        });
+        for stop in &mut active.stops {
+            let start = offset_of_position_in_text(&new_text, stop.start);
+            let end = offset_of_position_in_text(&new_text, stop.end).max(start);
+            let mapped_start = map_through_edits(start);
+            let mapped_end = map_through_edits(end);
+            stop.start = position_of_offset_in_text(&final_text, mapped_start);
+            stop.end = position_of_offset_in_text(&final_text, mapped_end.max(mapped_start));
+        }
+        active.last_text = final_text;
+        self.active_snippet = Some(active);
+        self.extra_cursors.clear();
+        self.extra_selections.clear();
+        let mirrors: Vec<SnippetStop> = self
+            .active_snippet
+            .as_ref()
+            .and_then(|active| {
+                let current_stop = active.stops.get(active.current)?;
+                Some(
+                    active
+                        .stops
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, stop)| {
+                            *index != active.current && stop.index == current_stop.index
+                        })
+                        .map(|(_, stop)| *stop)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        for stop in mirrors {
+            if stop.start == stop.end {
+                self.extra_cursors.push(stop.start);
+            } else {
+                self.extra_selections.push((stop.start, stop.end));
+            }
+        }
     }
 
     pub(super) fn sort_selected_lines(&mut self, descending: bool) {
@@ -1352,20 +1671,190 @@ impl EditorApp {
     }
 
     pub(super) fn set_line_ending(&mut self, ending: LineEnding) {
-        if self.line_ending == ending {
-            self.status = match ending {
-                LineEnding::Lf => "Line endings are already LF".to_owned(),
-                LineEnding::CrLf => "Line endings are already CRLF".to_owned(),
-            };
+        if self.line_ending == ending && !self.mixed_line_endings {
+            self.status = format!("Line endings are already {}", ending.label());
             return;
         }
+        let had_mixed = self.mixed_line_endings;
         self.line_ending = ending;
+        self.mixed_line_endings = false;
         self.undo_group_active = false;
         self.changed();
-        self.status = match ending {
-            LineEnding::Lf => "Converted line endings to LF".to_owned(),
-            LineEnding::CrLf => "Converted line endings to CRLF".to_owned(),
+        self.status = if had_mixed {
+            format!("Normalized mixed line endings to {}", ending.label())
+        } else {
+            format!("Converted line endings to {}", ending.label())
         };
+    }
+
+    pub(super) fn set_encoding(&mut self, encoding: TextEncoding) {
+        if self.encoding == encoding {
+            self.status = format!("File encoding is already {}", encoding.label());
+            return;
+        }
+        if encoding == TextEncoding::Latin1 && tabs::latin1_is_lossy(&self.to_text()) {
+            self.status =
+                "Converted encoding to ISO-8859-1; characters outside Latin-1 will be saved as ?"
+                    .to_owned();
+        } else {
+            self.status = format!("Converted encoding to {}", encoding.label());
+        }
+        self.encoding = encoding;
+        self.changed();
+    }
+
+    pub(super) fn surround_selection_with(&mut self, open: &str, close: &str) -> bool {
+        if open.is_empty() && close.is_empty() {
+            self.status = "Surround needs an opening character".to_owned();
+            return false;
+        }
+        let mut ranges = if self.box_selection.is_some() {
+            self.box_selection_ranges()
+                .into_iter()
+                .filter(|(start, end)| start != end)
+                .collect::<Vec<_>>()
+        } else {
+            self.all_selection_ranges()
+        };
+        if ranges.is_empty() && self.select_word_at_cursor() {
+            ranges = self.all_selection_ranges();
+        }
+        if ranges.is_empty() {
+            if self.box_selection.is_none() {
+                self.status = "Select text to surround".to_owned();
+                return false;
+            }
+            ranges = self
+                .box_selection_ranges()
+                .into_iter()
+                .collect::<Vec<_>>();
+        }
+        ranges.sort();
+        ranges.dedup();
+        if ranges.is_empty() {
+            self.status = "Select text to surround".to_owned();
+            return false;
+        }
+        let primary = self
+            .selection_range()
+            .or_else(|| ranges.first().copied())
+            .unwrap_or((self.cursor_position(), self.cursor_position()));
+        let joined = self.lines.join("\n");
+        let mut chars: Vec<char> = joined.chars().collect();
+        let open_chars: Vec<char> = open.chars().collect();
+        let close_chars: Vec<char> = close.chars().collect();
+        let mut offset_ranges: Vec<(usize, usize)> = ranges
+            .iter()
+            .map(|(start, end)| {
+                (
+                    offset_of_position_in_text(&joined, *start),
+                    offset_of_position_in_text(&joined, *end),
+                )
+            })
+            .collect();
+        offset_ranges.sort();
+        offset_ranges.dedup();
+        let primary_offsets = (
+            offset_of_position_in_text(&joined, primary.0),
+            offset_of_position_in_text(&joined, primary.1),
+        );
+        let primary_index = offset_ranges
+            .iter()
+            .position(|range| *range == primary_offsets)
+            .unwrap_or(0);
+        self.record_undo();
+        self.lsp.close_completion();
+        for (start, end) in offset_ranges.iter().rev() {
+            let start = *start;
+            let end = (*end).min(chars.len()).max(start.min(chars.len()));
+            chars.splice(end..end, close_chars.iter().copied());
+            chars.splice(start..start, open_chars.iter().copied());
+        }
+        let final_text: String = chars.into_iter().collect();
+        let wrapper_len = open_chars.len() + close_chars.len();
+        let mapped_range = |index: usize| -> (CursorPosition, CursorPosition) {
+            let (start, end) = offset_ranges[index];
+            let before = index.saturating_mul(wrapper_len);
+            let new_start = start + before + open_chars.len();
+            let new_end = end + before + open_chars.len();
+            (
+                position_of_offset_in_text(&final_text, new_start),
+                position_of_offset_in_text(&final_text, new_end),
+            )
+        };
+        let new_primary = mapped_range(primary_index);
+        self.lines = final_text.split('\n').map(str::to_owned).collect();
+        if self.lines.is_empty() {
+            self.lines.push(String::new());
+        }
+        self.selection_anchor = Some(new_primary.0);
+        self.row = new_primary.1.row.min(self.lines.len() - 1);
+        self.col = new_primary
+            .1
+            .col
+            .min(self.lines[self.row].chars().count());
+        self.extra_selections.clear();
+        self.extra_cursors.clear();
+        for index in 0..offset_ranges.len() {
+            if index == primary_index {
+                continue;
+            }
+            let range = mapped_range(index);
+            if range.0 != range.1 {
+                self.extra_selections.push(range);
+            }
+        }
+        self.box_selection = None;
+        self.undo_group_active = false;
+        self.changed();
+        self.status = format!(
+            "Surrounded {} selection{} with {}...{}",
+            offset_ranges.len(),
+            if offset_ranges.len() == 1 { "" } else { "s" },
+            open,
+            close
+        );
+        true
+    }
+
+    pub(super) fn jump_to_matching_bracket(&mut self) -> bool {
+        let cursor = self.cursor_position();
+        let Some((open, close)) = matching_bracket_pair(&self.lines, cursor) else {
+            self.status = "No matching bracket at the cursor".to_owned();
+            return false;
+        };
+        let cursor_offset = offset_of_position(&self.lines, cursor);
+        let open_offset = offset_of_position(&self.lines, open);
+        let close_offset = offset_of_position(&self.lines, close);
+        let target = if cursor_offset <= open_offset {
+            close
+        } else if cursor_offset == close_offset
+            || (cursor.row == close.row && cursor.col == close.col.saturating_add(1))
+        {
+            open
+        } else if (cursor_offset - open_offset) <= (close_offset - cursor_offset) {
+            close
+        } else {
+            open
+        };
+        self.selection_anchor = None;
+        self.extra_cursors.clear();
+        self.extra_selections.clear();
+        self.box_selection = None;
+        self.row = target.row;
+        self.col = target.col;
+        self.mode = if self.mode == Mode::Normal {
+            Mode::Normal
+        } else {
+            Mode::Insert
+        };
+        self.cursor_follow_pending = true;
+        self.status = format!(
+            "Jumped to matching bracket at {}:{}",
+            target.row + 1,
+            target.col + 1
+        );
+        true
     }
 
     pub(super) fn transform_case(&mut self, kind: CaseTransform) {
