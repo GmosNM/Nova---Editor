@@ -23,6 +23,14 @@ impl Default for LspClient {
             server_program: None,
             server_name: None,
             configuration: LspConfiguration::default(),
+            #[cfg(test)]
+            server_override: None,
+            open_request: None,
+            capabilities: ServerCapabilities::default(),
+            progress: Vec::new(),
+            trace: VecDeque::new(),
+            server_logs: Vec::new(),
+            recovery_attempts: 0,
             sender: None,
             receiver: None,
             repaint_context: None,
@@ -56,8 +64,28 @@ impl Default for LspClient {
             code_action_resolved: None,
             document_symbols_token: 0,
             workspace_symbols_token: 0,
+            workspace_symbol_cache: HashMap::new(),
+            workspace_symbol_query: String::new(),
             document_symbols: None,
             workspace_symbols: None,
+            semantic_tokens_token: 0,
+            semantic_tokens: Vec::new(),
+            code_lens_token: 0,
+            code_lenses: Vec::new(),
+            folding_ranges_token: 0,
+            folding_ranges: Vec::new(),
+            document_links_token: 0,
+            document_links: Vec::new(),
+            selection_ranges_token: 0,
+            selection_ranges: Vec::new(),
+            call_hierarchy_token: 0,
+            call_hierarchy_prepared: None,
+            call_hierarchy_incoming: None,
+            type_hierarchy_token: 0,
+            type_hierarchy_prepared: None,
+            type_hierarchy_supertypes: None,
+            execute_command_token: 0,
+            execute_command_result: None,
             last_error: None,
             last_server_log: None,
             state: LspStatus::NoServer,
@@ -109,6 +137,16 @@ impl LspClient {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_server_override_for_test(
+        &mut self,
+        program: PathBuf,
+        args: &'static [&'static str],
+        server_name: &'static str,
+    ) {
+        self.server_override = Some((program, args, server_name));
+    }
+
+    #[cfg(test)]
     pub(crate) fn activate_document_for_test(
         &mut self,
         uri: &str,
@@ -125,6 +163,17 @@ impl LspClient {
         source: &str,
         configuration: &LspConfiguration,
     ) {
+        self.open_document_internal(path, workspace_root, source, configuration, false);
+    }
+
+    fn open_document_internal(
+        &mut self,
+        path: &Path,
+        workspace_root: Option<&Path>,
+        source: &str,
+        configuration: &LspConfiguration,
+        recovering: bool,
+    ) {
         let uri = path_to_uri(path);
         let root = workspace_root
             .map(Path::to_path_buf)
@@ -133,6 +182,9 @@ impl LspClient {
         let mut configuration = configuration.clone();
         if language.as_deref() != Some("python") {
             configuration.python_environment = None;
+        }
+        if !recovering {
+            self.recovery_attempts = 0;
         }
         if self.uri.as_deref() == Some(&uri)
             && self.root == root
@@ -155,7 +207,15 @@ impl LspClient {
             self.status = format!("No language server configured for {language}");
             return;
         };
-        let Some((program, args, server_name)) = find_server(candidates) else {
+        let ordered_candidates = prioritize_candidates(candidates, configuration.preferred_server(&language));
+        #[cfg(test)]
+        let resolved_server = self
+            .server_override
+            .clone()
+            .or_else(|| find_server(&ordered_candidates));
+        #[cfg(not(test))]
+        let resolved_server = find_server(&ordered_candidates);
+        let Some((program, args, server_name)) = resolved_server else {
             self.deactivate_document();
             self.status = format!("LSP: install {install_hint} and add it to PATH ({language})");
             return;
@@ -184,10 +244,17 @@ impl LspClient {
         self.configuration = LspConfiguration::default();
 
         self.clear_active_document_state();
-        self.workspace_diagnostics.clear();
+        self.workspace_symbol_cache.clear();
         self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+        self.capabilities = ServerCapabilities::default();
+        self.progress.clear();
         self.last_error = None;
         self.last_server_log = None;
+        self.open_request = Some(ActiveDocumentRequest {
+            path: path.to_path_buf(),
+            workspace_root: workspace_root.map(Path::to_path_buf),
+            configuration: configuration.clone(),
+        });
 
         self.uri = Some(uri.clone());
         self.active_source = Some(source.to_owned());
@@ -236,11 +303,141 @@ impl LspClient {
     pub fn deactivate_document(&mut self) {
         self.clear_active_document_state();
         self.active_source = None;
+        self.open_request = None;
+        self.capabilities = ServerCapabilities::default();
+        self.progress.clear();
         self.configuration = LspConfiguration::default();
         self.state = LspStatus::NoServer;
         self.status = "No language server for the current document".to_owned();
         self.last_error = None;
         self.last_server_log = None;
+    }
+
+    pub fn capabilities(&self) -> &ServerCapabilities {
+        &self.capabilities
+    }
+
+    pub fn progress(&self) -> &[ProgressState] {
+        &self.progress
+    }
+
+    pub fn active_progress_label(&self) -> Option<String> {
+        let active = self.progress.iter().rev().find(|progress| !progress.done)?;
+        let mut label = active.title.clone();
+        if let Some(message) = active.message.as_deref()
+            && !message.trim().is_empty()
+        {
+            if !label.is_empty() {
+                label.push_str(": ");
+            }
+            label.push_str(message);
+        }
+        if let Some(percentage) = active.percentage {
+            label.push_str(&format!(" ({percentage}%)"));
+        }
+        Some(label)
+    }
+
+    pub fn trace_entries(&self) -> Vec<String> {
+        self.trace.iter().cloned().collect()
+    }
+
+    pub fn server_logs(&self) -> &[String] {
+        &self.server_logs
+    }
+
+    pub fn recovery_attempts(&self) -> u8 {
+        self.recovery_attempts
+    }
+
+    pub fn active_document_key(&self) -> Option<(String, i32)> {
+        self.uri
+            .as_ref()
+            .map(|uri| (uri.clone(), self.version))
+    }
+
+    pub fn workspace_symbol_cache_len(&self) -> usize {
+        self.workspace_symbol_cache.len()
+    }
+
+    pub fn clear_diagnostics(&mut self) {
+        self.diagnostics.clear();
+        self.workspace_diagnostics.clear();
+        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+    }
+
+    pub fn restart(&mut self) -> bool {
+        let Some(request) = self.open_request.as_ref().map(|request| {
+            (
+                request.path.clone(),
+                request.workspace_root.clone(),
+                request.configuration.clone(),
+            )
+        }) else {
+            return false;
+        };
+        let Some(source) = self.active_source.clone() else {
+            return false;
+        };
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(ClientCommand::Shutdown);
+        }
+        self.receiver = None;
+        self.uri = None;
+        self.root = None;
+        self.server_program = None;
+        self.server_name = None;
+        self.capabilities = ServerCapabilities::default();
+        self.progress.clear();
+        self.recovery_attempts = 0;
+        self.record_trace("restart requested".to_owned());
+        self.open_document_internal(
+            &request.0,
+            request.1.as_deref(),
+            &source,
+            &request.2,
+            false,
+        );
+        self.sender.is_some()
+    }
+
+    fn record_trace(&mut self, line: String) {
+        if self.trace.len() >= 200 {
+            self.trace.pop_front();
+        }
+        self.trace.push_back(line);
+    }
+
+    fn maybe_recover(&mut self) -> bool {
+        const MAX_RECOVERY_ATTEMPTS: u8 = 2;
+        if self.recovery_attempts >= MAX_RECOVERY_ATTEMPTS {
+            return false;
+        }
+        let Some(request) = self.open_request.as_ref().map(|request| {
+            (
+                request.path.clone(),
+                request.workspace_root.clone(),
+                request.configuration.clone(),
+            )
+        }) else {
+            return false;
+        };
+        let Some(source) = self.active_source.clone() else {
+            return false;
+        };
+        self.recovery_attempts = self.recovery_attempts.saturating_add(1);
+        self.record_trace(format!(
+            "server disconnected; recovery attempt {}",
+            self.recovery_attempts
+        ));
+        self.open_document_internal(
+            &request.0,
+            request.1.as_deref(),
+            &source,
+            &request.2,
+            true,
+        );
+        self.sender.is_some()
     }
 
     pub fn has_active_document(&self) -> bool {
@@ -293,6 +490,24 @@ impl LspClient {
         self.document_symbols = None;
         self.workspace_symbols = None;
         self.diagnostics_token += 1;
+        self.semantic_tokens_token += 1;
+        self.semantic_tokens.clear();
+        self.code_lens_token += 1;
+        self.code_lenses.clear();
+        self.folding_ranges_token += 1;
+        self.folding_ranges.clear();
+        self.document_links_token += 1;
+        self.document_links.clear();
+        self.selection_ranges_token += 1;
+        self.selection_ranges.clear();
+        self.call_hierarchy_token += 1;
+        self.call_hierarchy_prepared = None;
+        self.call_hierarchy_incoming = None;
+        self.type_hierarchy_token += 1;
+        self.type_hierarchy_prepared = None;
+        self.type_hierarchy_supertypes = None;
+        self.execute_command_token += 1;
+        self.execute_command_result = None;
         self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
     }
 
@@ -347,6 +562,13 @@ impl LspClient {
         self.active_source = Some(source.to_owned());
         self.inlay_token += 1;
         self.inlay_hints.clear();
+        self.semantic_tokens_token += 1;
+        self.semantic_tokens.clear();
+        self.code_lenses.clear();
+        self.folding_ranges.clear();
+        self.document_links.clear();
+        self.selection_ranges.clear();
+        self.workspace_symbol_cache.clear();
         if sender
             .send(ClientCommand::Change {
                 version: self.version,
@@ -454,6 +676,47 @@ impl LspClient {
         true
     }
 
+    pub fn request_format_range(
+        &mut self,
+        start: Position,
+        end: Position,
+        tab_size: u32,
+    ) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        if !self.capabilities.supports("range_formatting") && self.capabilities.enabled_feature_count() > 0 {
+            self.status = "Language server does not support format selection".to_owned();
+            return false;
+        }
+        self.action_token += 1;
+        self.format_result = None;
+        self.send(ClientCommand::FormatRange {
+            token: self.action_token,
+            version: self.version,
+            tab_size: tab_size.clamp(1, 16),
+            start,
+            end,
+        });
+        true
+    }
+
+    pub fn request_format_on_type(&mut self, position: Position, ch: &str, tab_size: u32) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        self.action_token += 1;
+        self.format_result = None;
+        self.send(ClientCommand::FormatOnType {
+            token: self.action_token,
+            version: self.version,
+            tab_size: tab_size.clamp(1, 16),
+            position,
+            character: ch.chars().take(1).collect(),
+        });
+        true
+    }
+
     pub fn request_organize_imports(&mut self) -> bool {
         if self.uri.is_none() || self.sender.is_none() {
             return false;
@@ -521,6 +784,10 @@ impl LspClient {
     }
 
     pub fn request_quick_fix(&mut self, position: Position) -> bool {
+        self.request_quick_fix_with_only(position, None)
+    }
+
+    pub fn request_quick_fix_with_only(&mut self, position: Position, only: Option<&str>) -> bool {
         if self.uri.is_none() || self.sender.is_none() {
             return false;
         }
@@ -532,10 +799,37 @@ impl LspClient {
             .filter(|item| item.line <= position.line && item.end_line >= position.line)
             .cloned()
             .collect();
-        self.send(ClientCommand::QuickFix {
+        self.send(ClientCommand::CodeActionsAt {
             token: self.action_token,
             version: self.version,
             position,
+            diagnostics,
+            only: only.map(str::to_owned),
+        });
+        true
+    }
+
+    pub fn request_source_action(&mut self, kind: &str) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        self.action_token += 1;
+        self.quick_fix_result = None;
+        let end_line = self
+            .active_source
+            .as_deref()
+            .map(|source| source.lines().count().max(1) as u32)
+            .unwrap_or(1);
+        let diagnostics = self.diagnostics.clone();
+        self.send(ClientCommand::SourceAction {
+            token: self.action_token,
+            version: self.version,
+            kind: kind.to_owned(),
+            start: Position::default(),
+            end: Position {
+                line: end_line,
+                character: 0,
+            },
             diagnostics,
         });
         true
@@ -573,12 +867,227 @@ impl LspClient {
             return false;
         }
         self.workspace_symbols_token += 1;
+        let cache_key = query.to_lowercase();
+        if let Some(cached) = self.workspace_symbol_cache.get(&cache_key) {
+            self.workspace_symbols = Some(Ok(cached.clone()));
+            return true;
+        }
+        self.workspace_symbol_query = cache_key;
         self.workspace_symbols = None;
         self.send(ClientCommand::WorkspaceSymbols {
             token: self.workspace_symbols_token,
             query,
         });
         true
+    }
+
+    pub fn request_semantic_tokens(&mut self) -> bool {
+        if self.uri.is_none()
+            || self.sender.is_none()
+            || (!self.capabilities.supports("semantic_tokens")
+                && self.capabilities.enabled_feature_count() > 0)
+        {
+            return false;
+        }
+        self.semantic_tokens_token += 1;
+        let end_line = self
+            .active_source
+            .as_deref()
+            .map(|source| source.lines().count().max(1) as u32)
+            .unwrap_or(1);
+        self.send(ClientCommand::SemanticTokens {
+            token: self.semantic_tokens_token,
+            version: self.version,
+            end_line,
+        });
+        true
+    }
+
+    pub fn semantic_tokens(&self) -> &[SemanticToken] {
+        &self.semantic_tokens
+    }
+
+    pub fn request_code_lenses(&mut self) -> bool {
+        if self.uri.is_none()
+            || self.sender.is_none()
+            || (!self.capabilities.supports("code_lens")
+                && self.capabilities.enabled_feature_count() > 0)
+        {
+            return false;
+        }
+        self.code_lens_token += 1;
+        self.send(ClientCommand::CodeLens {
+            token: self.code_lens_token,
+            version: self.version,
+        });
+        true
+    }
+
+    pub fn code_lenses(&self) -> &[CodeLensItem] {
+        &self.code_lenses
+    }
+
+    pub fn request_folding_ranges(&mut self) -> bool {
+        if self.uri.is_none()
+            || self.sender.is_none()
+            || (!self.capabilities.supports("folding_ranges")
+                && self.capabilities.enabled_feature_count() > 0)
+        {
+            return false;
+        }
+        self.folding_ranges_token += 1;
+        self.send(ClientCommand::FoldingRanges {
+            token: self.folding_ranges_token,
+            version: self.version,
+        });
+        true
+    }
+
+    pub fn folding_ranges(&self) -> &[FoldingRangeItem] {
+        &self.folding_ranges
+    }
+
+    pub fn request_document_links(&mut self) -> bool {
+        if self.uri.is_none()
+            || self.sender.is_none()
+            || (!self.capabilities.supports("document_links")
+                && self.capabilities.enabled_feature_count() > 0)
+        {
+            return false;
+        }
+        self.document_links_token += 1;
+        self.send(ClientCommand::DocumentLinks {
+            token: self.document_links_token,
+            version: self.version,
+        });
+        true
+    }
+
+    pub fn document_links(&self) -> &[DocumentLinkItem] {
+        &self.document_links
+    }
+
+    pub fn request_selection_ranges(&mut self, position: Position) -> bool {
+        if self.uri.is_none()
+            || self.sender.is_none()
+            || (!self.capabilities.supports("selection_ranges")
+                && self.capabilities.enabled_feature_count() > 0)
+        {
+            return false;
+        }
+        self.selection_ranges_token += 1;
+        self.selection_ranges.clear();
+        self.send(ClientCommand::SelectionRanges {
+            token: self.selection_ranges_token,
+            version: self.version,
+            positions: vec![position],
+        });
+        true
+    }
+
+    pub fn selection_ranges(&self) -> &[SelectionRangeItem] {
+        &self.selection_ranges
+    }
+
+    pub fn request_call_hierarchy(&mut self, position: Position) -> bool {
+        if self.uri.is_none()
+            || self.sender.is_none()
+            || (!self.capabilities.supports("call_hierarchy")
+                && self.capabilities.enabled_feature_count() > 0)
+        {
+            return false;
+        }
+        self.call_hierarchy_token += 1;
+        self.call_hierarchy_prepared = None;
+        self.call_hierarchy_incoming = None;
+        self.send(ClientCommand::CallHierarchyPrepare {
+            token: self.call_hierarchy_token,
+            version: self.version,
+            position,
+        });
+        true
+    }
+
+    pub fn request_incoming_calls(&mut self, item: &HierarchyItem) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        self.call_hierarchy_token += 1;
+        self.call_hierarchy_incoming = None;
+        self.send(ClientCommand::CallHierarchyIncoming {
+            token: self.call_hierarchy_token,
+            version: self.version,
+            item: item.raw.clone(),
+        });
+        true
+    }
+
+    pub fn take_call_hierarchy_prepared(&mut self) -> Option<Result<Vec<HierarchyItem>, String>> {
+        self.call_hierarchy_prepared.take()
+    }
+
+    pub fn take_call_hierarchy_incoming(&mut self) -> Option<Result<Vec<HierarchyCall>, String>> {
+        self.call_hierarchy_incoming.take()
+    }
+
+    pub fn request_type_hierarchy(&mut self, position: Position) -> bool {
+        if self.uri.is_none()
+            || self.sender.is_none()
+            || (!self.capabilities.supports("type_hierarchy")
+                && self.capabilities.enabled_feature_count() > 0)
+        {
+            return false;
+        }
+        self.type_hierarchy_token += 1;
+        self.type_hierarchy_prepared = None;
+        self.type_hierarchy_supertypes = None;
+        self.send(ClientCommand::TypeHierarchyPrepare {
+            token: self.type_hierarchy_token,
+            version: self.version,
+            position,
+        });
+        true
+    }
+
+    pub fn request_supertypes(&mut self, item: &HierarchyItem) -> bool {
+        if self.uri.is_none() || self.sender.is_none() {
+            return false;
+        }
+        self.type_hierarchy_token += 1;
+        self.type_hierarchy_supertypes = None;
+        self.send(ClientCommand::TypeHierarchySupertypes {
+            token: self.type_hierarchy_token,
+            version: self.version,
+            item: item.raw.clone(),
+        });
+        true
+    }
+
+    pub fn take_type_hierarchy_prepared(&mut self) -> Option<Result<Vec<HierarchyItem>, String>> {
+        self.type_hierarchy_prepared.take()
+    }
+
+    pub fn take_type_hierarchy_supertypes(&mut self) -> Option<Result<Vec<HierarchyItem>, String>> {
+        self.type_hierarchy_supertypes.take()
+    }
+
+    pub fn execute_command(&mut self, command: &str, arguments: Vec<Value>) -> bool {
+        if self.uri.is_none() || self.sender.is_none() || command.trim().is_empty() {
+            return false;
+        }
+        self.execute_command_token += 1;
+        self.execute_command_result = None;
+        self.send(ClientCommand::ExecuteCommand {
+            token: self.execute_command_token,
+            version: self.version,
+            command: command.to_owned(),
+            arguments,
+        });
+        true
+    }
+
+    pub fn take_execute_command(&mut self) -> Option<Result<(), String>> {
+        self.execute_command_result.take()
     }
 
     pub fn request_signature_help(&mut self, position: Position) {
@@ -608,7 +1117,58 @@ impl LspClient {
                 Ok(ClientEvent::Ready(_)) => {}
                 Ok(ClientEvent::Log(line)) => {
                     eprintln!("{line}");
+                    if self.server_logs.len() >= 50 {
+                        self.server_logs.remove(0);
+                    }
+                    self.server_logs.push(line.clone());
                     self.last_server_log = Some(line);
+                }
+                Ok(ClientEvent::Trace(line)) => {
+                    if self.trace.len() >= 200 {
+                        self.trace.pop_front();
+                    }
+                    self.trace.push_back(line);
+                }
+                Ok(ClientEvent::Capabilities(capabilities)) => {
+                    self.capabilities = capabilities;
+                }
+                Ok(ClientEvent::Progress {
+                    token,
+                    kind,
+                    title,
+                    message,
+                    percentage,
+                    cancellable,
+                    done,
+                }) => {
+                    if done || kind.as_deref() == Some("end") {
+                        self.progress.retain(|progress| progress.token != token);
+                    } else if let Some(existing) =
+                        self.progress.iter_mut().find(|progress| progress.token == token)
+                    {
+                        if let Some(title) = title {
+                            existing.title = title;
+                        }
+                        if message.is_some() {
+                            existing.message = message;
+                        }
+                        if percentage.is_some() {
+                            existing.percentage = percentage;
+                        }
+                        if let Some(cancellable) = cancellable {
+                            existing.cancellable = cancellable;
+                        }
+                        existing.done = false;
+                    } else {
+                        self.progress.push(ProgressState {
+                            token,
+                            title: title.unwrap_or_default(),
+                            message,
+                            percentage,
+                            cancellable: cancellable.unwrap_or(false),
+                            done: false,
+                        });
+                    }
                 }
                 Ok(ClientEvent::ServerStatus {
                     health,
@@ -856,14 +1416,191 @@ impl LspClient {
                     .is_some_and(|active| same_uri(active, &uri))
                     && token == self.workspace_symbols_token =>
                 {
+                    if let Ok(symbols) = &result {
+                        if self.workspace_symbol_cache.len() >= 64 {
+                            self.workspace_symbol_cache.clear();
+                        }
+                        self.workspace_symbol_cache
+                            .insert(self.workspace_symbol_query.clone(), symbols.clone());
+                    }
                     self.workspace_symbols = Some(result);
+                }
+                Ok(ClientEvent::SemanticTokens {
+                    uri,
+                    token,
+                    version,
+                    items,
+                }) => {
+                    if token == self.semantic_tokens_token
+                        && self
+                            .uri
+                            .as_deref()
+                            .is_some_and(|active| same_uri(active, &uri))
+                        && version == self.version
+                    {
+                        self.semantic_tokens = items;
+                    }
+                }
+                Ok(ClientEvent::CodeLens {
+                    uri,
+                    token,
+                    version,
+                    items,
+                }) => {
+                    if token == self.code_lens_token
+                        && self
+                            .uri
+                            .as_deref()
+                            .is_some_and(|active| same_uri(active, &uri))
+                        && version == self.version
+                    {
+                        self.code_lenses = items;
+                    }
+                }
+                Ok(ClientEvent::FoldingRanges {
+                    uri,
+                    token,
+                    version,
+                    items,
+                }) => {
+                    if token == self.folding_ranges_token
+                        && self
+                            .uri
+                            .as_deref()
+                            .is_some_and(|active| same_uri(active, &uri))
+                        && version == self.version
+                    {
+                        self.folding_ranges = items;
+                    }
+                }
+                Ok(ClientEvent::DocumentLinks {
+                    uri,
+                    token,
+                    version,
+                    items,
+                }) => {
+                    if token == self.document_links_token
+                        && self
+                            .uri
+                            .as_deref()
+                            .is_some_and(|active| same_uri(active, &uri))
+                        && version == self.version
+                    {
+                        self.document_links = items;
+                    }
+                }
+                Ok(ClientEvent::SelectionRanges {
+                    uri,
+                    token,
+                    version,
+                    items,
+                }) => {
+                    if token == self.selection_ranges_token
+                        && self
+                            .uri
+                            .as_deref()
+                            .is_some_and(|active| same_uri(active, &uri))
+                        && version == self.version
+                    {
+                        self.selection_ranges = items;
+                    }
+                }
+                Ok(ClientEvent::CallHierarchyPrepared {
+                    uri,
+                    token,
+                    version,
+                    result,
+                }) if self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active| same_uri(active, &uri))
+                    && token == self.call_hierarchy_token =>
+                {
+                    self.call_hierarchy_prepared = Some(if version == self.version {
+                        result
+                    } else {
+                        Err("Document changed while preparing call hierarchy".to_owned())
+                    });
+                }
+                Ok(ClientEvent::CallHierarchyIncoming {
+                    uri,
+                    token,
+                    version,
+                    result,
+                }) if self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active| same_uri(active, &uri))
+                    && token == self.call_hierarchy_token =>
+                {
+                    self.call_hierarchy_incoming = Some(if version == self.version {
+                        result
+                    } else {
+                        Err("Document changed while loading incoming calls".to_owned())
+                    });
+                }
+                Ok(ClientEvent::TypeHierarchyPrepared {
+                    uri,
+                    token,
+                    version,
+                    result,
+                }) if self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active| same_uri(active, &uri))
+                    && token == self.type_hierarchy_token =>
+                {
+                    self.type_hierarchy_prepared = Some(if version == self.version {
+                        result
+                    } else {
+                        Err("Document changed while preparing type hierarchy".to_owned())
+                    });
+                }
+                Ok(ClientEvent::TypeHierarchySupertypes {
+                    uri,
+                    token,
+                    version,
+                    result,
+                }) if self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active| same_uri(active, &uri))
+                    && token == self.type_hierarchy_token =>
+                {
+                    self.type_hierarchy_supertypes = Some(if version == self.version {
+                        result
+                    } else {
+                        Err("Document changed while loading supertypes".to_owned())
+                    });
+                }
+                Ok(ClientEvent::ExecuteCommand {
+                    uri,
+                    token,
+                    version,
+                    result,
+                }) if self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active| same_uri(active, &uri))
+                    && token == self.execute_command_token =>
+                {
+                    self.execute_command_result = Some(if version == self.version {
+                        result
+                    } else {
+                        Err("Document changed while running the command".to_owned())
+                    });
                 }
                 Ok(ClientEvent::Format { .. }
                     | ClientEvent::OrganizeImports { .. }
                     | ClientEvent::QuickFix { .. }
                     | ClientEvent::CodeActionResolved { .. }
                     | ClientEvent::DocumentSymbols { .. }
-                    | ClientEvent::WorkspaceSymbols { .. }) => {}
+                    | ClientEvent::WorkspaceSymbols { .. }
+                    | ClientEvent::CallHierarchyPrepared { .. }
+                    | ClientEvent::CallHierarchyIncoming { .. }
+                    | ClientEvent::TypeHierarchyPrepared { .. }
+                    | ClientEvent::TypeHierarchySupertypes { .. }
+                    | ClientEvent::ExecuteCommand { .. }) => {}
                 Ok(ClientEvent::SignatureHelp {
                     uri,
                     token,
@@ -912,7 +1649,13 @@ impl LspClient {
             self.receiver = None;
             self.server_program = None;
             self.server_name = None;
+            self.capabilities = ServerCapabilities::default();
+            self.progress.clear();
             self.configuration = LspConfiguration::default();
+            let status = self.status.clone();
+            if self.maybe_recover() {
+                self.status = format!("LSP: server stopped; recovering ({status})");
+            }
         }
     }
 

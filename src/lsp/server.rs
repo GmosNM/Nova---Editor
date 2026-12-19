@@ -17,6 +17,7 @@ pub(super) fn install_command(language: &str) -> Option<&'static str> {
         "rust" => Some("rustup component add rust-analyzer"),
         "toml" => Some("cargo install taplo-cli --locked"),
         "yaml" => Some("npm install -g yaml-language-server"),
+        "powershell" => Some("cargo install pwsh-lsp"),
         _ => None,
     }
 }
@@ -137,6 +138,16 @@ pub(super) fn server_spec(
         program: "yaml-language-server.cmd",
         args: &["--stdio"],
     }];
+    const POWERSHELL: &[ServerCommand] = &[
+        ServerCommand {
+            program: "pwsh-lsp.exe",
+            args: &[],
+        },
+        ServerCommand {
+            program: "powershell-ls.cmd",
+            args: &[],
+        },
+    ];
 
     match language {
         "bash" => Some(("shellscript", BASH, "bash-language-server")),
@@ -162,8 +173,34 @@ pub(super) fn server_spec(
         "tsx" => Some(("typescriptreact", TYPESCRIPT, "typescript-language-server")),
         "typescript" => Some(("typescript", TYPESCRIPT, "typescript-language-server")),
         "yaml" => Some(("yaml", YAML, "yaml-language-server")),
+        "powershell" => Some(("powershell", POWERSHELL, "pwsh-lsp")),
         _ => None,
     }
+}
+
+pub(super) fn prioritize_candidates(
+    candidates: &[ServerCommand],
+    preferred: Option<&str>,
+) -> Vec<ServerCommand> {
+    let mut ordered = candidates.to_vec();
+    let Some(preferred) = preferred.map(str::trim).filter(|value| !value.is_empty()) else {
+        return ordered;
+    };
+    let preferred_lower = preferred.to_ascii_lowercase();
+    ordered.sort_by_key(|candidate| {
+        let program = candidate.program.to_ascii_lowercase();
+        let stem = candidate
+            .program
+            .rsplit_once('.')
+            .map(|(stem, _)| stem.to_ascii_lowercase())
+            .unwrap_or_else(|| program.clone());
+        let matches = program == preferred_lower
+            || stem == preferred_lower
+            || program.contains(&preferred_lower)
+            || preferred_lower.contains(&stem);
+        if matches { 0 } else { 1 }
+    });
+    ordered
 }
 
 pub(super) fn find_server(
@@ -291,6 +328,131 @@ pub(super) fn coalesce_commands(
     result.into_iter().flatten().collect()
 }
 
+struct PendingMeta {
+    method: &'static str,
+    started: Instant,
+    cancel_key: Option<&'static str>,
+}
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn cancel_superseded(
+    stdin: &mut impl Write,
+    pending: &mut HashMap<u64, PendingRequest>,
+    pending_meta: &mut HashMap<u64, PendingMeta>,
+    key: &'static str,
+    events: &impl EventSink,
+) {
+    let ids: Vec<u64> = pending_meta
+        .iter()
+        .filter(|(_, meta)| meta.cancel_key == Some(key))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        let _ = send_message(
+            stdin,
+            &json!({"jsonrpc":"2.0", "method":"$/cancelRequest", "params":{"id":id}}),
+        );
+        pending.remove(&id);
+        if let Some(meta) = pending_meta.remove(&id) {
+            let _ = events.send(ClientEvent::Trace(format!(
+                "cancelled {} (id {id})",
+                meta.method
+            )));
+        }
+    }
+}
+
+fn cancel_all_pending(
+    stdin: &mut impl Write,
+    pending: &mut HashMap<u64, PendingRequest>,
+    pending_meta: &mut HashMap<u64, PendingMeta>,
+    events: &impl EventSink,
+) {
+    let ids: Vec<u64> = pending_meta.keys().copied().collect();
+    for id in ids {
+        let _ = send_message(
+            stdin,
+            &json!({"jsonrpc":"2.0", "method":"$/cancelRequest", "params":{"id":id}}),
+        );
+        if let Some(meta) = pending_meta.remove(&id) {
+            let _ = events.send(ClientEvent::Trace(format!(
+                "cancelled {} (id {id})",
+                meta.method
+            )));
+        }
+    }
+    pending.clear();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_tracked_request(
+    stdin: &mut impl Write,
+    id: u64,
+    method: &'static str,
+    params: Value,
+    request: PendingRequest,
+    cancel_key: Option<&'static str>,
+    pending: &mut HashMap<u64, PendingRequest>,
+    pending_meta: &mut HashMap<u64, PendingMeta>,
+    events: &impl EventSink,
+) {
+    if let Some(key) = cancel_key {
+        cancel_superseded(stdin, pending, pending_meta, key, events);
+    }
+    let _ = events.send(ClientEvent::Trace(format!("→ {method} (id {id})")));
+    match send_request(stdin, id, method, params) {
+        Ok(()) => {
+            pending.insert(id, request);
+            pending_meta.insert(
+                id,
+                PendingMeta {
+                    method,
+                    started: Instant::now(),
+                    cancel_key,
+                },
+            );
+        }
+        Err(error) => {
+            let _ = events.send(ClientEvent::Error(error.to_string()));
+        }
+    }
+}
+
+fn expire_pending(
+    stdin: &mut impl Write,
+    pending: &mut HashMap<u64, PendingRequest>,
+    pending_meta: &mut HashMap<u64, PendingMeta>,
+    events: &impl EventSink,
+) {
+    let now = Instant::now();
+    let expired: Vec<u64> = pending_meta
+        .iter()
+        .filter(|(_, meta)| now.duration_since(meta.started) >= REQUEST_TIMEOUT)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in expired {
+        let _ = send_message(
+            stdin,
+            &json!({"jsonrpc":"2.0", "method":"$/cancelRequest", "params":{"id":id}}),
+        );
+        let method = pending_meta
+            .remove(&id)
+            .map(|meta| meta.method)
+            .unwrap_or("request");
+        if let Some(request) = pending.remove(&id) {
+            let _ = events.send(ClientEvent::Trace(format!(
+                "timeout {method} (id {id})"
+            )));
+            handle_response(
+                request,
+                &json!({"error":{"code":-32800, "message":format!("{method} timed out")}}),
+                events,
+            );
+        }
+    }
+}
+
 pub(super) fn run_lsp_worker(
     program: PathBuf,
     args: &'static [&'static str],
@@ -406,10 +568,11 @@ pub(super) fn run_lsp_worker(
             "clientInfo": {"name": "Nova", "version": env!("CARGO_PKG_VERSION")},
             "rootUri": root_uri,
             "rootPath": root_path.as_deref().map(|path| path.to_string_lossy().into_owned()),
-            "workspaceFolders": workspace_folders,
+            "workspaceFolders": workspace_folders.clone(),
             "capabilities": {
                 "experimental": {"serverStatusNotification": true},
                 "textDocument": {
+                    "synchronization": {"didSave": true, "dynamicRegistration": false},
                     "completion": {
                         "completionItem": {
                             "snippetSupport": false,
@@ -437,13 +600,33 @@ pub(super) fn run_lsp_worker(
                     },
                     "inlayHint": {"dynamicRegistration": false},
                     "diagnostic": {"dynamicRegistration": false, "relatedDocumentSupport": false},
-                    "publishDiagnostics": {"relatedInformation": true, "versionSupport": true}
+                    "publishDiagnostics": {"relatedInformation": true, "versionSupport": true},
+                    "semanticTokens": {
+                        "requests": {"full": true, "range": false},
+                        "tokenTypes": [],
+                        "tokenModifiers": [],
+                        "formats": ["relative"],
+                        "overlappingTokenSupport": false,
+                        "multilineTokenSupport": false
+                    },
+                    "codeLens": {"dynamicRegistration": false},
+                    "foldingRange": {"lineFoldingOnly": true},
+                    "documentLink": {"tooltipSupport": true},
+                    "callHierarchy": {"dynamicRegistration": false},
+                    "typeHierarchy": {"dynamicRegistration": false},
+                    "selectionRange": {"dynamicRegistration": false},
+                    "documentFormatting": {"dynamicRegistration": false},
+                    "documentRangeFormatting": {"dynamicRegistration": false},
+                    "documentOnTypeFormatting": {"dynamicRegistration": false},
+                    "rename": {"prepareSupport": false},
+                    "references": {"dynamicRegistration": false}
                 },
                 "workspace": {
                     "workspaceFolders": true,
                     "configuration": true,
-                    "workspaceEdit": {"documentChanges": true},
+                    "workspaceEdit": {"documentChanges": true, "normalizesLineEndings": false},
                     "applyEdit": false,
+                    "executeCommand": {"dynamicRegistration": false},
                     "symbol": {"symbolKind": {"valueSet": [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26]}}
                 }
             }
@@ -458,6 +641,7 @@ pub(super) fn run_lsp_worker(
     }
 
     let initialize_deadline = Instant::now() + Duration::from_secs(30);
+    let server_capabilities;
     loop {
         if Instant::now() >= initialize_deadline {
             let _ = events.send(ClientEvent::Error(format!(
@@ -476,16 +660,19 @@ pub(super) fn run_lsp_worker(
                     terminate(&mut child);
                     return;
                 }
+                server_capabilities =
+                    parse_server_capabilities(&message["result"]["capabilities"]);
                 break;
             }
             Ok(Ok(message)) => {
-                handle_server_message(
+                handle_server_message_with_folders(
                     &message,
                     &mut stdin,
                     &events,
                     &uri,
                     &HashMap::new(),
                     &configuration,
+                    workspace_folders.clone(),
                 );
             }
             Ok(Err(error)) => {
@@ -527,12 +714,15 @@ pub(super) fn run_lsp_worker(
         terminate(&mut child);
         return;
     }
+    let _ = events.send(ClientEvent::Capabilities(server_capabilities.clone()));
     let _ = events.send(ClientEvent::Ready(server_name.clone()));
 
     let mut next_id = 2_u64;
     let mut pending = HashMap::new();
+    let mut pending_meta = HashMap::new();
     let mut active_uri = uri.clone();
-    let mut open_documents = HashSet::from([uri]);
+    let mut open_documents = HashSet::from([uri.clone()]);
+    let mut document_texts = HashMap::from([(uri, source)]);
     let mut queued_commands = VecDeque::new();
     loop {
         let next_command = match queued_commands.pop_front() {
@@ -547,10 +737,15 @@ pub(super) fn run_lsp_worker(
         };
         match next_command {
             Ok(ClientCommand::Change { version, text }) => {
-                if let Err(error) = send_message(
-                    &mut stdin,
-                    &document_change_message(&active_uri, version, &text),
-                ) {
+                let message = if server_capabilities.incremental_sync
+                    && let Some(previous) = document_texts.get(&active_uri)
+                {
+                    document_incremental_change_message(&active_uri, version, previous, &text)
+                } else {
+                    document_change_message(&active_uri, version, &text)
+                };
+                document_texts.insert(active_uri.clone(), text);
+                if let Err(error) = send_message(&mut stdin, &message) {
                     let _ = events.send(ClientEvent::Error(format!(
                         "could not update {server_name}: {error}"
                     )));
@@ -567,16 +762,17 @@ pub(super) fn run_lsp_worker(
             Ok(ClientCommand::PullDiagnostics { token, version }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
+                send_tracked_request(
+                    &mut stdin,
                     id,
+                    "textDocument/diagnostic",
+                    json!({"textDocument": {"uri": active_uri}}),
                     PendingRequest::PullDiagnostics(active_uri.clone(), token, version),
+                    None,
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
                 );
-                let params = json!({"textDocument": {"uri": active_uri}});
-                if let Err(error) = send_request(&mut stdin, id, "textDocument/diagnostic", params)
-                {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
             }
             Ok(ClientCommand::SwitchDocument {
                 uri,
@@ -584,15 +780,20 @@ pub(super) fn run_lsp_worker(
                 version,
                 text,
             }) => {
-                pending.clear();
-                if active_uri != uri {
-                    if open_documents.contains(&active_uri) {
-                        let _ = send_message(&mut stdin, &document_close_message(&active_uri));
-                        open_documents.remove(&active_uri);
-                    }
+                cancel_all_pending(&mut stdin, &mut pending, &mut pending_meta, &events);
+                if active_uri != uri && open_documents.contains(&active_uri) {
+                    let _ = send_message(&mut stdin, &document_close_message(&active_uri));
+                    open_documents.remove(&active_uri);
+                    document_texts.remove(&active_uri);
                 }
                 let message = if open_documents.contains(&uri) {
-                    document_change_message(&uri, version, &text)
+                    if server_capabilities.incremental_sync
+                        && let Some(previous) = document_texts.get(&uri)
+                    {
+                        document_incremental_change_message(&uri, version, previous, &text)
+                    } else {
+                        document_change_message(&uri, version, &text)
+                    }
                 } else {
                     document_open_message(&uri, &language_id, version, &text)
                 };
@@ -604,6 +805,7 @@ pub(super) fn run_lsp_worker(
                     return;
                 } else {
                     open_documents.insert(uri.clone());
+                    document_texts.insert(uri.clone(), text);
                     active_uri = uri;
                 }
             }
@@ -618,58 +820,62 @@ pub(super) fn run_lsp_worker(
                 }
                 let id = next_id;
                 next_id += 1;
-                pending.insert(id, PendingRequest::Completion(token, uri.clone(), version));
-                if let Err(error) = send_request(
+                send_tracked_request(
                     &mut stdin,
                     id,
                     "textDocument/completion",
                     text_document_position(&active_uri, position, Some(json!({"triggerKind": 1}))),
-                ) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                    PendingRequest::Completion(token, uri, version),
+                    Some("completion"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::Hover { token, position }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(id, PendingRequest::Hover(token));
-                if let Err(error) = send_request(
+                send_tracked_request(
                     &mut stdin,
                     id,
                     "textDocument/hover",
                     text_document_position(&active_uri, position, None),
-                ) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                    PendingRequest::Hover(token),
+                    Some("hover"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::HoverDefinition { token, position }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(id, PendingRequest::HoverDefinition(token));
-                if let Err(error) = send_request(
+                send_tracked_request(
                     &mut stdin,
                     id,
                     "textDocument/definition",
                     text_document_position(&active_uri, position, None),
-                ) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                    PendingRequest::HoverDefinition(token),
+                    Some("hover_definition"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::Definition(position)) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(id, PendingRequest::Definition(active_uri.clone()));
-                if let Err(error) = send_request(
+                send_tracked_request(
                     &mut stdin,
                     id,
                     "textDocument/definition",
                     text_document_position(&active_uri, position, None),
-                ) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                    PendingRequest::Definition(active_uri.clone()),
+                    None,
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::References {
                 token,
@@ -678,17 +884,19 @@ pub(super) fn run_lsp_worker(
             }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
-                    id,
-                    PendingRequest::References(active_uri.clone(), token, version),
-                );
                 let mut params = text_document_position(&active_uri, position, None);
                 params["context"] = json!({"includeDeclaration": true});
-                if let Err(error) = send_request(&mut stdin, id, "textDocument/references", params)
-                {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/references",
+                    params,
+                    PendingRequest::References(active_uri.clone(), token, version),
+                    Some("references"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::Rename {
                 token,
@@ -698,16 +906,19 @@ pub(super) fn run_lsp_worker(
             }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
-                    id,
-                    PendingRequest::Rename(active_uri.clone(), token, version),
-                );
                 let mut params = text_document_position(&active_uri, position, None);
                 params["newName"] = json!(new_name);
-                if let Err(error) = send_request(&mut stdin, id, "textDocument/rename", params) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/rename",
+                    params,
+                    PendingRequest::Rename(active_uri.clone(), token, version),
+                    Some("rename"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::Format {
                 token,
@@ -716,16 +927,74 @@ pub(super) fn run_lsp_worker(
             }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
-                    id,
-                    PendingRequest::Format(active_uri.clone(), token, version),
-                );
                 let params = json!({"textDocument":{"uri":active_uri},"options":{"tabSize":tab_size,"insertSpaces":true}});
-                if let Err(error) = send_request(&mut stdin, id, "textDocument/formatting", params)
-                {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/formatting",
+                    params,
+                    PendingRequest::Format(active_uri.clone(), token, version),
+                    Some("format"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::FormatRange {
+                token,
+                version,
+                tab_size,
+                start,
+                end,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                let params = json!({
+                    "textDocument": {"uri": active_uri},
+                    "range": {
+                        "start": {"line": start.line, "character": start.character},
+                        "end": {"line": end.line, "character": end.character}
+                    },
+                    "options": {"tabSize": tab_size, "insertSpaces": true}
+                });
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/rangeFormatting",
+                    params,
+                    PendingRequest::Format(active_uri.clone(), token, version),
+                    Some("format"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::FormatOnType {
+                token,
+                version,
+                tab_size,
+                position,
+                character,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                let params = json!({
+                    "textDocument": {"uri": active_uri},
+                    "position": {"line": position.line, "character": position.character},
+                    "ch": character,
+                    "options": {"tabSize": tab_size, "insertSpaces": true}
+                });
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/onTypeFormatting",
+                    params,
+                    PendingRequest::Format(active_uri.clone(), token, version),
+                    Some("format"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::OrganizeImports {
                 token,
@@ -735,10 +1004,6 @@ pub(super) fn run_lsp_worker(
             }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
-                    id,
-                    PendingRequest::OrganizeImports(active_uri.clone(), token, version),
-                );
                 let params = json!({
                     "textDocument": {"uri": active_uri},
                     "range": {"start": {"line": start.line, "character": start.character}, "end": {"line": end.line, "character": end.character}},
@@ -748,35 +1013,83 @@ pub(super) fn run_lsp_worker(
                         "only": ["source.organizeImports"]
                     }
                 });
-                if let Err(error) = send_request(&mut stdin, id, "textDocument/codeAction", params)
-                {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/codeAction",
+                    params,
+                    PendingRequest::OrganizeImports(active_uri.clone(), token, version),
+                    Some("actions"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
-            Ok(ClientCommand::InlayHints {
+            Ok(ClientCommand::SourceAction {
                 token,
                 version,
-                end_line,
+                kind,
+                start,
+                end,
+                diagnostics,
             }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
-                    id,
-                    PendingRequest::InlayHints(active_uri.clone(), token, version),
-                );
+                let diagnostics: Vec<Value> =
+                    diagnostics.iter().map(|item| item.raw.clone()).collect();
                 let params = json!({
                     "textDocument": {"uri": active_uri},
-                    "range": {
-                        "start": {"line": 0, "character": 0},
-                        "end": {"line": end_line, "character": 0}
+                    "range": {"start": {"line": start.line, "character": start.character}, "end": {"line": end.line, "character": end.character}},
+                    "context": {
+                        "diagnostics": diagnostics,
+                        "triggerKind": 1,
+                        "only": [kind]
                     }
                 });
-                if let Err(error) = send_request(&mut stdin, id, "textDocument/inlayHint", params)
-                {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/codeAction",
+                    params,
+                    PendingRequest::QuickFix(active_uri.clone(), token, version),
+                    Some("actions"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::CodeActionsAt {
+                token,
+                version,
+                position,
+                diagnostics,
+                only,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                let point = json!({"line":position.line,"character":position.character});
+                let diagnostics: Vec<Value> =
+                    diagnostics.iter().map(|item| item.raw.clone()).collect();
+                let mut context = json!({"diagnostics": diagnostics, "triggerKind": 1});
+                if let Some(only) = only {
+                    context["only"] = json!([only]);
                 }
+                let params = json!({
+                    "textDocument": {"uri": active_uri},
+                    "range": {"start": point, "end": point},
+                    "context": context
+                });
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/codeAction",
+                    params,
+                    PendingRequest::QuickFix(active_uri.clone(), token, version),
+                    Some("actions"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::QuickFix {
                 token,
@@ -786,19 +1099,47 @@ pub(super) fn run_lsp_worker(
             }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
-                    id,
-                    PendingRequest::QuickFix(active_uri.clone(), token, version),
-                );
                 let point = json!({"line":position.line,"character":position.character});
                 let diagnostics: Vec<Value> =
                     diagnostics.iter().map(|item| item.raw.clone()).collect();
                 let params = json!({"textDocument":{"uri":active_uri},"range":{"start":point,"end":point},"context":{"diagnostics":diagnostics,"triggerKind":1}});
-                if let Err(error) = send_request(&mut stdin, id, "textDocument/codeAction", params)
-                {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/codeAction",
+                    params,
+                    PendingRequest::QuickFix(active_uri.clone(), token, version),
+                    Some("actions"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::InlayHints {
+                token,
+                version,
+                end_line,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                let params = json!({
+                    "textDocument": {"uri": active_uri},
+                    "range": {
+                        "start": {"line": 0, "character": 0},
+                        "end": {"line": end_line, "character": 0}
+                    }
+                });
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/inlayHint",
+                    params,
+                    PendingRequest::InlayHints(active_uri.clone(), token, version),
+                    Some("inlay"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::ResolveCodeAction {
                 token,
@@ -807,66 +1148,277 @@ pub(super) fn run_lsp_worker(
             }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
+                send_tracked_request(
+                    &mut stdin,
                     id,
+                    "codeAction/resolve",
+                    action,
                     PendingRequest::CodeActionResolve(active_uri.clone(), token, version),
+                    Some("resolve"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
                 );
-                if let Err(error) = send_request(&mut stdin, id, "codeAction/resolve", action) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
             }
             Ok(ClientCommand::DocumentSymbols { token, version }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
-                    id,
-                    PendingRequest::DocumentSymbols(active_uri.clone(), token, version),
-                );
                 let params = json!({"textDocument":{"uri":active_uri}});
-                if let Err(error) = send_request(&mut stdin, id, "textDocument/documentSymbol", params) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/documentSymbol",
+                    params,
+                    PendingRequest::DocumentSymbols(active_uri.clone(), token, version),
+                    Some("document_symbols"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::WorkspaceSymbols { token, query }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(
-                    id,
-                    PendingRequest::WorkspaceSymbols(active_uri.clone(), token),
-                );
                 let params = json!({"query": query});
-                if let Err(error) = send_request(&mut stdin, id, "workspace/symbol", params) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "workspace/symbol",
+                    params,
+                    PendingRequest::WorkspaceSymbols(active_uri.clone(), token),
+                    Some("workspace_symbols"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::SignatureHelp { token, position }) => {
                 let id = next_id;
                 next_id += 1;
-                pending.insert(id, PendingRequest::SignatureHelp(active_uri.clone(), token));
-                if let Err(error) = send_request(
+                let params = json!({
+                    "textDocument": {"uri": active_uri},
+                    "position": {
+                        "line": position.line,
+                        "character": position.character
+                    },
+                    "context": {
+                        "triggerKind": 1,
+                        "isRetrigger": false
+                    }
+                });
+                send_tracked_request(
                     &mut stdin,
                     id,
                     "textDocument/signatureHelp",
-                    json!({
-                        "textDocument": {"uri": active_uri},
-                        "position": {
-                            "line": position.line,
-                            "character": position.character
-                        },
-                        "context": {
-                            "triggerKind": 1,
-                            "isRetrigger": false
-                        }
-                    }),
-                ) {
-                    let _ = events.send(ClientEvent::Error(error.to_string()));
-                    pending.remove(&id);
-                }
+                    params,
+                    PendingRequest::SignatureHelp(active_uri.clone(), token),
+                    Some("signature"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::SemanticTokens {
+                token,
+                version,
+                end_line: _,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                let params = json!({"textDocument": {"uri": active_uri}});
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/semanticTokens/full",
+                    params,
+                    PendingRequest::SemanticTokens(
+                        active_uri.clone(),
+                        token,
+                        version,
+                        server_capabilities.clone(),
+                    ),
+                    Some("semantic_tokens"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::CodeLens { token, version }) => {
+                let id = next_id;
+                next_id += 1;
+                let params = json!({"textDocument": {"uri": active_uri}});
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/codeLens",
+                    params,
+                    PendingRequest::CodeLens(active_uri.clone(), token, version),
+                    Some("code_lens"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::FoldingRanges { token, version }) => {
+                let id = next_id;
+                next_id += 1;
+                let params = json!({"textDocument": {"uri": active_uri}});
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/foldingRange",
+                    params,
+                    PendingRequest::FoldingRanges(active_uri.clone(), token, version),
+                    Some("folding_ranges"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::DocumentLinks { token, version }) => {
+                let id = next_id;
+                next_id += 1;
+                let params = json!({"textDocument": {"uri": active_uri}});
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/documentLink",
+                    params,
+                    PendingRequest::DocumentLinks(active_uri.clone(), token, version),
+                    Some("document_links"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::SelectionRanges {
+                token,
+                version,
+                positions,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                let positions: Vec<Value> = positions
+                    .iter()
+                    .map(|position| {
+                        json!({"line": position.line, "character": position.character})
+                    })
+                    .collect();
+                let params = json!({
+                    "textDocument": {"uri": active_uri},
+                    "positions": positions
+                });
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/selectionRange",
+                    params,
+                    PendingRequest::SelectionRanges(active_uri.clone(), token, version),
+                    Some("selection_ranges"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::CallHierarchyPrepare {
+                token,
+                version,
+                position,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/prepareCallHierarchy",
+                    text_document_position(&active_uri, position, None),
+                    PendingRequest::CallHierarchyPrepare(active_uri.clone(), token, version),
+                    Some("call_hierarchy"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::CallHierarchyIncoming {
+                token,
+                version,
+                item,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "callHierarchy/incomingCalls",
+                    json!({"item": item}),
+                    PendingRequest::CallHierarchyIncoming(active_uri.clone(), token, version),
+                    Some("call_hierarchy"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::TypeHierarchyPrepare {
+                token,
+                version,
+                position,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/prepareTypeHierarchy",
+                    text_document_position(&active_uri, position, None),
+                    PendingRequest::TypeHierarchyPrepare(active_uri.clone(), token, version),
+                    Some("type_hierarchy"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::TypeHierarchySupertypes {
+                token,
+                version,
+                item,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "typeHierarchy/supertypes",
+                    json!({"item": item}),
+                    PendingRequest::TypeHierarchySupertypes(active_uri.clone(), token, version),
+                    Some("type_hierarchy"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::ExecuteCommand {
+                token,
+                version,
+                command,
+                arguments,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                let params = json!({"command": command, "arguments": arguments});
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "workspace/executeCommand",
+                    params,
+                    PendingRequest::ExecuteCommand(active_uri.clone(), token, version),
+                    None,
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
             }
             Ok(ClientCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                cancel_all_pending(&mut stdin, &mut pending, &mut pending_meta, &events);
                 for uri in open_documents {
                     let _ = send_message(&mut stdin, &document_close_message(&uri));
                 }
@@ -881,18 +1433,26 @@ pub(super) fn run_lsp_worker(
         loop {
             match incoming.try_recv() {
                 Ok(Ok(message)) => {
-                    handle_server_message(
+                    handle_server_message_with_folders(
                         &message,
                         &mut stdin,
                         &events,
                         &active_uri,
                         &pending,
                         &configuration,
+                        workspace_folders.clone(),
                     );
-                    if let Some(id) = message.get("id").and_then(Value::as_u64) {
-                        if let Some(request) = pending.remove(&id) {
-                            handle_response(request, &message, &events);
+                    if let Some(id) = message.get("id").and_then(Value::as_u64)
+                        && let Some(request) = pending.remove(&id)
+                    {
+                        if let Some(meta) = pending_meta.remove(&id) {
+                            let _ = events.send(ClientEvent::Trace(format!(
+                                "← {} (id {id}) {} ms",
+                                meta.method,
+                                meta.started.elapsed().as_millis()
+                            )));
                         }
+                        handle_response(request, &message, &events);
                     }
                 }
                 Ok(Err(error)) => {
@@ -907,6 +1467,7 @@ pub(super) fn run_lsp_worker(
                 }
             }
         }
+        expire_pending(&mut stdin, &mut pending, &mut pending_meta, &events);
 
         if let Ok(Some(status)) = child.try_wait() {
             let _ = events.send(ClientEvent::Error(format!(
@@ -939,4 +1500,127 @@ fn server_process(program: &Path, args: &[&str]) -> Command {
 pub(super) fn terminate(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_and_superseded_requests_cancel_over_the_wire_and_trace() {
+        let (events, receiver) = mpsc::channel();
+        let mut stdin = Vec::new();
+        let mut pending = HashMap::new();
+        let mut pending_meta = HashMap::new();
+
+        pending.insert(7, PendingRequest::Hover(3));
+        pending_meta.insert(
+            7,
+            PendingMeta {
+                method: "textDocument/hover",
+                started: Instant::now(),
+                cancel_key: Some("hover"),
+            },
+        );
+        pending.insert(9, PendingRequest::Hover(4));
+        pending_meta.insert(
+            9,
+            PendingMeta {
+                method: "textDocument/hover",
+                started: Instant::now(),
+                cancel_key: Some("hover"),
+            },
+        );
+        cancel_superseded(
+            &mut stdin,
+            &mut pending,
+            &mut pending_meta,
+            "hover",
+            &events,
+        );
+        assert!(pending.is_empty());
+        assert!(pending_meta.is_empty());
+        let sent = String::from_utf8_lossy(&stdin).into_owned();
+        assert!(sent.contains("$/cancelRequest"));
+        assert!(sent.contains("\"id\":7"));
+        assert!(sent.contains("\"id\":9"));
+        let traced: Vec<String> = receiver
+            .try_iter()
+            .filter_map(|event| match event {
+                ClientEvent::Trace(line) => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert!(traced.iter().any(|line| line.contains("cancelled textDocument/hover")));
+
+        let started = Instant::now()
+            .checked_sub(REQUEST_TIMEOUT + Duration::from_millis(50))
+            .expect("system clock supports subtracting the timeout");
+        pending.insert(
+            11,
+            PendingRequest::Format("file:///C:/main.rs".into(), 5, 1),
+        );
+        pending_meta.insert(
+            11,
+            PendingMeta {
+                method: "textDocument/formatting",
+                started,
+                cancel_key: Some("format"),
+            },
+        );
+        expire_pending(&mut stdin, &mut pending, &mut pending_meta, &events);
+        assert!(pending.is_empty());
+        assert!(pending_meta.is_empty());
+        let sent = String::from_utf8_lossy(&stdin).into_owned();
+        assert!(sent.contains("\"id\":11"));
+        let mut timed_out = false;
+        let mut error_event = false;
+        for event in receiver.try_iter() {
+            match event {
+                ClientEvent::Trace(line) if line.contains("timeout textDocument/formatting") => {
+                    timed_out = true;
+                }
+                ClientEvent::Format {
+                    result: Err(error), ..
+                } if error.contains("timed out") => {
+                    error_event = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(timed_out);
+        assert!(error_event);
+    }
+
+    #[test]
+    fn incremental_changes_use_previous_document_coordinates() {
+        let previous = "fn main() {\n    let x = 1;\n}\n";
+        let next = "fn main() {\n    let x = 42;\n}\n";
+        let change = incremental_content_change(previous, next);
+        assert_eq!(change["range"]["start"]["line"], json!(1));
+        assert_eq!(change["range"]["start"]["character"], json!(12));
+        assert_eq!(change["range"]["end"]["line"], json!(1));
+        assert_eq!(change["range"]["end"]["character"], json!(13));
+        assert_eq!(change["text"], json!("42"));
+
+        let deleted = incremental_content_change(previous, "fn main() {\n    let x = ;\n}\n");
+        assert_eq!(deleted["range"]["start"]["line"], json!(1));
+        assert_eq!(deleted["range"]["start"]["character"], json!(12));
+        assert_eq!(deleted["range"]["end"]["character"], json!(13));
+        assert_eq!(deleted["text"], json!(""));
+
+        let message = document_incremental_change_message(
+            "file:///C:/main.rs",
+            4,
+            previous,
+            next,
+        );
+        assert_eq!(message["method"], json!("textDocument/didChange"));
+        assert_eq!(message["params"]["textDocument"]["version"], json!(4));
+        assert_eq!(
+            message["params"]["contentChanges"][0],
+            change,
+            "didChange payload should match the audited incremental diff"
+        );
+    }
 }

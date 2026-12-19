@@ -1,5 +1,90 @@
 use super::*;
 
+impl EditorApp {
+    pub(super) fn handle_format_result(
+        &mut self,
+        result: Result<Vec<lsp::DocumentEdit>, String>,
+    ) {
+        let pending_save = self.format_on_save_pending.take();
+        let purpose = std::mem::take(&mut self.v04.format_purpose);
+        let outcome = result.and_then(|edits| self.apply_editor_action(edits));
+        match outcome {
+            Ok(0) => {
+                self.status = if pending_save.is_some() {
+                    "Saved (already formatted)".to_owned()
+                } else {
+                    match purpose {
+                        v04::FormatPurpose::OnType => "No on-type edits".to_owned(),
+                        v04::FormatPurpose::OnPaste => "Pasted text already formatted".to_owned(),
+                        v04::FormatPurpose::Selection => {
+                            "Selection is already formatted".to_owned()
+                        }
+                        v04::FormatPurpose::Save => "Saved (already formatted)".to_owned(),
+                        v04::FormatPurpose::Document => "Document is already formatted".to_owned(),
+                    }
+                };
+            }
+            Ok(_) => match pending_save {
+                Some(path) => {
+                    let previous = self.tabs.active_index();
+                    let target = self
+                        .tabs
+                        .iter()
+                        .find(|(_, document)| document.file.as_ref() == Some(&path))
+                        .map(|(index, _)| index);
+                    let mut saved = false;
+                    if let Some(index) = target {
+                        let switched = index != previous;
+                        if switched {
+                            self.switch_active_tab(index);
+                        }
+                        saved = self.save_to_path_with_format(path.clone(), false);
+                        if saved {
+                            self.status = format!("Saved and formatted {}", path.display());
+                        }
+                        if switched {
+                            self.switch_active_tab(previous);
+                            self.reset_search_for_active_document();
+                        }
+                    }
+                    if !saved && self.status.starts_with("Saved ") {
+                        self.status = format!("Saved {}", path.display());
+                    }
+                    if target.is_none() {
+                        self.status = "Document formatted".to_owned();
+                    }
+                }
+                None => {
+                    self.status = match purpose {
+                        v04::FormatPurpose::OnType => "Formatted after typing".to_owned(),
+                        v04::FormatPurpose::OnPaste => "Formatted pasted text".to_owned(),
+                        v04::FormatPurpose::Selection => "Formatted selection".to_owned(),
+                        v04::FormatPurpose::Save | v04::FormatPurpose::Document => {
+                            "Document formatted".to_owned()
+                        }
+                    }
+                }
+            },
+            Err(error) => {
+                self.status = if pending_save.is_some() {
+                    format!("Saved (format failed: {error})")
+                } else {
+                    format!("Format failed: {error}")
+                };
+            }
+        }
+        self.action_snapshot = None;
+        self.v04.format_purpose = if matches!(
+            purpose,
+            v04::FormatPurpose::OnType | v04::FormatPurpose::OnPaste
+        ) {
+            purpose
+        } else {
+            v04::FormatPurpose::Document
+        };
+    }
+}
+
 impl eframe::App for EditorApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
@@ -17,6 +102,8 @@ impl eframe::App for EditorApp {
         let previous_lsp_state = self.lsp.state;
         let previous_lsp_diagnostics = self.lsp.diagnostic_revision();
         self.lsp.poll();
+        self.sync_document_features();
+        self.poll_v04_lsp_results();
         if (self.lsp.state != previous_lsp_state
             || self.lsp.diagnostic_revision() != previous_lsp_diagnostics)
             && self.config.inlay_hints
@@ -104,57 +191,7 @@ impl eframe::App for EditorApp {
             }
         }
         if let Some(result) = self.lsp.take_format() {
-            let pending_save = self.format_on_save_pending.take();
-            let outcome = result.and_then(|edits| self.apply_editor_action(edits));
-            match outcome {
-                Ok(0) => {
-                    self.status = if pending_save.is_some() {
-                        "Saved (already formatted)".to_owned()
-                    } else {
-                        "Document is already formatted".to_owned()
-                    };
-                }
-                Ok(_) => match pending_save {
-                    Some(path) => {
-                        let previous = self.tabs.active_index();
-                        let target = self
-                            .tabs
-                            .iter()
-                            .find(|(_, document)| document.file.as_ref() == Some(&path))
-                            .map(|(index, _)| index);
-                        let mut saved = false;
-                        if let Some(index) = target {
-                            let switched = index != previous;
-                            if switched {
-                                self.switch_active_tab(index);
-                            }
-                            saved = self.save_to_path_with_format(path.clone(), false);
-                            if saved {
-                                self.status = format!("Saved and formatted {}", path.display());
-                            }
-                            if switched {
-                                self.switch_active_tab(previous);
-                                self.reset_search_for_active_document();
-                            }
-                        }
-                        if !saved && self.status.starts_with("Saved ") {
-                            self.status = format!("Saved {}", path.display());
-                        }
-                        if target.is_none() {
-                            self.status = "Document formatted".to_owned();
-                        }
-                    }
-                    None => self.status = "Document formatted".to_owned(),
-                },
-                Err(error) => {
-                    self.status = if pending_save.is_some() {
-                        format!("Saved (format failed: {error})")
-                    } else {
-                        format!("Format failed: {error}")
-                    };
-                }
-            }
-            self.action_snapshot = None;
+            self.handle_format_result(result);
         }
         if let Some(result) = self.lsp.take_organize_imports() {
             match result {
@@ -168,35 +205,12 @@ impl eframe::App for EditorApp {
                         .or_else(|| actions.iter().find(|action| action.edits.is_ok()))
                         .or_else(|| actions.first());
                     match action {
-                        Some(action) if action.resolvable => {
-                            if self.lsp.resolve_code_action(action) {
-                                self.status = format!("Organizing imports: {}", action.title);
-                            } else {
-                                self.action_snapshot = None;
-                                self.status = "Organize imports requires an active language server"
-                                    .to_owned();
-                            }
+                        Some(action) => {
+                            self.resolve_or_preview_action(&action.clone());
                         }
-                        Some(action) => match action.edits.clone() {
-                            Ok(edits) => {
-                                self.status = match self.apply_editor_action(edits) {
-                                    Ok(0) => "Imports are already organized".to_owned(),
-                                    Ok(count) => {
-                                        format!("Organized imports in {count} file(s)")
-                                    }
-                                    Err(error) => {
-                                        self.action_snapshot = None;
-                                        format!("Organize imports failed: {error}")
-                                    }
-                                };
-                            }
-                            Err(error) => {
-                                self.action_snapshot = None;
-                                self.status = format!("Organize imports failed: {error}");
-                            }
-                        },
                         None => {
                             self.action_snapshot = None;
+                            self.v04.pending_action_title = None;
                             self.status =
                                 "No organize imports action is available for this file".to_owned();
                         }
@@ -204,6 +218,7 @@ impl eframe::App for EditorApp {
                 }
                 Err(error) => {
                     self.action_snapshot = None;
+                    self.v04.pending_action_title = None;
                     self.status = format!("Organize imports failed: {error}");
                 }
             }
@@ -212,22 +227,40 @@ impl eframe::App for EditorApp {
             match result {
                 Ok(actions) => {
                     self.quick_fixes = actions;
-                    self.quick_fixes_open = true;
+                    if self.v04.pending_action_title.is_some() && self.quick_fixes.len() == 1 {
+                        let action = self.quick_fixes[0].clone();
+                        self.quick_fixes_open = false;
+                        self.resolve_or_preview_action(&action);
+                    } else {
+                        self.quick_fixes_open = true;
+                    }
                 }
                 Err(error) => {
+                    self.v04.pending_action_title = None;
                     self.status = format!("Code actions failed: {error}");
                     self.action_snapshot = None;
                 }
             }
         }
         if let Some(result) = self.lsp.take_code_action_resolved() {
-            self.status = match result.and_then(|edits| self.apply_editor_action(edits)) {
-                Ok(count) => format!("Applied code action to {count} file(s)"),
+            let title = self
+                .v04
+                .pending_action_title
+                .take()
+                .unwrap_or_else(|| "Code action".to_owned());
+            match result {
+                Ok(edits) => match self.preview_or_apply_action(title, edits) {
+                    Ok(()) => {}
+                    Err(error) => {
+                        self.action_snapshot = None;
+                        self.status = format!("Code action failed: {error}");
+                    }
+                },
                 Err(error) => {
                     self.action_snapshot = None;
-                    format!("Code action failed: {error}")
+                    self.status = format!("Code action failed: {error}");
                 }
-            };
+            }
         }
         if let Some(result) = self.lsp.take_document_symbols() {
             match result {
@@ -290,7 +323,10 @@ impl eframe::App for EditorApp {
             || self.v03.health_open
             || self.v03.templates_open
             || self.v03.bookmark_panel_open
-            || self.v03.search_editor.open;
+            || self.v03.search_editor.open
+            || self.v04.edit_preview.is_some()
+            || self.v04.hierarchy.open
+            || self.v04.language_status_open;
         if !modal_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
             if self.explorer.has_keyboard_focus(&ctx) {
                 if let Some(id) = self.editor_widget_id {
@@ -974,7 +1010,7 @@ impl eframe::App for EditorApp {
                         &self.palette,
                     )
                     .on_hover_text(format!(
-                        "{}{}{}\n{}: completion\n{}: hover\n{}: definition\n{}: signature help\n{}: rename symbol\n{}: find references",
+                        "{}{}{}\n{}: completion\n{}: hover\n{}: definition\n{}: signature help\n{}: rename symbol\n{}: find references\nClick to open language server setup",
                         self.lsp.status,
                         self.lsp.error_detail().map(|error| format!("\nError: {error}")).unwrap_or_default(),
                         self.lsp.server_log_tail().map(|log| format!("\nLast log: {log}")).unwrap_or_default(),
@@ -988,6 +1024,22 @@ impl eframe::App for EditorApp {
                     .clicked()
                     {
                         self.lsp_setup_open = true;
+                    }
+                    if status_window_width >= 980.0
+                        && status_bar_button(
+                            ui,
+                            "Language",
+                            StatusBarIcon::Dot(lsp_color),
+                            None,
+                            true,
+                            &self.palette,
+                        )
+                        .on_hover_text(
+                            "Language status center\nCapabilities, progress, logs, trace, workspace folders, configuration, and managed server install",
+                        )
+                        .clicked()
+                    {
+                        self.v04.language_status_open = true;
                     }
                     if self.lsp.state == LspStatus::Error && status_window_width >= 900.0 {
                         let error_label = self
@@ -1244,6 +1296,15 @@ impl eframe::App for EditorApp {
         }
         if self.lsp_setup_open {
             self.show_lsp_setup(&ctx);
+        }
+        if self.v04.language_status_open {
+            self.show_language_status(&ctx);
+        }
+        if self.v04.edit_preview.is_some() {
+            self.show_edit_preview(&ctx);
+        }
+        if self.v04.hierarchy.open {
+            self.show_hierarchy(&ctx);
         }
     }
 }

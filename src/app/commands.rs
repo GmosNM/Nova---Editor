@@ -40,6 +40,9 @@ pub(super) enum Action {
     Settings,
     Terminal,
     Format,
+    FormatSelection,
+    FixAll,
+    RefactorExtract,
     OrganizeImports,
     AutoImport,
     QuickFix,
@@ -126,6 +129,14 @@ pub(super) enum Action {
     ToggleExplorerHiddenFiles,
     UndoWorkspaceReplace,
     RebuildIndex,
+    NextProblem,
+    PreviousProblem,
+    CopyDiagnostic,
+    ClearDiagnostics,
+    LanguageStatus,
+    CallHierarchy,
+    TypeHierarchy,
+    RestartLanguageServer,
 }
 
 #[derive(Clone, Copy)]
@@ -168,6 +179,9 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "settings", label: "Editor: Settings", default_shortcut: "", scope: Global, action: Action::Settings },
         CommandDef { id: "terminal", label: "Terminal: Toggle", default_shortcut: "Ctrl+`", scope: Global, action: Action::Terminal },
         CommandDef { id: "format_document", label: "Language: Format document", default_shortcut: "Alt+Shift+F", scope: Editor, action: Action::Format },
+        CommandDef { id: "format_selection", label: "Language: Format selection", default_shortcut: "", scope: Editor, action: Action::FormatSelection },
+        CommandDef { id: "fix_all", label: "Language: Fix all (source action)", default_shortcut: "", scope: Editor, action: Action::FixAll },
+        CommandDef { id: "refactor_extract", label: "Language: Refactor extract (source action)", default_shortcut: "", scope: Editor, action: Action::RefactorExtract },
         CommandDef { id: "organize_imports", label: "Language: Organize imports", default_shortcut: "", scope: Editor, action: Action::OrganizeImports },
         CommandDef { id: "auto_import", label: "Language: Auto import (quick fixes)", default_shortcut: "", scope: Editor, action: Action::AutoImport },
         CommandDef { id: "quick_fix", label: "Language: Quick fix", default_shortcut: "Ctrl+.", scope: Editor, action: Action::QuickFix },
@@ -256,6 +270,14 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "toggle_explorer_hidden_files", label: "Explorer: Toggle hidden files", default_shortcut: "", scope: Global, action: Action::ToggleExplorerHiddenFiles },
         CommandDef { id: "undo_workspace_replace", label: "Search: Undo last workspace replace", default_shortcut: "", scope: Global, action: Action::UndoWorkspaceReplace },
         CommandDef { id: "rebuild_workspace_index", label: "Workspace: Rebuild symbol index", default_shortcut: "", scope: Global, action: Action::RebuildIndex },
+        CommandDef { id: "next_problem", label: "View: Next problem", default_shortcut: "F8", scope: Global, action: Action::NextProblem },
+        CommandDef { id: "previous_problem", label: "View: Previous problem", default_shortcut: "Shift+F8", scope: Global, action: Action::PreviousProblem },
+        CommandDef { id: "copy_diagnostic", label: "View: Copy diagnostic at cursor", default_shortcut: "", scope: Editor, action: Action::CopyDiagnostic },
+        CommandDef { id: "clear_diagnostics", label: "View: Clear All Diagnostics", default_shortcut: "", scope: Global, action: Action::ClearDiagnostics },
+        CommandDef { id: "language_status", label: "Language: Show language status center", default_shortcut: "", scope: Global, action: Action::LanguageStatus },
+        CommandDef { id: "call_hierarchy", label: "Language: Show call hierarchy", default_shortcut: "", scope: Editor, action: Action::CallHierarchy },
+        CommandDef { id: "type_hierarchy", label: "Language: Show type hierarchy", default_shortcut: "", scope: Editor, action: Action::TypeHierarchy },
+        CommandDef { id: "restart_language_server", label: "Language: Restart language server", default_shortcut: "", scope: Global, action: Action::RestartLanguageServer },
     ];
     for &(label, kind) in CaseTransform::ALL {
         let id = match kind {
@@ -723,6 +745,11 @@ impl EditorApp {
                 }
                 Action::Terminal => self.toggle_terminal(),
                 Action::Format => self.request_editor_action(true),
+                Action::FormatSelection => self.format_selection(),
+                Action::FixAll => self.request_source_action_kind("source.fixAll", "Fix all"),
+                Action::RefactorExtract => {
+                    self.request_source_action_kind("refactor.extract", "Refactor extract")
+                }
                 Action::OrganizeImports => self.request_organize_imports(),
                 Action::AutoImport | Action::QuickFix => self.request_editor_action(false),
                 Action::Rename => self.open_rename(),
@@ -873,6 +900,45 @@ impl EditorApp {
                     self.rebuild_index_async();
                     self.status = "Rebuilding workspace symbol index...".to_owned();
                 }
+                Action::NextProblem => self.jump_problem(true, true),
+                Action::PreviousProblem => self.jump_problem(false, true),
+                Action::CopyDiagnostic => {
+                    let Some(path) = self.file.clone() else {
+                        self.status = "No diagnostic at cursor".to_owned();
+                        return;
+                    };
+                    let diagnostic = self
+                        .lsp
+                        .diagnostics_for_path(&path)
+                        .into_iter()
+                        .filter(|diagnostic| !self.diagnostic_is_ignored(diagnostic))
+                        .min_by_key(|diagnostic| {
+                            let row = self.row as u32;
+                            let col = self.col as u32;
+                            (
+                                diagnostic.line.abs_diff(row),
+                                diagnostic.start.abs_diff(col),
+                            )
+                        });
+                    if let Some(diagnostic) = diagnostic {
+                        let text = self.diagnostic_clipboard_text(Some(&path), &diagnostic);
+                        ctx.copy_text(text);
+                        self.status = "Copied diagnostic to clipboard".to_owned();
+                    } else {
+                        self.status = "No diagnostic at cursor".to_owned();
+                    }
+                }
+                Action::ClearDiagnostics => self.clear_workspace_diagnostics(),
+                Action::LanguageStatus => {
+                    self.v04.language_status_open = true;
+                }
+                Action::CallHierarchy => {
+                    self.request_hierarchy(v04::HierarchyKind::Call);
+                }
+                Action::TypeHierarchy => {
+                    self.request_hierarchy(v04::HierarchyKind::Type);
+                }
+                Action::RestartLanguageServer => self.restart_language_server(),
             }
         }
 
@@ -909,6 +975,7 @@ impl EditorApp {
                 definition.action,
                 Action::Find
                     | Action::Format
+                    | Action::FormatSelection
                     | Action::QuickFix
                     | Action::Rename
                     | Action::References

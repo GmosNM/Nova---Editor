@@ -648,11 +648,13 @@ impl EditorApp {
         let (start, end) = self.selected_line_range();
         let anchor = self.selection_anchor;
         let indent_size = self.config.indent_size.clamp(1, 8);
-        let indent = " ".repeat(indent_size);
+        let profile = language::profile_for_path(self.file.as_deref());
+        let indent = profile.indent_unit(indent_size);
+        let indent_width = indent.chars().count();
         let current_delta = if dedent {
             dedent_width(&self.lines[self.row], indent_size)
         } else {
-            indent_size
+            indent_width
         };
         let removals = (start..=end)
             .map(|row| {
@@ -678,7 +680,7 @@ impl EditorApp {
         self.col = if dedent {
             self.col.saturating_sub(current_delta)
         } else {
-            self.col + indent_size
+            self.col + indent_width
         };
         self.selection_anchor = anchor.map(|position| {
             let delta = if dedent {
@@ -688,7 +690,7 @@ impl EditorApp {
                     0
                 }
             } else if (start..=end).contains(&position.row) {
-                indent_size
+                indent_width
             } else {
                 0
             };
@@ -762,14 +764,8 @@ impl EditorApp {
             && self.selection_range().is_none()
         {
             let ch = text.chars().next().unwrap();
-            let closing = match ch {
-                '(' => Some(')'),
-                '[' => Some(']'),
-                '{' => Some('}'),
-                '"' => Some('"'),
-                '\'' => Some('\''),
-                _ => None,
-            };
+            let profile = language::profile_for_path(self.file.as_deref());
+            let closing = profile.closing_for(ch);
             if let Some(closing) = closing {
                 self.record_undo();
                 let index = self.byte_index(self.row, self.col);
@@ -780,7 +776,7 @@ impl EditorApp {
                 self.changed();
                 return;
             }
-            if matches!(ch, ')' | ']' | '}') {
+            if matches!(ch, ')' | ']' | '}') && profile.is_closing(ch) {
                 let current = self.byte_index(self.row, self.col);
                 if self.lines[self.row][current..].starts_with(ch) {
                     self.col += 1;
@@ -811,10 +807,11 @@ impl EditorApp {
             .take_while(|ch| *ch == ' ' || *ch == '\t')
             .collect();
         let index = self.byte_index(self.row, self.col);
-        let opens_block = self.lines[self.row][..index].ends_with('{');
-        let closes_block = self.lines[self.row][index..].starts_with('}');
+        let profile = language::profile_for_path(self.file.as_deref());
+        let (opens_block, closes_block) =
+            profile.newline_indent(&self.lines[self.row][..index], &self.lines[self.row][index..]);
         let mut indent = base_indent.clone();
-        let indent_unit = " ".repeat(self.config.indent_size.clamp(1, 8));
+        let indent_unit = profile.indent_unit(self.config.indent_size);
         if opens_block {
             indent.push_str(&indent_unit);
         }
@@ -1095,13 +1092,14 @@ impl EditorApp {
     }
 
     pub(super) fn move_word(&mut self, forward: bool) {
+        let profile = language::profile_for_path(self.file.as_deref());
         let chars: Vec<char> = self.lines[self.row].chars().collect();
         if forward {
             let mut index = self.col;
-            while index < chars.len() && is_word_char(chars[index]) {
+            while index < chars.len() && profile.is_word_char(chars[index]) {
                 index += 1;
             }
-            while index < chars.len() && !is_word_char(chars[index]) {
+            while index < chars.len() && !profile.is_word_char(chars[index]) {
                 index += 1;
             }
             if index >= chars.len() && self.row + 1 < self.lines.len() {
@@ -1112,10 +1110,10 @@ impl EditorApp {
             }
         } else {
             let mut index = self.col.saturating_sub(1);
-            while index > 0 && !is_word_char(chars[index]) {
+            while index > 0 && !profile.is_word_char(chars[index]) {
                 index -= 1;
             }
-            while index > 0 && is_word_char(chars[index - 1]) {
+            while index > 0 && profile.is_word_char(chars[index - 1]) {
                 index -= 1;
             }
             self.col = index;

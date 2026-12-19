@@ -599,6 +599,7 @@ impl EditorApp {
                     let tab_size = self.config.indent_size.clamp(1, 16) as u32;
                     if self.lsp.request_format_with_tab_size(tab_size) {
                         self.format_on_save_pending = Some(path.clone());
+                        self.v04.format_purpose = v04::FormatPurpose::Save;
                         self.status = format!("Saved {} (formatting...)", path.display());
                     } else {
                         self.action_snapshot = None;

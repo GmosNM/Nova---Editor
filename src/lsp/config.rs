@@ -13,6 +13,13 @@ pub struct LspConfiguration {
     pub type_checking_mode: TypeCheckingMode,
     pub extra_paths: Vec<PathBuf>,
     pub server_settings: BTreeMap<String, Value>,
+    pub preferred_servers: BTreeMap<String, String>,
+}
+
+impl LspConfiguration {
+    pub fn preferred_server(&self, language: &str) -> Option<&str> {
+        self.preferred_servers.get(language).map(String::as_str)
+    }
 }
 
 pub fn resolve_lsp_configuration(
@@ -25,12 +32,36 @@ pub fn resolve_lsp_configuration(
         .and_then(|path| {
             resolve_python_environment(workspace_root, Some(path), &config.python.interpreter)
         });
+    let server_settings = parse_server_settings(&config.lsp.server_settings);
+    let preferred_servers = parse_preferred_servers(&server_settings);
     LspConfiguration {
         python_environment,
         type_checking_mode: config.lsp.type_checking_mode,
         extra_paths: parse_extra_paths(workspace_root, &config.lsp.extra_paths),
-        server_settings: parse_server_settings(&config.lsp.server_settings),
+        server_settings,
+        preferred_servers,
     }
+}
+
+fn parse_preferred_servers(settings: &BTreeMap<String, Value>) -> BTreeMap<String, String> {
+    let source = settings
+        .get("preferredServers")
+        .or_else(|| {
+            settings
+                .get("nova")
+                .and_then(|nova| nova.get("preferredServers"))
+        });
+    let mut preferred = BTreeMap::new();
+    if let Some(entries) = source.and_then(Value::as_object) {
+        for (language, server) in entries {
+            if let Some(server) = server.as_str()
+                && !server.trim().is_empty()
+            {
+                preferred.insert(language.to_ascii_lowercase(), server.trim().to_owned());
+            }
+        }
+    }
+    preferred
 }
 
 fn parse_extra_paths(workspace_root: Option<&Path>, text: &str) -> Vec<PathBuf> {

@@ -36,7 +36,10 @@ mod feature_tests;
 mod v02_tests;
 #[cfg(test)]
 mod v03_tests;
+#[cfg(test)]
+mod v04_tests;
 mod v03;
+mod v04;
 
 use self::editing::clamp_document_cursor;
 use self::editing_tools::{ActiveSnippet, SelectionSnapshot};
@@ -82,7 +85,7 @@ use windows_sys::Win32::UI::{
     WindowsAndMessaging::{MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW},
 };
 
-use crate::{lsp, markdown, search, settings, syntax, tabs, terminal, workspace};
+use crate::{language, lsp, markdown, search, settings, syntax, tabs, terminal, workspace};
 
 use lsp::{Diagnostic, LspClient, LspStatus, Position as LspPosition};
 use search::SearchState;
@@ -518,6 +521,7 @@ struct EditorApp {
     ai_chat: ai::AiChatState,
     lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge,
     v03: v03::V03State,
+    v04: v04::V04State,
 }
 
 impl Deref for EditorApp {
@@ -717,6 +721,7 @@ impl EditorApp {
             ai_chat: ai::AiChatState::default(),
             lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge::default(),
             v03: v03::V03State::default(),
+            v04: v04::V04State::default(),
         }
     }
 
@@ -1285,8 +1290,14 @@ impl EditorApp {
 }
 
 fn workspace_relative_label(roots: &[PathBuf], path: &Path) -> String {
+    let canonical_path = fs::canonicalize(path).ok();
     for root in roots {
-        if let Ok(relative) = path.strip_prefix(root) {
+        let relative = path.strip_prefix(root).ok().or_else(|| {
+            canonical_path
+                .as_deref()
+                .and_then(|canonical| canonical.strip_prefix(root).ok())
+        });
+        if let Some(relative) = relative {
             if roots.len() > 1 {
                 let prefix = root
                     .file_name()

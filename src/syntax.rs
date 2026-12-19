@@ -64,6 +64,36 @@ pub(super) fn syntax_cache_path(workspace: Option<&Path>, key: &str) -> Option<P
     )
 }
 
+const HIGHLIGHT_NAMES: &[&str] = &[
+    "attribute",
+    "boolean",
+    "comment",
+    "constant",
+    "function",
+    "keyword",
+    "number",
+    "operator",
+    "punctuation",
+    "string",
+    "type",
+    "variable",
+    "property",
+    "field",
+    "parameter",
+    "label",
+    "special",
+    "storageclass",
+    "conditional",
+    "delimiter",
+    "embedded",
+    "escape",
+    "namespace",
+    "module",
+    "constructor",
+    "tag",
+    "float",
+];
+
 pub struct SyntaxHighlighter {
     pack: Pack,
     configurations: HashMap<String, HighlightConfiguration>,
@@ -89,20 +119,7 @@ impl SyntaxHighlighter {
         let Some(language) = path.and_then(language_for_path) else {
             return Ok(Vec::new());
         };
-        if !matches!(
-            language.as_str(),
-            "rust"
-                | "python"
-                | "javascript"
-                | "typescript"
-                | "tsx"
-                | "go"
-                | "c"
-                | "cpp"
-                | "java"
-                | "csharp"
-        ) || !self.pack.has_parser(&language)
-        {
+        if !self.pack.has_parser(&language) {
             return Ok(Vec::new());
         }
         let mut parser = self
@@ -116,20 +133,24 @@ impl SyntaxHighlighter {
         let mut pending = vec![tree.root_node()];
         let mut folds = Vec::new();
         while let Some(node) = pending.pop() {
-            if matches!(
-                node.kind().as_str(),
-                "function_item"
-                    | "function_definition"
-                    | "function_declaration"
-                    | "function_expression"
-                    | "method_definition"
-                    | "method_declaration"
-                    | "constructor_declaration"
-                    | "arrow_function"
-            ) && let Some(body) = node.child_by_field_name("body")
-            {
+            let kind = node.kind();
+            if kind.contains("function") || kind.contains("method") {
+                let body = node.child_by_field_name("body").or_else(|| {
+                    let count = node.named_child_count();
+                    (count > 0)
+                        .then(|| node.named_child((count - 1) as u32))
+                        .flatten()
+                });
+                let Some(_body) = body else {
+                    for index in 0..node.named_child_count() {
+                        if let Some(child) = node.named_child(index as u32) {
+                            pending.push(child);
+                        }
+                    }
+                    continue;
+                };
                 let start = node.start_position().row;
-                let position = body.end_position();
+                let position = node.end_position();
                 let mut end = if position.column == 0 {
                     position.row.saturating_sub(1)
                 } else {
@@ -176,41 +197,163 @@ impl SyntaxHighlighter {
         }
 
         self.configure_language(&language_name)?;
-        let configuration = self
-            .configurations
+        let mut pending = vec![language_name.to_owned()];
+        let mut prewarmed = vec![language_name.to_owned()];
+        while let Some(language) = pending.pop() {
+            for candidate in injection_candidates(&language) {
+                let resolved = resolve_injection_language(candidate).to_owned();
+                if !prewarmed.contains(&resolved) {
+                    prewarmed.push(resolved.clone());
+                    pending.push(resolved);
+                }
+            }
+        }
+        for language in prewarmed {
+            if !self.configurations.contains_key(&language) {
+                let _ = self.configure_language(&language);
+            }
+        }
+        let mut byte_spans = {
+            let Self {
+                configurations,
+                highlighter,
+                ..
+            } = self;
+            let configuration = configurations
+                .get(language_name)
+                .ok_or_else(|| format!("No Tree-sitter configuration for {language_name}"))?;
+            let events = highlighter
+                .highlight(
+                    configuration,
+                    source.as_bytes(),
+                    None,
+                    None,
+                    |requested| {
+                        let name = resolve_injection_language(requested);
+                        configurations
+                            .get(name)
+                            .or_else(|| configurations.get(requested))
+                    },
+                )
+                .map_err(|error| format!("Could not highlight {language_name}: {error}"))?;
+
+            let mut active_highlights = Vec::new();
+            let mut spans = Vec::new();
+            for event in events {
+                match event
+                    .map_err(|error| format!("Could not highlight {language_name}: {error}"))?
+                {
+                    HighlightEvent::HighlightStart(highlight) => {
+                        active_highlights.push(highlight.0);
+                    }
+                    HighlightEvent::HighlightEnd => {
+                        if active_highlights.pop().is_none() {
+                            return Err(
+                                "Tree-sitter returned an unmatched highlight end".to_owned()
+                            );
+                        }
+                    }
+                    HighlightEvent::Source { start, end } => {
+                        if let Some(index) = active_highlights.last() {
+                            let name = HIGHLIGHT_NAMES.get(*index).ok_or_else(|| {
+                                "Tree-sitter returned an unknown highlight".to_owned()
+                            })?;
+                            if let Some(kind) = kind_for_capture(name) {
+                                spans.push((start, end, kind));
+                            }
+                        }
+                    }
+                }
+            }
+            spans
+        };
+        self.append_embedded_spans(&language_name, source, &mut byte_spans);
+
+        Ok(split_spans_by_line(source, &byte_spans))
+    }
+
+    fn append_embedded_spans(
+        &mut self,
+        language_name: &str,
+        source: &str,
+        byte_spans: &mut Vec<(usize, usize, HighlightKind)>,
+    ) {
+        if !matches!(language_name, "yaml" | "yml") {
+            return;
+        }
+        let mut line_start = 0usize;
+        for line in source.split('\n') {
+            let trimmed = line.trim_start();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                let indent = line.len() - trimmed.len();
+                let candidate = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                    Some((indent, trimmed.trim_end()))
+                } else if let Some(colon) = line.find(':') {
+                    let rest = &line[colon + 1..];
+                    let rest_trimmed = rest.trim_start();
+                    if rest_trimmed.starts_with('{') || rest_trimmed.starts_with('[') {
+                        Some((colon + 1 + (rest.len() - rest_trimmed.len()), rest_trimmed.trim_end()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((offset, snippet)) = candidate
+                    && serde_json::from_str::<serde_json::Value>(snippet).is_ok()
+                    && let Ok(spans) = self.highlight_snippet_spans("json", snippet)
+                {
+                    let base = line_start + offset;
+                    for (start, end, kind) in spans {
+                        byte_spans.push((base + start, base + end, kind));
+                    }
+                }
+            }
+            line_start += line.len() + 1;
+        }
+    }
+
+    fn highlight_snippet_spans(
+        &mut self,
+        language_name: &str,
+        snippet: &str,
+    ) -> Result<Vec<(usize, usize, HighlightKind)>, String> {
+        if !self.pack.has_parser(language_name) {
+            return Ok(Vec::new());
+        }
+        self.configure_language(language_name)?;
+        let Self {
+            configurations,
+            highlighter,
+            ..
+        } = self;
+        let configuration = configurations
             .get(language_name)
             .ok_or_else(|| format!("No Tree-sitter configuration for {language_name}"))?;
-        let events = self
-            .highlighter
-            .highlight(configuration, source.as_bytes(), None, None, |_| None)
+        let events = highlighter
+            .highlight(configuration, snippet.as_bytes(), None, None, |_| None)
             .map_err(|error| format!("Could not highlight {language_name}: {error}"))?;
-
         let mut active_highlights = Vec::new();
-        let mut byte_spans = Vec::new();
+        let mut spans = Vec::new();
         for event in events {
             match event.map_err(|error| format!("Could not highlight {language_name}: {error}"))? {
                 HighlightEvent::HighlightStart(highlight) => {
                     active_highlights.push(highlight.0);
                 }
                 HighlightEvent::HighlightEnd => {
-                    if active_highlights.pop().is_none() {
-                        return Err("Tree-sitter returned an unmatched highlight end".to_owned());
-                    }
+                    active_highlights.pop();
                 }
                 HighlightEvent::Source { start, end } => {
-                    if let Some(index) = active_highlights.last() {
-                        let name = configuration.names().get(*index).ok_or_else(|| {
-                            "Tree-sitter returned an unknown highlight".to_owned()
-                        })?;
-                        if let Some(kind) = kind_for_capture(name) {
-                            byte_spans.push((start, end, kind));
-                        }
+                    if let Some(index) = active_highlights.last()
+                        && let Some(name) = HIGHLIGHT_NAMES.get(*index)
+                        && let Some(kind) = kind_for_capture(name)
+                    {
+                        spans.push((start, end, kind));
                     }
                 }
             }
         }
-
-        Ok(split_spans_by_line(source, &byte_spans))
+        Ok(spans)
     }
 
     fn configure_language(&mut self, language_name: &str) -> Result<(), String> {
@@ -227,14 +370,24 @@ impl SyntaxHighlighter {
         let injections = get_injections_query(language_name).unwrap_or("");
         let locals = get_locals_query(language_name).unwrap_or("");
         let mut configuration =
-            HighlightConfiguration::new(language, language_name, query, injections, locals)
-                .map_err(|error| format!("Invalid {language_name} highlight query: {error}"))?;
-        let names: Vec<String> = configuration
-            .names()
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect();
-        configuration.configure(&names);
+            match HighlightConfiguration::new(
+                language.clone(),
+                language_name,
+                query,
+                injections,
+                locals,
+            ) {
+                Ok(configuration) => configuration,
+                Err(_) => HighlightConfiguration::new(
+                    language,
+                    language_name,
+                    query,
+                    "",
+                    locals,
+                )
+                .map_err(|error| format!("Invalid {language_name} highlight query: {error}"))?,
+            };
+        configuration.configure(HIGHLIGHT_NAMES);
         self.configurations
             .insert(language_name.to_owned(), configuration);
         Ok(())
@@ -242,22 +395,94 @@ impl SyntaxHighlighter {
 }
 
 pub fn language_for_path(path: &Path) -> Option<String> {
-    detect_language_from_path(&path.to_string_lossy()).map(str::to_owned)
+    detect_language_from_path(&path.to_string_lossy())
+        .map(str::to_owned)
+        .or_else(|| {
+            crate::language::profile_for_path(Some(path))
+                .id
+                .ne("plaintext")
+                .then(|| crate::language::profile_for_path(Some(path)).id.to_owned())
+        })
+}
+
+fn resolve_injection_language(requested: &str) -> &str {
+    let lower = requested.to_ascii_lowercase();
+    match lower.as_str() {
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "ts" | "typescript" => "typescript",
+        "tsx" => "tsx",
+        "py" | "python3" => "python",
+        "rs" => "rust",
+        "sh" | "shell" | "zsh" | "bash" => "bash",
+        "yml" | "yaml" => "yaml",
+        "md" | "markdown" => "markdown",
+        "mdx" => "markdown_inline",
+        "c++" | "cxx" | "cc" | "cpp" => "cpp",
+        "cs" | "c#" | "c_sharp" | "csharp" => "csharp",
+        "golang" => "go",
+        "ps1" | "powershell" | "pwsh" => "powershell",
+        "jsonc" => "json",
+        "htm" | "html" => "html",
+        "postgres" | "postgresql" | "mysql" | "sqlite" | "sql" => "sql",
+        "rb" | "ruby" => "ruby",
+        _ => requested,
+    }
+}
+
+fn injection_candidates(language_name: &str) -> &'static [&'static str] {
+    match language_name {
+        "markdown" => &[
+            "markdown_inline",
+            "html",
+            "yaml",
+            "toml",
+            "json",
+            "rust",
+            "python",
+            "javascript",
+            "typescript",
+            "tsx",
+            "css",
+            "bash",
+            "sql",
+            "go",
+            "c",
+            "cpp",
+            "csharp",
+            "java",
+            "powershell",
+            "ruby",
+            "markdown_inline",
+            "latex",
+            "regex",
+            "jsdoc",
+        ],
+        "html" => &["javascript", "css", "typescript", "tsx"],
+        "javascript" | "jsx" | "typescript" | "tsx" => {
+            &["regex", "jsdoc", "css", "html", "json", "typescript", "tsx"]
+        }
+        "markdown_inline" => &["html", "latex"],
+        _ => &[],
+    }
 }
 
 fn kind_for_capture(name: &str) -> Option<HighlightKind> {
+    if name.starts_with("text.") {
+        return None;
+    }
     match name.split('.').next()? {
         "attribute" => Some(HighlightKind::Attribute),
         "boolean" => Some(HighlightKind::Boolean),
         "comment" => Some(HighlightKind::Comment),
-        "constant" => Some(HighlightKind::Constant),
+        "constant" | "label" | "special" => Some(HighlightKind::Constant),
         "function" => Some(HighlightKind::Function),
-        "keyword" => Some(HighlightKind::Keyword),
-        "number" => Some(HighlightKind::Number),
+        "keyword" | "storageclass" | "conditional" => Some(HighlightKind::Keyword),
+        "number" | "float" => Some(HighlightKind::Number),
         "operator" => Some(HighlightKind::Operator),
-        "punctuation" => Some(HighlightKind::Punctuation),
-        "string" => Some(HighlightKind::String),
-        "type" | "constructor" | "tag" => Some(HighlightKind::Type),
+        "punctuation" | "delimiter" | "embedded" => Some(HighlightKind::Punctuation),
+        "string" | "escape" => Some(HighlightKind::String),
+        "variable" | "property" | "field" | "parameter" => Some(HighlightKind::Attribute),
+        "type" | "constructor" | "tag" | "namespace" | "module" => Some(HighlightKind::Type),
         _ => None,
     }
 }
@@ -459,6 +684,77 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn embedded_languages_highlight_markdown_fences_html_and_yaml_json() {
+        let mut highlighter = SyntaxHighlighter::default();
+        let markdown = "# Title\n\n```rust\nfn main() {\n    let answer = 42;\n}\n```\n";
+        let spans = highlighter
+            .highlight_path(Some(Path::new("README.md")), markdown)
+            .expect("highlight markdown");
+        assert!(
+            spans[3]
+                .iter()
+                .any(|span| span.kind == HighlightKind::Keyword),
+            "Rust fence keyword should be highlighted: {:?}",
+            spans[3]
+        );
+        assert!(
+            spans[4]
+                .iter()
+                .any(|span| span.kind == HighlightKind::Constant),
+            "Rust fence literal should be highlighted: {:?}",
+            spans[4]
+        );
+
+        let html = "<style>\nbody { color: red; }\n</style>\n<script>\nconst answer = 42;\n</script>\n";
+        let spans = highlighter
+            .highlight_path(Some(Path::new("index.html")), html)
+            .expect("highlight html");
+        assert!(
+            spans[1].iter().any(|span| span.kind == HighlightKind::Attribute),
+            "CSS property inside <style> should be highlighted: {:?}",
+            spans[1]
+        );
+        assert!(
+            spans[4]
+                .iter()
+                .any(|span| span.kind == HighlightKind::Keyword),
+            "JavaScript keyword inside <script> should be highlighted: {:?}",
+            spans[4]
+        );
+
+        let yaml = "payload: {\"ready\": true, \"count\": 3}\nblock: |\n  {\"nested\": [1, 2]}\n";
+        let spans = highlighter
+            .highlight_path(Some(Path::new("config.yaml")), yaml)
+            .expect("highlight yaml");
+        assert!(
+            spans[2]
+                .iter()
+                .any(|span| span.kind == HighlightKind::Number),
+            "JSON inside a YAML block scalar should be highlighted: {:?}",
+            spans[2]
+        );
+        assert!(
+            spans[0]
+                .iter()
+                .any(|span| span.kind == HighlightKind::Constant),
+            "JSON boolean inside a YAML flow value should be highlighted: {:?}",
+            spans[0]
+        );
+    }
+
+    #[test]
+    fn function_folding_covers_additional_function_bearing_languages() {
+        let highlighter = SyntaxHighlighter::default();
+        let powershell = "function Greet {\n    Write-Host 'hi'\n}\n";
+        assert_eq!(
+            highlighter
+                .function_folds(Some(Path::new("script.ps1")), powershell)
+                .unwrap(),
+            [(0, 2)]
+        );
     }
 
     #[test]

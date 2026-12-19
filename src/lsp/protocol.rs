@@ -31,6 +31,96 @@ pub(super) fn document_change_message(uri: &str, version: i32, text: &str) -> Va
     })
 }
 
+fn position_at_char_offset(text: &str, offset: usize) -> Position {
+    let mut line = 0_u32;
+    let mut character = 0_u32;
+    for (index, ch) in text.chars().enumerate() {
+        if index >= offset {
+            break;
+        }
+        if ch == '\n' {
+            line = line.saturating_add(1);
+            character = 0;
+        } else {
+            character = character.saturating_add(ch.len_utf16() as u32);
+        }
+    }
+    Position { line, character }
+}
+
+fn byte_index_at_char_offset(text: &str, offset: usize) -> usize {
+    text.char_indices()
+        .nth(offset)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len())
+}
+
+pub(super) fn incremental_content_change(previous: &str, next: &str) -> Value {
+    let previous_chars: Vec<char> = previous.chars().collect();
+    let next_chars: Vec<char> = next.chars().collect();
+    let mut prefix = 0_usize;
+    while prefix < previous_chars.len()
+        && prefix < next_chars.len()
+        && previous_chars[prefix] == next_chars[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0_usize;
+    while suffix < previous_chars.len().saturating_sub(prefix)
+        && suffix < next_chars.len().saturating_sub(prefix)
+        && previous_chars[previous_chars.len() - 1 - suffix]
+            == next_chars[next_chars.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let previous_end = previous_chars.len().saturating_sub(suffix);
+    let next_start_byte = byte_index_at_char_offset(next, prefix);
+    let next_end_byte = byte_index_at_char_offset(next, next_chars.len().saturating_sub(suffix));
+    let inserted = next[next_start_byte..next_end_byte].to_owned();
+    let range = if previous_end == previous_chars.len() {
+        json!({
+            "start": position_json(position_at_char_offset(previous, prefix)),
+            "end": position_json(position_at_char_offset(previous, previous_end))
+        })
+    } else {
+        json!({
+            "start": position_json(position_at_char_offset(previous, prefix)),
+            "end": position_json(position_at_char_offset(previous, previous_end))
+        })
+    };
+    json!({"range": range, "text": inserted})
+}
+
+fn position_json(position: Position) -> Value {
+    json!({"line": position.line, "character": position.character})
+}
+
+pub(super) fn document_incremental_change_message(
+    uri: &str,
+    version: i32,
+    previous: &str,
+    next: &str,
+) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": {"uri": uri, "version": version},
+            "contentChanges": [incremental_content_change(previous, next)]
+        }
+    })
+}
+
+pub(super) fn semantic_tokens_range(uri: &str, end_line: u32) -> Value {
+    json!({
+        "textDocument": {"uri": uri},
+        "range": {
+            "start": {"line": 0, "character": 0},
+            "end": {"line": end_line, "character": 0}
+        }
+    })
+}
+
 pub(super) fn document_close_message(uri: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -129,16 +219,36 @@ pub(super) fn handle_server_message(
     message: &Value,
     stdin: &mut impl Write,
     events: &impl EventSink,
+    uri: &str,
+    pending: &HashMap<u64, PendingRequest>,
+    configuration: &LspConfiguration,
+) {
+    handle_server_message_with_folders(
+        message,
+        stdin,
+        events,
+        uri,
+        pending,
+        configuration,
+        Value::Null,
+    );
+}
+
+pub(super) fn handle_server_message_with_folders(
+    message: &Value,
+    stdin: &mut impl Write,
+    events: &impl EventSink,
     _uri: &str,
     _pending: &HashMap<u64, PendingRequest>,
     configuration: &LspConfiguration,
+    workspace_folders: Value,
 ) {
     if let Some(method) = message.get("method").and_then(Value::as_str) {
         if let Some(id) = message.get("id") {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
             let result = match method {
                 "workspace/configuration" => configuration_result(&params, configuration),
-                "workspace/workspaceFolders" => Value::Null,
+                "workspace/workspaceFolders" => workspace_folders,
                 "client/registerCapability"
                 | "client/unregisterCapability"
                 | "window/workDoneProgress/create"
@@ -173,8 +283,330 @@ pub(super) fn handle_server_message(
                 version,
                 items,
             });
+        } else if method == "$/progress" {
+            let token = match &message["params"]["token"] {
+                Value::String(token) => token.clone(),
+                Value::Number(token) => token.to_string(),
+                _ => return,
+            };
+            let value = &message["params"]["value"];
+            let kind = value.get("kind").and_then(Value::as_str).map(str::to_owned);
+            let done = kind.as_deref() == Some("end");
+            let _ = events.send(ClientEvent::Progress {
+                token,
+                kind,
+                title: value.get("title").and_then(Value::as_str).map(str::to_owned),
+                message: value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                percentage: value
+                    .get("percentage")
+                    .and_then(Value::as_u64)
+                    .and_then(|percentage| u32::try_from(percentage).ok())
+                    .map(|percentage| percentage.min(100)),
+                cancellable: value.get("cancellable").and_then(Value::as_bool),
+                done,
+            });
+        } else if matches!(method, "window/logMessage" | "window/showMessage") {
+            if let Some(text) = message["params"]["message"].as_str() {
+                let _ = events.send(ClientEvent::Log(format!("server: {text}")));
+            }
         }
     }
+}
+
+pub(super) fn parse_server_capabilities(value: &Value) -> ServerCapabilities {
+    let has_provider = |key: &str| {
+        value.get(key).is_some_and(|provider| match provider {
+            Value::Bool(enabled) => *enabled,
+            Value::Object(_) => true,
+            Value::Null => false,
+            _ => false,
+        })
+    };
+    let mut capabilities = ServerCapabilities {
+        completion: has_provider("completionProvider"),
+        hover: has_provider("hoverProvider"),
+        definition: has_provider("definitionProvider"),
+        references: has_provider("referencesProvider"),
+        rename: has_provider("renameProvider"),
+        document_symbols: has_provider("documentSymbolProvider"),
+        workspace_symbols: has_provider("workspaceSymbolProvider"),
+        code_action: has_provider("codeActionProvider"),
+        formatting: has_provider("documentFormattingProvider"),
+        range_formatting: has_provider("documentRangeFormattingProvider"),
+        on_type_formatting: has_provider("documentOnTypeFormattingProvider"),
+        inlay_hints: has_provider("inlayHintProvider"),
+        signature_help: has_provider("signatureHelpProvider"),
+        semantic_tokens: has_provider("semanticTokensProvider"),
+        code_lens: has_provider("codeLensProvider"),
+        folding_ranges: has_provider("foldingRangeProvider"),
+        document_links: has_provider("documentLinkProvider"),
+        call_hierarchy: has_provider("callHierarchyProvider"),
+        type_hierarchy: has_provider("typeHierarchyProvider"),
+        selection_ranges: has_provider("selectionRangeProvider"),
+        pull_diagnostics: has_provider("diagnosticProvider"),
+        execute_command: has_provider("executeCommandProvider"),
+        workspace_folders: value
+            .get("workspace")
+            .and_then(|workspace| workspace.get("workspaceFolders"))
+            .and_then(|folders| folders.get("supported"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        ..ServerCapabilities::default()
+    };
+    capabilities.code_action_resolve = value
+        .get("codeActionProvider")
+        .and_then(|provider| provider.get("resolveProvider"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    capabilities.incremental_sync = match value.get("textDocumentSync") {
+        Some(Value::Number(kind)) => kind.as_u64() == Some(2),
+        Some(Value::Object(sync)) => sync.get("change").and_then(Value::as_u64) == Some(2),
+        _ => false,
+    };
+    if let Some(legend) = value
+        .get("semanticTokensProvider")
+        .and_then(|provider| provider.get("legend"))
+    {
+        capabilities.semantic_token_types = legend
+            .get("tokenTypes")
+            .and_then(Value::as_array)
+            .map(|types| {
+                types
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        capabilities.semantic_token_modifiers = legend
+            .get("tokenModifiers")
+            .and_then(Value::as_array)
+            .map(|modifiers| {
+                modifiers
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+    capabilities
+}
+
+pub(super) fn parse_semantic_tokens(
+    result: &Value,
+    capabilities: &ServerCapabilities,
+) -> Vec<SemanticToken> {
+    let Some(data) = result.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut tokens = Vec::new();
+    let mut line = 0_u32;
+    let mut start = 0_u32;
+    for chunk in data.chunks_exact(5) {
+        let values: Vec<u32> = chunk
+            .iter()
+            .map(|value| value.as_u64().and_then(|value| u32::try_from(value).ok()))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        if values.len() != 5 {
+            break;
+        }
+        let delta_line = values[0];
+        let delta_start = values[1];
+        if delta_line > 0 {
+            line = line.saturating_add(delta_line);
+            start = delta_start;
+        } else {
+            start = start.saturating_add(delta_start);
+        }
+        let token_type = capabilities
+            .semantic_token_types
+            .get(values[3] as usize)
+            .cloned()
+            .unwrap_or_else(|| format!("token{}", values[3]));
+        let mut modifiers = Vec::new();
+        let modifier_bits = values[4];
+        for (index, modifier) in capabilities.semantic_token_modifiers.iter().enumerate() {
+            if index < 32 && modifier_bits & (1 << index) != 0 {
+                modifiers.push(modifier.clone());
+            }
+        }
+        if values[2] > 0 {
+            tokens.push(SemanticToken {
+                line,
+                start,
+                length: values[2],
+                token_type,
+                modifiers,
+            });
+        }
+    }
+    tokens
+}
+
+pub(super) fn parse_code_lenses(result: &Value) -> Vec<CodeLensItem> {
+    let Some(items) = result.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let range = item.get("range").and_then(parse_range)?;
+            let command = item.get("command");
+            let title = command
+                .and_then(|command| command.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let command = command.and_then(|command| {
+                let name = command.get("command").and_then(Value::as_str)?.to_owned();
+                let arguments = command
+                    .get("arguments")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                Some((name, arguments))
+            });
+            Some(CodeLensItem {
+                line: range.start.line,
+                start: range.start.character,
+                end: range.end.character,
+                title,
+                command,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn parse_folding_ranges(result: &Value) -> Vec<FoldingRangeItem> {
+    let Some(items) = result.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let start_line = item.get("startLine")?.as_u64()? as u32;
+            let end_line = item.get("endLine")?.as_u64()? as u32;
+            Some(FoldingRangeItem {
+                start_line,
+                end_line,
+                kind: item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("region")
+                    .to_owned(),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn parse_document_links(result: &Value) -> Vec<DocumentLinkItem> {
+    let Some(items) = result.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let range = item.get("range").and_then(parse_range)?;
+            Some(DocumentLinkItem {
+                start: range.start,
+                end: range.end,
+                target: item
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                tooltip: item
+                    .get("tooltip")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+fn collect_selection_range(
+    value: &Value,
+    depth: usize,
+    out: &mut Vec<SelectionRangeItem>,
+) {
+    let Some(range) = value.get("range").and_then(parse_range) else {
+        return;
+    };
+    out.push(SelectionRangeItem {
+        start: range.start,
+        end: range.end,
+        depth,
+    });
+    if let Some(parent) = value.get("parent") {
+        collect_selection_range(parent, depth + 1, out);
+    }
+}
+
+pub(super) fn parse_selection_ranges(result: &Value) -> Vec<SelectionRangeItem> {
+    let Some(items) = result.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        collect_selection_range(item, 0, &mut out);
+    }
+    out
+}
+
+fn parse_hierarchy_item(value: &Value) -> Option<HierarchyItem> {
+    let name = value.get("name")?.as_str()?.to_owned();
+    let uri = value.get("uri")?.as_str()?.to_owned();
+    let range = value
+        .get("selectionRange")
+        .or_else(|| value.get("range"))
+        .and_then(parse_range)?;
+    Some(HierarchyItem {
+        name,
+        kind: symbol_kind_label(&value["kind"]),
+        detail: value
+            .get("detail")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        uri,
+        position: range.start,
+        raw: value.clone(),
+    })
+}
+
+pub(super) fn parse_hierarchy_items(result: &Value) -> Result<Vec<HierarchyItem>, String> {
+    if result.is_null() {
+        return Ok(Vec::new());
+    }
+    let items = result
+        .as_array()
+        .ok_or_else(|| "Invalid hierarchy response".to_owned())?;
+    Ok(items.iter().filter_map(parse_hierarchy_item).collect())
+}
+
+pub(super) fn parse_hierarchy_calls(result: &Value) -> Result<Vec<HierarchyCall>, String> {
+    if result.is_null() {
+        return Ok(Vec::new());
+    }
+    let items = result
+        .as_array()
+        .ok_or_else(|| "Invalid call hierarchy response".to_owned())?;
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let from = parse_hierarchy_item(item.get("from")?)?;
+            let from_ranges = item
+                .get("fromRanges")
+                .and_then(Value::as_array)
+                .map(|ranges| ranges.iter().filter_map(parse_range).collect())
+                .unwrap_or_default();
+            Some(HierarchyCall { item: from, from_ranges })
+        })
+        .collect())
 }
 
 pub(super) fn configuration_result(params: &Value, configuration: &LspConfiguration) -> Value {
@@ -393,6 +825,86 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
                 });
             }
             PendingRequest::PullDiagnostics(..) => {}
+            PendingRequest::SemanticTokens(uri, token, version, _) => {
+                let _ = events.send(ClientEvent::SemanticTokens {
+                    uri,
+                    token,
+                    version,
+                    items: Vec::new(),
+                });
+            }
+            PendingRequest::CodeLens(uri, token, version) => {
+                let _ = events.send(ClientEvent::CodeLens {
+                    uri,
+                    token,
+                    version,
+                    items: Vec::new(),
+                });
+            }
+            PendingRequest::FoldingRanges(uri, token, version) => {
+                let _ = events.send(ClientEvent::FoldingRanges {
+                    uri,
+                    token,
+                    version,
+                    items: Vec::new(),
+                });
+            }
+            PendingRequest::DocumentLinks(uri, token, version) => {
+                let _ = events.send(ClientEvent::DocumentLinks {
+                    uri,
+                    token,
+                    version,
+                    items: Vec::new(),
+                });
+            }
+            PendingRequest::SelectionRanges(uri, token, version) => {
+                let _ = events.send(ClientEvent::SelectionRanges {
+                    uri,
+                    token,
+                    version,
+                    items: Vec::new(),
+                });
+            }
+            PendingRequest::CallHierarchyPrepare(uri, token, version) => {
+                let _ = events.send(ClientEvent::CallHierarchyPrepared {
+                    uri,
+                    token,
+                    version,
+                    result: Err(error),
+                });
+            }
+            PendingRequest::CallHierarchyIncoming(uri, token, version) => {
+                let _ = events.send(ClientEvent::CallHierarchyIncoming {
+                    uri,
+                    token,
+                    version,
+                    result: Err(error),
+                });
+            }
+            PendingRequest::TypeHierarchyPrepare(uri, token, version) => {
+                let _ = events.send(ClientEvent::TypeHierarchyPrepared {
+                    uri,
+                    token,
+                    version,
+                    result: Err(error),
+                });
+            }
+            PendingRequest::TypeHierarchySupertypes(uri, token, version) => {
+                let _ = events.send(ClientEvent::TypeHierarchySupertypes {
+                    uri,
+                    token,
+                    version,
+                    result: Err(error),
+                });
+            }
+            PendingRequest::ExecuteCommand(uri, token, version) => {
+                let _ = events.send(ClientEvent::ExecuteCommand {
+                    uri,
+                    token,
+                    version,
+                    result: Err(error),
+                });
+            }
             _ => {
                 let _ = events.send(ClientEvent::Error(error));
             }
@@ -540,6 +1052,95 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
                     items,
                 });
             }
+        }
+        PendingRequest::SemanticTokens(uri, token, version, capabilities) => {
+            let items = parse_semantic_tokens(&result, &capabilities);
+            let _ = events.send(ClientEvent::SemanticTokens {
+                uri,
+                token,
+                version,
+                items,
+            });
+        }
+        PendingRequest::CodeLens(uri, token, version) => {
+            let items = parse_code_lenses(&result);
+            let _ = events.send(ClientEvent::CodeLens {
+                uri,
+                token,
+                version,
+                items,
+            });
+        }
+        PendingRequest::FoldingRanges(uri, token, version) => {
+            let items = parse_folding_ranges(&result);
+            let _ = events.send(ClientEvent::FoldingRanges {
+                uri,
+                token,
+                version,
+                items,
+            });
+        }
+        PendingRequest::DocumentLinks(uri, token, version) => {
+            let items = parse_document_links(&result);
+            let _ = events.send(ClientEvent::DocumentLinks {
+                uri,
+                token,
+                version,
+                items,
+            });
+        }
+        PendingRequest::SelectionRanges(uri, token, version) => {
+            let items = parse_selection_ranges(&result);
+            let _ = events.send(ClientEvent::SelectionRanges {
+                uri,
+                token,
+                version,
+                items,
+            });
+        }
+        PendingRequest::CallHierarchyPrepare(uri, token, version) => {
+            let result = parse_hierarchy_items(&result);
+            let _ = events.send(ClientEvent::CallHierarchyPrepared {
+                uri,
+                token,
+                version,
+                result,
+            });
+        }
+        PendingRequest::CallHierarchyIncoming(uri, token, version) => {
+            let result = parse_hierarchy_calls(&result);
+            let _ = events.send(ClientEvent::CallHierarchyIncoming {
+                uri,
+                token,
+                version,
+                result,
+            });
+        }
+        PendingRequest::TypeHierarchyPrepare(uri, token, version) => {
+            let result = parse_hierarchy_items(&result);
+            let _ = events.send(ClientEvent::TypeHierarchyPrepared {
+                uri,
+                token,
+                version,
+                result,
+            });
+        }
+        PendingRequest::TypeHierarchySupertypes(uri, token, version) => {
+            let result = parse_hierarchy_items(&result);
+            let _ = events.send(ClientEvent::TypeHierarchySupertypes {
+                uri,
+                token,
+                version,
+                result,
+            });
+        }
+        PendingRequest::ExecuteCommand(uri, token, version) => {
+            let _ = events.send(ClientEvent::ExecuteCommand {
+                uri,
+                token,
+                version,
+                result: Ok(()),
+            });
         }
     }
 }

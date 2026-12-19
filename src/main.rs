@@ -2,6 +2,7 @@
 
 mod app;
 mod env_path;
+mod language;
 mod lsp;
 mod markdown;
 mod search;

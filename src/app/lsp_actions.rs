@@ -4,12 +4,34 @@ use similar::{ChangeTag, TextDiff};
 pub(super) struct RenamePreview {
     pub documents: Vec<lsp::DocumentEdit>,
     pub snapshot: Vec<(Option<PathBuf>, String)>,
+    pub disk_snapshot: Vec<(PathBuf, String)>,
     pub files: Vec<RenamePreviewFile>,
 }
 
 pub(super) struct RenamePreviewFile {
     pub path: PathBuf,
     pub lines: Vec<(ChangeTag, String)>,
+}
+
+pub(super) fn preview_disk_stale(preview: &RenamePreview) -> Option<String> {
+    for (path, expected) in &preview.disk_snapshot {
+        let current = match fs::read_to_string(path) {
+            Ok(content) => content.replace("\r\n", "\n"),
+            Err(error) => {
+                return Some(format!(
+                    "Cannot verify {} before applying the edit: {error}",
+                    path.display()
+                ));
+            }
+        };
+        if current != *expected {
+            return Some(format!(
+                "{} changed on disk since the preview was created; try again",
+                path.display()
+            ));
+        }
+    }
+    None
 }
 
 impl EditorApp {
@@ -128,22 +150,28 @@ impl EditorApp {
         snapshot: Vec<(Option<PathBuf>, String)>,
     ) -> Result<RenamePreview, String> {
         let mut files = Vec::new();
+        let mut disk_snapshot = Vec::new();
         for document in &documents {
             let path = lsp::uri_to_path(&document.uri)
                 .ok_or_else(|| format!("Unsupported rename URI: {}", document.uri))?;
             let path = fs::canonicalize(&path)
                 .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
-            let source = self
+            let source = match self
                 .tabs
                 .iter()
                 .find(|(_, doc)| doc.file.as_ref() == Some(&path))
-                .map(|(_, doc)| doc.lines.join("\n"))
-                .or_else(|| {
-                    fs::read_to_string(&path)
-                        .ok()
-                        .map(|content| content.replace("\r\n", "\n"))
-                })
-                .ok_or_else(|| format!("Cannot read {}", path.display()))?;
+            {
+                Some((_, doc)) => doc.lines.join("\n"),
+                None => {
+                    let content = fs::read_to_string(&path)
+                        .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+                    let normalized = content.replace("\r\n", "\n");
+                    if !disk_snapshot.iter().any(|(existing, _)| *existing == path) {
+                        disk_snapshot.push((path.clone(), normalized.clone()));
+                    }
+                    normalized
+                }
+            };
             let result = apply_text_edits(&source, &document.edits)
                 .map_err(|error| format!("Cannot rename in {}: {error}", path.display()))?;
             let lines = TextDiff::from_lines(&source, &result)
@@ -155,6 +183,7 @@ impl EditorApp {
         Ok(RenamePreview {
             documents,
             snapshot,
+            disk_snapshot,
             files,
         })
     }
@@ -163,7 +192,8 @@ impl EditorApp {
         let Some(preview) = self.rename_preview.as_ref() else {
             return;
         };
-        let stale = preview.snapshot != self.document_snapshot();
+        let stale =
+            preview.snapshot != self.document_snapshot() || preview_disk_stale(preview).is_some();
         let mut apply = false;
         let mut cancel = false;
         egui::Window::new("Rename preview")
@@ -243,8 +273,7 @@ impl EditorApp {
             let Some(preview) = self.rename_preview.take() else {
                 return;
             };
-            self.status = match self.apply_workspace_edits(preview.documents, Some(preview.snapshot))
-            {
+            self.status = match self.apply_preview_edits(preview) {
                 Ok(count) => {
                     format!("Renamed symbol in {count} file(s); save tabs to keep changes")
                 }
@@ -393,6 +422,13 @@ impl EditorApp {
         if !visible {
             self.editor_focus_pending = true;
         }
+    }
+
+    pub(super) fn apply_preview_edits(&mut self, preview: RenamePreview) -> Result<usize, String> {
+        if let Some(stale) = preview_disk_stale(&preview) {
+            return Err(stale);
+        }
+        self.apply_workspace_edits(preview.documents, Some(preview.snapshot))
     }
 
     pub(super) fn apply_workspace_edits(

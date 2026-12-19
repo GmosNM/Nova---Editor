@@ -29,36 +29,30 @@ pub(crate) fn comment_syntax_for_path(path: Option<&Path>) -> CommentSyntax {
         .and_then(|path| path.extension())
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
+    if let Some(profile) = extension
+        .as_deref()
+        .and_then(crate::language::profile_for_language)
+    {
+        return CommentSyntax {
+            language: if profile.id == "html" {
+                "Markup"
+            } else {
+                profile.label
+            },
+            line: profile.line_comment,
+            block: profile.block_comment,
+        };
+    }
     match extension.as_deref() {
-        Some("rs") => CommentSyntax {
-            language: "Rust",
-            line: Some("//"),
-            block: Some(("/*", "*/")),
-        },
-        Some("py" | "pyi") => CommentSyntax {
-            language: "Python",
-            line: Some("#"),
-            block: None,
-        },
-        Some("sh" | "bash" | "zsh" | "fish" | "yml" | "yaml" | "toml" | "rb") => CommentSyntax {
-            language: "Shell/config",
-            line: Some("#"),
-            block: None,
-        },
-        Some("sql") => CommentSyntax {
-            language: "SQL",
-            line: Some("--"),
-            block: Some(("/*", "*/")),
-        },
-        Some("html" | "htm" | "xml" | "svg" | "xhtml" | "vue") => CommentSyntax {
+        Some("xml" | "svg") => CommentSyntax {
             language: "Markup",
             line: None,
             block: Some(("<!--", "-->")),
         },
-        Some("css" | "scss" | "less") => CommentSyntax {
-            language: "CSS",
-            line: Some("//"),
-            block: Some(("/*", "*/")),
+        Some("pyi") => CommentSyntax {
+            language: "Python",
+            line: Some("#"),
+            block: None,
         },
         Some("lua") => CommentSyntax {
             language: "Lua",
@@ -80,16 +74,9 @@ pub(crate) fn comment_syntax_for_path(path: Option<&Path>) -> CommentSyntax {
             line: Some(";"),
             block: None,
         },
-        Some("js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "c" | "h" | "cc" | "cpp" | "cxx"
-        | "hpp" | "java" | "csharp" | "cs" | "go" | "kt" | "kts" | "swift" | "php" | "scala"
-        | "dart" | "zig") => CommentSyntax {
+        Some("kt" | "kts" | "swift" | "php" | "scala" | "dart" | "zig") => CommentSyntax {
             language: "C-style",
             line: Some("//"),
-            block: Some(("/*", "*/")),
-        },
-        Some("json" | "jsonc") => CommentSyntax {
-            language: "JSON",
-            line: None,
             block: Some(("/*", "*/")),
         },
         _ => CommentSyntax {
@@ -322,29 +309,30 @@ pub(crate) fn enclosing_scope(
     None
 }
 
-fn word_bounds_in_line(line: &str, col: usize) -> Option<(usize, usize)> {
+fn word_bounds_in_line(line: &str, col: usize, extra: &[char]) -> Option<(usize, usize)> {
     let chars: Vec<char> = line.chars().collect();
+    let is_word = |ch: char| is_identifier_char(ch) || extra.contains(&ch);
     let col = col.min(chars.len());
     let mut start = col;
     let mut end = col;
-    while start > 0 && is_identifier_char(chars[start - 1]) {
+    while start > 0 && is_word(chars[start - 1]) {
         start -= 1;
     }
-    while end < chars.len() && is_identifier_char(chars[end]) {
+    while end < chars.len() && is_word(chars[end]) {
         end += 1;
     }
-    if start == end && col < chars.len() && is_identifier_char(chars[col]) {
+    if start == end && col < chars.len() && is_word(chars[col]) {
         end = col + 1;
     }
     if start == end {
         // Also handle cursor placed on the character itself at the end of a word.
-        if col > 0 && is_identifier_char(chars[col - 1]) {
+        if col > 0 && is_word(chars[col - 1]) {
             let mut left = col;
-            while left > 0 && is_identifier_char(chars[left - 1]) {
+            while left > 0 && is_word(chars[left - 1]) {
                 left -= 1;
             }
             let mut right = col;
-            while right < chars.len() && is_identifier_char(chars[right]) {
+            while right < chars.len() && is_word(chars[right]) {
                 right += 1;
             }
             return Some((left, right));
@@ -352,9 +340,9 @@ fn word_bounds_in_line(line: &str, col: usize) -> Option<(usize, usize)> {
         return None;
     }
     // Favor the word immediately to the left when the cursor sits between two words.
-    if start == col && col > 0 && is_identifier_char(chars[col - 1]) {
+    if start == col && col > 0 && is_word(chars[col - 1]) {
         let mut left = col;
-        while left > 0 && is_identifier_char(chars[left - 1]) {
+        while left > 0 && is_word(chars[left - 1]) {
             left -= 1;
         }
         return Some((left, col));
@@ -520,7 +508,8 @@ impl EditorApp {
 
     pub(super) fn word_range_at_cursor(&self) -> Option<(CursorPosition, CursorPosition)> {
         let col = self.col;
-        word_bounds_in_line(&self.lines[self.row], col).map(|(start, end)| {
+        let extra = language::profile_for_path(self.file.as_deref()).extra_word_chars;
+        word_bounds_in_line(&self.lines[self.row], col, extra).map(|(start, end)| {
             (
                 CursorPosition {
                     row: self.row,

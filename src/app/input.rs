@@ -64,11 +64,11 @@ impl EditorApp {
             }
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("expand_selection")) {
-            self.expand_selection();
+            self.request_selection_range_expansion(true);
             return;
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("shrink_selection")) {
-            self.shrink_selection();
+            self.request_selection_range_expansion(false);
             return;
         }
         if key == Key::Escape && self.box_selection.is_some() {
@@ -395,6 +395,7 @@ impl EditorApp {
                     if request_signature {
                         self.lsp.request_signature_help(self.lsp_cursor_position());
                     }
+                    self.maybe_format_on_type(text);
                 }
                 Event::Paste(text) if clipboard_targets_editor => {
                     let refresh_signature = self.lsp.signature_help_active();
@@ -404,6 +405,7 @@ impl EditorApp {
                         if was_insert && self.mode == Mode::Insert {
                             self.request_lsp_completion();
                         }
+                        self.maybe_format_on_paste();
                     }
                     if refresh_signature {
                         self.lsp.request_signature_help(self.lsp_cursor_position());

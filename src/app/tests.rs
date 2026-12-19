@@ -1485,6 +1485,66 @@ fn workspace_rename_validates_all_files_before_editing_and_is_undoable() {
 }
 
 #[test]
+fn workspace_edit_preview_rejects_stale_closed_file_and_open_document_changes() {
+    let directory = std::env::temp_dir().join(format!(
+        "tt-rename-stale-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&directory).unwrap();
+    let open_path = directory.join("open.txt");
+    let closed_path = directory.join("closed.txt");
+    fs::write(&open_path, "open\n").unwrap();
+    fs::write(&closed_path, "closed\n").unwrap();
+    let open_path = fs::canonicalize(open_path).unwrap();
+    let closed_path = fs::canonicalize(closed_path).unwrap();
+    let mut editor = EditorApp::new(Some(open_path.clone()), "open\n".to_owned(), String::new());
+    let edit = |path: &Path| lsp::DocumentEdit {
+        uri: lsp::path_to_uri(path),
+        version: None,
+        edits: vec![(
+            lsp::TextEditRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 0,
+                    character: 4,
+                },
+            },
+            "edited".to_owned(),
+        )],
+    };
+
+    let edits = vec![edit(&open_path), edit(&closed_path)];
+    let snapshot = editor.document_snapshot();
+    let preview = editor
+        .build_rename_preview(edits.clone(), snapshot.clone())
+        .unwrap();
+    assert_eq!(preview.disk_snapshot.len(), 1);
+    fs::write(&closed_path, "external\n").unwrap();
+    let error = editor.apply_preview_edits(preview).unwrap_err();
+    assert!(error.contains("changed on disk"), "{error}");
+    assert_eq!(editor.lines[0], "open");
+    assert_eq!(editor.tabs.len(), 1);
+    assert_eq!(fs::read_to_string(&open_path).unwrap(), "open\n");
+    assert_eq!(fs::read_to_string(&closed_path).unwrap(), "external\n");
+
+    let preview = editor
+        .build_rename_preview(edits, snapshot)
+        .unwrap();
+    editor.lines[0] = "changed".to_owned();
+    let error = editor.apply_preview_edits(preview).unwrap_err();
+    assert!(error.contains("Documents changed"), "{error}");
+    assert_eq!(editor.tabs.len(), 1);
+    assert_eq!(fs::read_to_string(&open_path).unwrap(), "open\n");
+    fs::remove_file(open_path).unwrap();
+    fs::remove_file(closed_path).unwrap();
+    fs::remove_dir(directory).unwrap();
+}
+
+#[test]
 fn lsp_completion_ranges_use_utf16_edits_and_word_prefix_fallback() {
     let lines = vec!["let value".to_owned()];
     let cursor = CursorPosition { row: 0, col: 8 };

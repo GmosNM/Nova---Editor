@@ -525,6 +525,10 @@ pub struct LspConfig {
     pub type_checking_mode: TypeCheckingMode,
     pub extra_paths: String,
     pub server_settings: String,
+    pub format_on_type: bool,
+    pub format_on_paste: bool,
+    pub diagnostics_ignored: Vec<String>,
+    pub approved_server_installs: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -780,6 +784,12 @@ pub struct WorkspaceSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format_on_save: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub format_on_type: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format_on_paste: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics_ignored: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inlay_hints: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub theme: Option<ThemeChoice>,
@@ -845,6 +855,9 @@ impl WorkspaceSettings {
             word_wrap,
             indent_size,
             format_on_save,
+            format_on_type,
+            format_on_paste,
+            diagnostics_ignored,
             inlay_hints,
             theme,
             breadcrumbs,
@@ -896,6 +909,24 @@ impl WorkspaceSettings {
         }
         if let Some(format_on_save) = self.format_on_save {
             config.format_on_save = format_on_save;
+        }
+        if let Some(format_on_type) = self.format_on_type {
+            config.lsp.format_on_type = format_on_type;
+        }
+        if let Some(format_on_paste) = self.format_on_paste {
+            config.lsp.format_on_paste = format_on_paste;
+        }
+        if let Some(ignored) = &self.diagnostics_ignored {
+            for rule in ignored {
+                if !config
+                    .lsp
+                    .diagnostics_ignored
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(rule))
+                {
+                    config.lsp.diagnostics_ignored.push(rule.clone());
+                }
+            }
         }
         if let Some(inlay_hints) = self.inlay_hints {
             config.inlay_hints = inlay_hints;

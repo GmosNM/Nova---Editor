@@ -16,6 +16,7 @@ pub(super) struct LspDiagnosticBridge {
     cached_diagnostics: Vec<Diagnostic>,
     cached_error_fingerprint: String,
     cached_has_errors: bool,
+    suppress_clear_until_nonempty: bool,
 }
 
 impl Default for LspDiagnosticBridge {
@@ -30,7 +31,18 @@ impl Default for LspDiagnosticBridge {
             cached_diagnostics: Vec::new(),
             cached_error_fingerprint: String::new(),
             cached_has_errors: false,
+            suppress_clear_until_nonempty: false,
         }
+    }
+}
+
+impl LspDiagnosticBridge {
+    pub(super) fn invalidate_filter_cache(&mut self) {
+        self.synced_key = None;
+    }
+
+    pub(super) fn note_restart(&mut self) {
+        self.suppress_clear_until_nonempty = true;
     }
 }
 
@@ -237,11 +249,35 @@ impl EditorApp {
             && self.ai_chat.run.result.is_none()
     }
 
+    fn diagnostic_filter_signature(&self) -> String {
+        let severities: String = self
+            .problems_filters
+            .iter()
+            .map(|enabled| if *enabled { '1' } else { '0' })
+            .collect();
+        format!(
+            "{}|{}|{}|{}|{}",
+            self.v04.show_ignored_diagnostics,
+            severities,
+            self.v04
+                .diagnostic_source_filter
+                .trim()
+                .to_ascii_lowercase(),
+            self.v04
+                .diagnostic_text_filter
+                .trim()
+                .to_ascii_lowercase(),
+            self.ignored_rule_signature()
+        )
+    }
+
     pub(super) fn sync_lsp_diagnostics(&mut self) {
         let key = self.diagnostic_file_key();
+        let filter_signature = self.diagnostic_filter_signature();
+        let cache_key = format!("{key}\u{1e}{filter_signature}");
         let label = self.diagnostic_file_label();
         let revision = self.lsp.diagnostic_revision();
-        let recomputed = self.lsp_diagnostics.synced_key.as_deref() != Some(key.as_str())
+        let recomputed = self.lsp_diagnostics.synced_key.as_deref() != Some(cache_key.as_str())
             || self.lsp_diagnostics.synced_revision != revision;
         if recomputed {
             let diagnostics = self
@@ -249,6 +285,16 @@ impl EditorApp {
                 .as_deref()
                 .map(|path| self.lsp.diagnostics_for_path(path))
                 .unwrap_or_else(|| self.lsp.diagnostics().to_vec());
+            let diagnostics: Vec<Diagnostic> = diagnostics
+                .into_iter()
+                .filter(|diagnostic| {
+                    let bucket = (diagnostic.severity.clamp(1, 4) - 1) as usize;
+                    self.problems_filters[bucket]
+                        && self.diagnostic_passes_filters(diagnostic)
+                        && (self.v04.show_ignored_diagnostics
+                            || !self.diagnostic_is_ignored(diagnostic))
+                })
+                .collect();
             let diagnostics = sorted_diagnostics(diagnostics);
             self.lsp_diagnostics.cached_has_errors =
                 diagnostics.iter().any(|diagnostic| diagnostic.severity == 1);
@@ -259,7 +305,7 @@ impl EditorApp {
                 String::new()
             };
             self.lsp_diagnostics.cached_diagnostics = diagnostics;
-            self.lsp_diagnostics.synced_key = Some(key.clone());
+            self.lsp_diagnostics.synced_key = Some(cache_key);
             self.lsp_diagnostics.synced_revision = revision;
         }
         let diagnostics = std::mem::take(&mut self.lsp_diagnostics.cached_diagnostics);
@@ -276,8 +322,14 @@ impl EditorApp {
     ) {
         if recomputed {
             let shown_fingerprint = fingerprint(key, diagnostics);
+            if !diagnostics.is_empty() {
+                self.lsp_diagnostics.suppress_clear_until_nonempty = false;
+            }
             let previous = self.lsp_diagnostics.reported.get(key).cloned();
-            if previous.as_deref() != Some(shown_fingerprint.as_str()) {
+            let suppress_clear = self.lsp_diagnostics.suppress_clear_until_nonempty;
+            if previous.as_deref() != Some(shown_fingerprint.as_str())
+                && (!diagnostics.is_empty() || !suppress_clear)
+            {
                 let had_reported_problems = previous
                     .as_deref()
                     .is_some_and(|previous| previous != key);

@@ -20,6 +20,55 @@ mod python;
 mod server;
 mod uri;
 
+pub fn install_command_for_language(language: &str) -> Option<&'static str> {
+    install_command(language)
+}
+
+pub fn server_installed_program(language: &str) -> Option<PathBuf> {
+    let (_, candidates, _) = server_spec(language)?;
+    find_server(candidates).map(|(path, _, _)| path)
+}
+
+pub fn server_setup_hint(language: &str) -> Option<(&'static str, Option<&'static str>)> {
+    let (_, _, hint) = server_spec(language)?;
+    Some((hint, install_command(language)))
+}
+
+pub fn server_capability_labels(capabilities: &ServerCapabilities) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    let mut push = |enabled: bool, label: &'static str| {
+        if enabled {
+            labels.push(label);
+        }
+    };
+    push(capabilities.completion, "completion");
+    push(capabilities.hover, "hover");
+    push(capabilities.definition, "definition");
+    push(capabilities.references, "references");
+    push(capabilities.rename, "rename");
+    push(capabilities.document_symbols, "document symbols");
+    push(capabilities.workspace_symbols, "workspace symbols");
+    push(capabilities.code_action, "code actions");
+    push(capabilities.code_action_resolve, "code action resolve");
+    push(capabilities.formatting, "formatting");
+    push(capabilities.range_formatting, "range formatting");
+    push(capabilities.on_type_formatting, "format on type");
+    push(capabilities.inlay_hints, "inlay hints");
+    push(capabilities.signature_help, "signature help");
+    push(capabilities.semantic_tokens, "semantic tokens");
+    push(capabilities.code_lens, "code lens");
+    push(capabilities.folding_ranges, "folding ranges");
+    push(capabilities.document_links, "document links");
+    push(capabilities.call_hierarchy, "call hierarchy");
+    push(capabilities.type_hierarchy, "type hierarchy");
+    push(capabilities.selection_ranges, "selection ranges");
+    push(capabilities.pull_diagnostics, "pull diagnostics");
+    push(capabilities.incremental_sync, "incremental sync");
+    push(capabilities.workspace_folders, "workspace folders");
+    push(capabilities.execute_command, "execute command");
+    labels
+}
+
 pub use config::{LspConfiguration, resolve_lsp_configuration};
 use protocol::*;
 #[cfg(test)]
@@ -49,6 +98,229 @@ pub struct Diagnostic {
     pub severity: u32,
     pub message: String,
     pub raw: Value,
+}
+
+impl Diagnostic {
+    pub fn source(&self) -> Option<&str> {
+        self.raw.get("source").and_then(Value::as_str)
+    }
+
+    pub fn code(&self) -> Option<String> {
+        match self.raw.get("code") {
+            Some(Value::String(code)) => Some(code.clone()),
+            Some(Value::Number(code)) => Some(code.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn tags(&self) -> Vec<u32> {
+        self.raw
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(|tag| tag.as_u64())
+                    .filter_map(|tag| u32::try_from(tag).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn is_unnecessary(&self) -> bool {
+        self.tags().contains(&1)
+    }
+
+    pub fn is_deprecated(&self) -> bool {
+        self.tags().contains(&2)
+    }
+
+    pub fn related_information(&self) -> Vec<RelatedDiagnostic> {
+        self.raw
+            .get("relatedInformation")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let uri = item.get("location")?.get("uri")?.as_str()?.to_owned();
+                        let range = item.get("location")?.get("range")?;
+                        let start = range.get("start")?;
+                        let end = range.get("end")?;
+                        Some(RelatedDiagnostic {
+                            uri,
+                            line: u32::try_from(start.get("line")?.as_u64()?).ok()?,
+                            start: u32::try_from(start.get("character")?.as_u64()?).ok()?,
+                            end_line: u32::try_from(end.get("line")?.as_u64()?).ok()?,
+                            end: u32::try_from(end.get("character")?.as_u64()?).ok()?,
+                            message: item.get("message")?.as_str()?.to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelatedDiagnostic {
+    pub uri: String,
+    pub line: u32,
+    pub start: u32,
+    pub end_line: u32,
+    pub end: u32,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerCapabilities {
+    pub completion: bool,
+    pub hover: bool,
+    pub definition: bool,
+    pub references: bool,
+    pub rename: bool,
+    pub document_symbols: bool,
+    pub workspace_symbols: bool,
+    pub code_action: bool,
+    pub code_action_resolve: bool,
+    pub formatting: bool,
+    pub range_formatting: bool,
+    pub on_type_formatting: bool,
+    pub inlay_hints: bool,
+    pub signature_help: bool,
+    pub semantic_tokens: bool,
+    pub code_lens: bool,
+    pub folding_ranges: bool,
+    pub document_links: bool,
+    pub call_hierarchy: bool,
+    pub type_hierarchy: bool,
+    pub selection_ranges: bool,
+    pub pull_diagnostics: bool,
+    pub incremental_sync: bool,
+    pub workspace_folders: bool,
+    pub execute_command: bool,
+    pub semantic_token_types: Vec<String>,
+    pub semantic_token_modifiers: Vec<String>,
+}
+
+impl ServerCapabilities {
+    pub fn supports(&self, feature: &str) -> bool {
+        match feature {
+            "completion" => self.completion,
+            "hover" => self.hover,
+            "definition" => self.definition,
+            "references" => self.references,
+            "rename" => self.rename,
+            "document_symbols" => self.document_symbols,
+            "workspace_symbols" => self.workspace_symbols,
+            "code_action" => self.code_action,
+            "formatting" => self.formatting,
+            "range_formatting" => self.range_formatting,
+            "on_type_formatting" => self.on_type_formatting,
+            "inlay_hints" => self.inlay_hints,
+            "signature_help" => self.signature_help,
+            "semantic_tokens" => self.semantic_tokens,
+            "code_lens" => self.code_lens,
+            "folding_ranges" => self.folding_ranges,
+            "document_links" => self.document_links,
+            "call_hierarchy" => self.call_hierarchy,
+            "type_hierarchy" => self.type_hierarchy,
+            "selection_ranges" => self.selection_ranges,
+            _ => false,
+        }
+    }
+
+    pub fn enabled_feature_count(&self) -> usize {
+        [
+            self.completion,
+            self.hover,
+            self.definition,
+            self.references,
+            self.rename,
+            self.document_symbols,
+            self.workspace_symbols,
+            self.code_action,
+            self.formatting,
+            self.range_formatting,
+            self.inlay_hints,
+            self.signature_help,
+            self.semantic_tokens,
+            self.code_lens,
+            self.folding_ranges,
+            self.document_links,
+            self.call_hierarchy,
+            self.type_hierarchy,
+            self.selection_ranges,
+        ]
+        .into_iter()
+        .filter(|enabled| *enabled)
+        .count()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemanticToken {
+    pub line: u32,
+    pub start: u32,
+    pub length: u32,
+    pub token_type: String,
+    pub modifiers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeLensItem {
+    pub line: u32,
+    pub start: u32,
+    pub end: u32,
+    pub title: String,
+    pub command: Option<(String, Vec<Value>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldingRangeItem {
+    pub start_line: u32,
+    pub end_line: u32,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentLinkItem {
+    pub start: Position,
+    pub end: Position,
+    pub target: Option<String>,
+    pub tooltip: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HierarchyItem {
+    pub name: String,
+    pub kind: String,
+    pub detail: String,
+    pub uri: String,
+    pub position: Position,
+    pub raw: Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HierarchyCall {
+    pub item: HierarchyItem,
+    pub from_ranges: Vec<TextEditRange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectionRangeItem {
+    pub start: Position,
+    pub end: Position,
+    pub depth: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProgressState {
+    pub token: String,
+    pub title: String,
+    pub message: Option<String>,
+    pub percentage: Option<u32>,
+    pub cancellable: bool,
+    pub done: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,7 +370,7 @@ pub struct CompletionItem {
     pub edit: Option<TextEditRange>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextEditRange {
     pub start: Position,
     pub end: Position,
@@ -209,11 +481,40 @@ enum ClientCommand {
         version: i32,
         tab_size: u32,
     },
+    FormatRange {
+        token: u64,
+        version: i32,
+        tab_size: u32,
+        start: Position,
+        end: Position,
+    },
+    FormatOnType {
+        token: u64,
+        version: i32,
+        tab_size: u32,
+        position: Position,
+        character: String,
+    },
     OrganizeImports {
         token: u64,
         version: i32,
         start: Position,
         end: Position,
+    },
+    SourceAction {
+        token: u64,
+        version: i32,
+        kind: String,
+        start: Position,
+        end: Position,
+        diagnostics: Vec<Diagnostic>,
+    },
+    CodeActionsAt {
+        token: u64,
+        version: i32,
+        position: Position,
+        diagnostics: Vec<Diagnostic>,
+        only: Option<String>,
     },
     InlayHints {
         token: u64,
@@ -243,12 +544,71 @@ enum ClientCommand {
         token: u64,
         position: Position,
     },
+    SemanticTokens {
+        token: u64,
+        version: i32,
+        end_line: u32,
+    },
+    CodeLens {
+        token: u64,
+        version: i32,
+    },
+    FoldingRanges {
+        token: u64,
+        version: i32,
+    },
+    DocumentLinks {
+        token: u64,
+        version: i32,
+    },
+    SelectionRanges {
+        token: u64,
+        version: i32,
+        positions: Vec<Position>,
+    },
+    CallHierarchyPrepare {
+        token: u64,
+        version: i32,
+        position: Position,
+    },
+    CallHierarchyIncoming {
+        token: u64,
+        version: i32,
+        item: Value,
+    },
+    TypeHierarchyPrepare {
+        token: u64,
+        version: i32,
+        position: Position,
+    },
+    TypeHierarchySupertypes {
+        token: u64,
+        version: i32,
+        item: Value,
+    },
+    ExecuteCommand {
+        token: u64,
+        version: i32,
+        command: String,
+        arguments: Vec<Value>,
+    },
     Shutdown,
 }
 
 enum ClientEvent {
     Ready(String),
     Log(String),
+    Trace(String),
+    Capabilities(ServerCapabilities),
+    Progress {
+        token: String,
+        kind: Option<String>,
+        title: Option<String>,
+        message: Option<String>,
+        percentage: Option<u32>,
+        cancellable: Option<bool>,
+        done: bool,
+    },
     ServerStatus {
         health: String,
         quiescent: bool,
@@ -341,6 +701,66 @@ enum ClientEvent {
         token: u64,
         contents: Option<SignatureHelp>,
     },
+    SemanticTokens {
+        uri: String,
+        token: u64,
+        version: i32,
+        items: Vec<SemanticToken>,
+    },
+    CodeLens {
+        uri: String,
+        token: u64,
+        version: i32,
+        items: Vec<CodeLensItem>,
+    },
+    FoldingRanges {
+        uri: String,
+        token: u64,
+        version: i32,
+        items: Vec<FoldingRangeItem>,
+    },
+    DocumentLinks {
+        uri: String,
+        token: u64,
+        version: i32,
+        items: Vec<DocumentLinkItem>,
+    },
+    SelectionRanges {
+        uri: String,
+        token: u64,
+        version: i32,
+        items: Vec<SelectionRangeItem>,
+    },
+    CallHierarchyPrepared {
+        uri: String,
+        token: u64,
+        version: i32,
+        result: Result<Vec<HierarchyItem>, String>,
+    },
+    CallHierarchyIncoming {
+        uri: String,
+        token: u64,
+        version: i32,
+        result: Result<Vec<HierarchyCall>, String>,
+    },
+    TypeHierarchyPrepared {
+        uri: String,
+        token: u64,
+        version: i32,
+        result: Result<Vec<HierarchyItem>, String>,
+    },
+    TypeHierarchySupertypes {
+        uri: String,
+        token: u64,
+        version: i32,
+        result: Result<Vec<HierarchyItem>, String>,
+    },
+    ExecuteCommand {
+        uri: String,
+        token: u64,
+        version: i32,
+        result: Result<(), String>,
+    },
     Error(String),
 }
 
@@ -390,13 +810,23 @@ enum PendingRequest {
     Rename(String, u64, i32),
     Format(String, u64, i32),
     OrganizeImports(String, u64, i32),
-    InlayHints(String, u64, i32),
     QuickFix(String, u64, i32),
+    InlayHints(String, u64, i32),
     CodeActionResolve(String, u64, i32),
     DocumentSymbols(String, u64, i32),
     WorkspaceSymbols(String, u64),
     SignatureHelp(String, u64),
     PullDiagnostics(String, u64, i32),
+    SemanticTokens(String, u64, i32, ServerCapabilities),
+    CodeLens(String, u64, i32),
+    FoldingRanges(String, u64, i32),
+    DocumentLinks(String, u64, i32),
+    SelectionRanges(String, u64, i32),
+    CallHierarchyPrepare(String, u64, i32),
+    CallHierarchyIncoming(String, u64, i32),
+    TypeHierarchyPrepare(String, u64, i32),
+    TypeHierarchySupertypes(String, u64, i32),
+    ExecuteCommand(String, u64, i32),
 }
 
 trait EventSink {
@@ -432,6 +862,12 @@ pub struct WorkspaceDiagnosticEntry {
     items: Vec<Diagnostic>,
 }
 
+struct ActiveDocumentRequest {
+    path: PathBuf,
+    workspace_root: Option<PathBuf>,
+    configuration: LspConfiguration,
+}
+
 pub struct LspClient {
     uri: Option<String>,
     active_source: Option<String>,
@@ -439,6 +875,14 @@ pub struct LspClient {
     server_program: Option<PathBuf>,
     server_name: Option<String>,
     configuration: LspConfiguration,
+    #[cfg(test)]
+    server_override: Option<(PathBuf, &'static [&'static str], &'static str)>,
+    open_request: Option<ActiveDocumentRequest>,
+    capabilities: ServerCapabilities,
+    progress: Vec<ProgressState>,
+    trace: VecDeque<String>,
+    server_logs: Vec<String>,
+    recovery_attempts: u8,
     sender: Option<Sender<ClientCommand>>,
     receiver: Option<Receiver<ClientEvent>>,
     repaint_context: Option<eframe::egui::Context>,
@@ -472,8 +916,28 @@ pub struct LspClient {
     code_action_resolved: Option<Result<Vec<DocumentEdit>, String>>,
     document_symbols_token: u64,
     workspace_symbols_token: u64,
+    workspace_symbol_cache: HashMap<String, Vec<SymbolItem>>,
+    workspace_symbol_query: String,
     document_symbols: Option<Result<Vec<SymbolItem>, String>>,
     workspace_symbols: Option<Result<Vec<SymbolItem>, String>>,
+    semantic_tokens_token: u64,
+    semantic_tokens: Vec<SemanticToken>,
+    code_lens_token: u64,
+    code_lenses: Vec<CodeLensItem>,
+    folding_ranges_token: u64,
+    folding_ranges: Vec<FoldingRangeItem>,
+    document_links_token: u64,
+    document_links: Vec<DocumentLinkItem>,
+    selection_ranges_token: u64,
+    selection_ranges: Vec<SelectionRangeItem>,
+    call_hierarchy_token: u64,
+    call_hierarchy_prepared: Option<Result<Vec<HierarchyItem>, String>>,
+    call_hierarchy_incoming: Option<Result<Vec<HierarchyCall>, String>>,
+    type_hierarchy_token: u64,
+    type_hierarchy_prepared: Option<Result<Vec<HierarchyItem>, String>>,
+    type_hierarchy_supertypes: Option<Result<Vec<HierarchyItem>, String>>,
+    execute_command_token: u64,
+    execute_command_result: Option<Result<(), String>>,
     last_error: Option<String>,
     last_server_log: Option<String>,
     pub state: LspStatus,
@@ -1253,6 +1717,7 @@ mod tests {
                 "rust-analyzer": {"checkOnSave": false}
             }))
             .unwrap(),
+            preferred_servers: std::collections::BTreeMap::new(),
         };
         let mut output = Vec::new();
         handle_server_message(
@@ -1882,5 +2347,489 @@ mod tests {
             }
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn wait_for_client(
+        client: &mut LspClient,
+        timeout: Duration,
+        what: &str,
+        mut ready: impl FnMut(&LspClient) -> bool,
+    ) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            client.poll();
+            if ready(client) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                panic!(
+                    "timed out waiting for {what}: state={:?} status={} logs={:?} trace={:?}",
+                    client.state, client.status, client.server_logs, client.trace
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_for_log(
+        path: &Path,
+        timeout: Duration,
+        what: &str,
+        mut ready: impl FnMut(&[Value]) -> bool,
+    ) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                let messages: Vec<Value> = text
+                    .lines()
+                    .filter_map(|line| serde_json::from_str(line).ok())
+                    .collect();
+                if ready(&messages) {
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for fixture transcript: {what}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn fixture_server_protocol_transcript_covers_full_language_intelligence() {
+        let directory = std::env::temp_dir().join(format!(
+            "nova-lsp-fixture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("main.rs");
+        let source = "fn fixture() {}\nlet value = 1;\n";
+        std::fs::write(&file, source).unwrap();
+        let log_path = directory.join("transcript.jsonl");
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("lsp_fixture.ps1");
+        let script_arg: &'static str =
+            Box::leak(script.to_string_lossy().into_owned().into_boxed_str());
+        let log_arg: &'static str =
+            Box::leak(log_path.to_string_lossy().into_owned().into_boxed_str());
+        let args: &'static [&'static str] = Box::leak(
+            vec![
+                "-NoLogo",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script_arg,
+                log_arg,
+            ]
+            .into_boxed_slice(),
+        );
+
+        let mut client = LspClient::default();
+        client.set_server_override_for_test(PathBuf::from("powershell.exe"), args, "fixture-ls");
+        let configuration = LspConfiguration {
+            server_settings: serde_json::from_value(json!({"fixture": {"enabled": true}})).unwrap(),
+            ..LspConfiguration::default()
+        };
+        client.open_document(&file, Some(&directory), source, &configuration);
+        wait_for_client(&mut client, Duration::from_secs(20), "fixture connect", |client| {
+            client.state == LspStatus::Connected && client.diagnostics().len() == 3
+        });
+
+        let capabilities = client.capabilities();
+        assert!(capabilities.incremental_sync);
+        assert!(capabilities.semantic_tokens);
+        assert!(capabilities.code_lens);
+        assert!(capabilities.folding_ranges);
+        assert!(capabilities.document_links);
+        assert!(capabilities.call_hierarchy);
+        assert!(capabilities.type_hierarchy);
+        assert!(capabilities.selection_ranges);
+        assert!(capabilities.code_action_resolve);
+        assert!(capabilities.range_formatting);
+        assert!(capabilities.on_type_formatting);
+        assert!(capabilities.pull_diagnostics);
+        assert!(capabilities.workspace_folders);
+        assert!(capabilities.execute_command);
+        let labels = server_capability_labels(capabilities);
+        for expected in [
+            "semantic tokens",
+            "code lens",
+            "folding ranges",
+            "document links",
+            "call hierarchy",
+            "type hierarchy",
+            "selection ranges",
+            "incremental sync",
+        ] {
+            assert!(labels.contains(&expected), "missing capability label {expected}");
+        }
+        wait_for_client(&mut client, Duration::from_secs(10), "fixture progress", |client| {
+            client.progress().iter().any(|progress| {
+                progress.token == "fixture-index" && progress.percentage == Some(40)
+            })
+        });
+        assert!(
+            client
+                .active_progress_label()
+                .is_some_and(|label| label.contains("Indexing fixture"))
+        );
+        assert!(
+            client
+                .server_logs()
+                .iter()
+                .any(|line| line.contains("fixture ready"))
+        );
+
+        let diagnostics = client.diagnostics().to_vec();
+        let error = diagnostics.iter().find(|d| d.severity == 1).unwrap();
+        assert_eq!(error.source(), Some("fixture-ls"));
+        assert_eq!(error.code().as_deref(), Some("E001"));
+        assert_eq!(error.end_line, 1);
+        assert!(error.is_unnecessary());
+        assert_eq!(error.related_information().len(), 1);
+        assert_eq!(error.related_information()[0].message, "declared here");
+        assert!(error.message.contains('\n'));
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.severity == 2 && d.is_deprecated() && d.source() == Some("linter"))
+        );
+        assert!(diagnostics.iter().any(|d| d.severity == 3));
+
+        wait_for_log(&log_path, Duration::from_secs(10), "initialize and configuration", |messages| {
+            let initialized = messages.iter().any(|message| {
+                message["method"] == "initialize"
+                    && message["params"]["workspaceFolders"]
+                        .as_array()
+                        .is_some_and(|folders| !folders.is_empty())
+            });
+            let configured = messages.iter().any(|message| {
+                message["id"] == "cfg-1"
+                    && message["result"][0]["enabled"] == json!(true)
+            });
+            initialized && configured
+        });
+
+        client.change_document("fn fixture() {}\nlet value = 2;\n");
+        wait_for_log(&log_path, Duration::from_secs(10), "incremental didChange", |messages| {
+            messages.iter().any(|message| {
+                message["method"] == "textDocument/didChange"
+                    && message["params"]["textDocument"]["version"] == json!(2)
+                    && message["params"]["contentChanges"][0]["range"]["start"]["line"] == json!(1)
+                    && message["params"]["contentChanges"][0]["range"]["start"]["character"] == json!(12)
+                    && message["params"]["contentChanges"][0]["range"]["end"]["character"] == json!(13)
+                    && message["params"]["contentChanges"][0]["text"] == json!("2")
+            })
+        });
+
+        client.request_completion_for_prefix(Position { line: 0, character: 3 }, "");
+        wait_for_client(&mut client, Duration::from_secs(10), "completion", |client| {
+            client.completions().len() == 2
+        });
+        assert_eq!(client.completions()[0].label, "fixture_fn");
+
+        client.request_hover(Position { line: 0, character: 3 });
+        wait_for_log(&log_path, Duration::from_secs(10), "first hover request", |messages| {
+            messages
+                .iter()
+                .any(|message| message["method"] == "textDocument/hover")
+        });
+        client.request_hover(Position { line: 0, character: 4 });
+        wait_for_client(&mut client, Duration::from_secs(10), "hover", |client| {
+            client
+                .hover()
+                .is_some_and(|hover| hover.contains("Fixture hover"))
+        });
+        assert!(
+            client
+                .trace_entries()
+                .iter()
+                .any(|line| line.contains("cancelled textDocument/hover")),
+            "{:?}",
+            client.trace_entries()
+        );
+
+        let hover_cancellations = client
+            .trace_entries()
+            .iter()
+            .filter(|line| line.contains("cancelled textDocument/hover"))
+            .count();
+        client.request_hover_details(Position { line: 0, character: 3 });
+        wait_for_client(
+            &mut client,
+            Duration::from_secs(10),
+            "mouse hover details",
+            |client| {
+                client
+                    .hover()
+                    .is_some_and(|hover| hover.contains("Fixture hover"))
+                    && client.hover_definition().is_some()
+            },
+        );
+        assert_eq!(
+            client
+                .trace_entries()
+                .iter()
+                .filter(|line| line.contains("cancelled textDocument/hover"))
+                .count(),
+            hover_cancellations,
+            "hover details must not cancel the hover request: {:?}",
+            client.trace_entries()
+        );
+
+        client.request_definition(Position { line: 0, character: 3 });
+        wait_for_client(&mut client, Duration::from_secs(10), "definition", |client| {
+            client.definition.is_some()
+        });
+        let definition = client.take_definition().unwrap();
+        assert_eq!(definition.position.line, 1);
+        assert_eq!(definition.position.character, 4);
+
+        client.request_references(Position { line: 0, character: 3 });
+        wait_for_client(&mut client, Duration::from_secs(10), "references", |client| {
+            client.references.is_some()
+        });
+        let references = client.take_references().unwrap().unwrap();
+        assert_eq!(references.len(), 2);
+
+        client.request_rename(Position { line: 0, character: 3 }, "renamed".into());
+        wait_for_client(&mut client, Duration::from_secs(10), "rename", |client| {
+            client.rename.is_some()
+        });
+        let rename = client.take_rename().unwrap().unwrap();
+        assert_eq!(rename.len(), 1);
+        assert_eq!(rename[0].edits[0].1, "renamed");
+
+        client.request_signature_help(Position { line: 0, character: 2 });
+        wait_for_client(&mut client, Duration::from_secs(10), "signature help", |client| {
+            client.signature_help().is_some()
+        });
+        assert_eq!(
+            client.signature_help().unwrap().label,
+            "fn fixture(value: i32)"
+        );
+
+        client.request_format_with_tab_size(2);
+        wait_for_client(&mut client, Duration::from_secs(10), "format", |client| {
+            client.format_result.is_some()
+        });
+        assert_eq!(client.take_format().unwrap().unwrap()[0].edits[0].1, "formatted");
+
+        client.request_format_range(
+            Position { line: 0, character: 0 },
+            Position { line: 0, character: 4 },
+            2,
+        );
+        wait_for_client(&mut client, Duration::from_secs(10), "range format", |client| {
+            client.format_result.is_some()
+        });
+        assert_eq!(
+            client.take_format().unwrap().unwrap()[0].edits[0].1,
+            "range-formatted"
+        );
+
+        client.request_format_on_type(Position { line: 0, character: 4 }, ";", 2);
+        wait_for_client(&mut client, Duration::from_secs(10), "on-type format", |client| {
+            client.format_result.is_some()
+        });
+        assert_eq!(
+            client.take_format().unwrap().unwrap()[0].edits[0].1,
+            "typed-format"
+        );
+
+        client.request_quick_fix(Position { line: 0, character: 4 });
+        wait_for_client(&mut client, Duration::from_secs(10), "quick fixes", |client| {
+            client.quick_fix_result.is_some()
+        });
+        let actions = client.take_quick_fix().unwrap().unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].title, "Fix E001");
+        assert!(actions[0].edits.is_ok());
+        assert!(actions[1].resolvable);
+        client.resolve_code_action(&actions[1]);
+        wait_for_client(&mut client, Duration::from_secs(10), "resolve action", |client| {
+            client.code_action_resolved.is_some()
+        });
+        let resolved = client.take_code_action_resolved().unwrap().unwrap();
+        assert_eq!(resolved[0].edits[0].1, "resolved");
+
+        client.request_organize_imports();
+        wait_for_client(&mut client, Duration::from_secs(10), "organize imports", |client| {
+            client.organize_imports_result.is_some()
+        });
+        let organized = client.take_organize_imports().unwrap().unwrap();
+        assert_eq!(organized[0].title, "Organize imports");
+        assert_eq!(
+            organized[0].edits.as_ref().unwrap()[0].edits[0].1,
+            "organized"
+        );
+
+        client.request_source_action("source.fixAll");
+        wait_for_client(&mut client, Duration::from_secs(10), "fix all", |client| {
+            client.quick_fix_result.is_some()
+        });
+        let fix_all = client.take_quick_fix().unwrap().unwrap();
+        assert_eq!(fix_all[0].title, "Fix all");
+        assert_eq!(fix_all[0].edits.as_ref().unwrap()[0].edits[0].1, "fixed-all");
+
+        client.request_source_action("refactor.extract");
+        wait_for_client(&mut client, Duration::from_secs(10), "extract refactor", |client| {
+            client.quick_fix_result.is_some()
+        });
+        let extract = client.take_quick_fix().unwrap().unwrap();
+        assert!(extract[0].resolvable);
+
+        client.request_inlay_hints();
+        wait_for_client(&mut client, Duration::from_secs(10), "inlay hints", |client| {
+            !client.inlay_hints().is_empty()
+        });
+        assert_eq!(client.inlay_hints()[0].label, ": i32");
+        assert!(client.inlay_hints()[0].padding_left);
+
+        client.request_semantic_tokens();
+        wait_for_client(&mut client, Duration::from_secs(10), "semantic tokens", |client| {
+            client.semantic_tokens().len() == 3
+        });
+        let tokens = client.semantic_tokens();
+        assert_eq!(tokens[0].token_type, "keyword");
+        assert_eq!(tokens[0].modifiers, vec!["declaration".to_owned()]);
+        assert_eq!(tokens[1].line, 0);
+        assert_eq!(tokens[1].start, 7);
+        assert_eq!(tokens[1].token_type, "function");
+        assert_eq!(tokens[2].line, 1);
+        assert_eq!(tokens[2].start, 0);
+        assert_eq!(tokens[2].modifiers, vec!["definition".to_owned()]);
+
+        client.request_code_lenses();
+        wait_for_client(&mut client, Duration::from_secs(10), "code lenses", |client| {
+            !client.code_lenses().is_empty()
+        });
+        assert_eq!(client.code_lenses()[0].title, "1 reference");
+        assert_eq!(
+            client.code_lenses()[0].command.as_ref().unwrap().0,
+            "fixture.run"
+        );
+
+        client.request_folding_ranges();
+        wait_for_client(&mut client, Duration::from_secs(10), "folding ranges", |client| {
+            !client.folding_ranges().is_empty()
+        });
+        assert_eq!(client.folding_ranges()[0].start_line, 0);
+        assert_eq!(client.folding_ranges()[0].end_line, 1);
+
+        client.request_document_links();
+        wait_for_client(&mut client, Duration::from_secs(10), "document links", |client| {
+            !client.document_links().is_empty()
+        });
+        assert_eq!(
+            client.document_links()[0].target.as_deref(),
+            Some("https://example.com/fixture")
+        );
+
+        client.request_selection_ranges(Position { line: 0, character: 4 });
+        wait_for_client(&mut client, Duration::from_secs(10), "selection ranges", |client| {
+            client.selection_ranges().len() == 3
+        });
+        let ranges = client.selection_ranges();
+        assert_eq!(ranges[0].depth, 0);
+        assert_eq!(ranges[0].end, Position { line: 0, character: 16 });
+        assert_eq!(ranges[2].depth, 2);
+        assert_eq!(ranges[2].start, Position { line: 0, character: 3 });
+
+        client.request_call_hierarchy(Position { line: 0, character: 4 });
+        wait_for_client(&mut client, Duration::from_secs(10), "call hierarchy", |client| {
+            client.call_hierarchy_prepared.is_some()
+        });
+        let call_roots = client.take_call_hierarchy_prepared().unwrap().unwrap();
+        assert_eq!(call_roots[0].name, "fixture");
+        client.request_incoming_calls(&call_roots[0]);
+        wait_for_client(&mut client, Duration::from_secs(10), "incoming calls", |client| {
+            client.call_hierarchy_incoming.is_some()
+        });
+        let calls = client.take_call_hierarchy_incoming().unwrap().unwrap();
+        assert_eq!(calls[0].item.name, "caller");
+        assert_eq!(calls[0].from_ranges.len(), 1);
+
+        client.request_type_hierarchy(Position { line: 0, character: 4 });
+        wait_for_client(&mut client, Duration::from_secs(10), "type hierarchy", |client| {
+            client.type_hierarchy_prepared.is_some()
+        });
+        let type_roots = client.take_type_hierarchy_prepared().unwrap().unwrap();
+        assert_eq!(type_roots[0].name, "Fixture");
+        client.request_supertypes(&type_roots[0]);
+        wait_for_client(&mut client, Duration::from_secs(10), "supertypes", |client| {
+            client.type_hierarchy_supertypes.is_some()
+        });
+        let supertypes = client.take_type_hierarchy_supertypes().unwrap().unwrap();
+        assert_eq!(supertypes[0].name, "Base");
+
+        client.request_document_symbols();
+        wait_for_client(&mut client, Duration::from_secs(10), "document symbols", |client| {
+            client.document_symbols.is_some()
+        });
+        let symbols = client.take_document_symbols().unwrap().unwrap();
+        assert_eq!(symbols[0].name, "fixture");
+        assert_eq!(symbols[0].kind, "Function");
+
+        client.request_workspace_symbols("fix".into());
+        wait_for_client(&mut client, Duration::from_secs(10), "workspace symbols", |client| {
+            client.workspace_symbols.is_some()
+        });
+        let workspace_symbols = client.take_workspace_symbols().unwrap().unwrap();
+        assert_eq!(workspace_symbols[0].name, "fixture");
+        assert_eq!(client.workspace_symbol_cache_len(), 1);
+
+        client.execute_command("fixture.run", vec![]);
+        wait_for_client(&mut client, Duration::from_secs(10), "execute command", |client| {
+            client.execute_command_result.is_some()
+        });
+        assert!(client.take_execute_command().unwrap().is_ok());
+
+        let revision = client.diagnostic_revision();
+        client.request_diagnostics();
+        wait_for_client(&mut client, Duration::from_secs(10), "pull diagnostics", |client| {
+            client.diagnostic_revision() > revision
+        });
+        assert_eq!(client.diagnostics().len(), 3);
+
+        client.save_document();
+        wait_for_client(&mut client, Duration::from_secs(10), "save and progress end", |client| {
+            client.progress().is_empty()
+                && client.state == LspStatus::Connected
+                && client.status == "fixture indexed"
+        });
+        assert!(
+            client
+                .trace_entries()
+                .iter()
+                .any(|line| line.contains("→ textDocument/semanticTokens/full"))
+        );
+        assert!(
+            client
+                .trace_entries()
+                .iter()
+                .any(|line| line.starts_with("← "))
+        );
+        wait_for_log(&log_path, Duration::from_secs(10), "didSave", |messages| {
+            messages
+                .iter()
+                .any(|message| message["method"] == "textDocument/didSave")
+        });
+        let _ = client.take_definition();
+        drop(client);
+        for _ in 0..100 {
+            if std::fs::remove_dir_all(&directory).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!directory.exists());
     }
 }

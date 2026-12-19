@@ -123,7 +123,7 @@ fn settings_heading(ui: &mut egui::Ui, text: &str, palette: &Palette) {
     );
 }
 
-fn language_display_name(language: &str) -> String {
+pub(super) fn language_display_name(language: &str) -> String {
     match language {
         "bash" => "Shell (bash)".to_owned(),
         "csharp" => "C#".to_owned(),
@@ -542,8 +542,9 @@ impl EditorApp {
     }
 
     pub(super) fn show_diagnostics(&mut self, ctx: &egui::Context) {
+        let palette = self.palette;
         let mut visible = self.diagnostics_open;
-        let mut selected = None;
+        let mut selected: Option<(PathBuf, u32, u32)> = None;
         let roots = self.workspace.roots().to_vec();
         let active = self
             .file
@@ -551,6 +552,14 @@ impl EditorApp {
             .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()));
         let mut filters = self.problems_filters;
         let mut workspace_scope = self.problems_workspace_scope;
+        let mut show_ignored = self.v04.show_ignored_diagnostics;
+        let mut source_filter = self.v04.diagnostic_source_filter.clone();
+        let mut text_filter = self.v04.diagnostic_text_filter.clone();
+        let mut inline_severity = self.v04.inline_severity;
+        let mut clear_clicked = false;
+        let mut copy_request: Option<String> = None;
+        let mut ignore_action: Option<(String, v04::IgnoreScope, bool)> = None;
+        let mut quick_fix_request: Option<(PathBuf, u32, u32)> = None;
         let mut all = self.lsp.diagnostics_in_roots(&roots);
         if let Some(active_path) = active.as_ref() {
             all.retain(|(path, _)| path != active_path);
@@ -570,13 +579,42 @@ impl EditorApp {
         }
         egui::Window::new("Problems")
             .open(&mut visible)
-            .default_size([720.0, 360.0])
+            .default_size([860.0, 460.0])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Scope");
                     ui.selectable_value(&mut workspace_scope, false, "Active file");
                     ui.selectable_value(&mut workspace_scope, true, "All workspace folders");
+                    ui.separator();
+                    ui.checkbox(&mut show_ignored, "Show ignored");
+                    if ui.button("Clear workspace diagnostics").clicked() {
+                        clear_clicked = true;
+                    }
                 });
+                let source_needle = source_filter.trim().to_ascii_lowercase();
+                let text_needle = text_filter.trim().to_ascii_lowercase();
+                let passes = |diagnostic: &Diagnostic| {
+                    if !source_needle.is_empty()
+                        && !diagnostic
+                            .source()
+                            .is_some_and(|value| value.to_ascii_lowercase().contains(&source_needle))
+                    {
+                        return false;
+                    }
+                    if !text_needle.is_empty() {
+                        let code = diagnostic.code().unwrap_or_default().to_ascii_lowercase();
+                        let haystack = format!(
+                            "{} {} {}",
+                            diagnostic.message.to_ascii_lowercase(),
+                            code,
+                            diagnostic.source().unwrap_or_default().to_ascii_lowercase()
+                        );
+                        if !haystack.contains(&text_needle) {
+                            return false;
+                        }
+                    }
+                    true
+                };
                 let scoped: Vec<&(PathBuf, Diagnostic)> = all
                     .iter()
                     .filter(|(path, _)| {
@@ -584,7 +622,17 @@ impl EditorApp {
                     })
                     .collect();
                 let mut counts = [0usize; 4];
+                let mut ignored_count = 0usize;
                 for (_, diagnostic) in &scoped {
+                    if !passes(diagnostic) {
+                        continue;
+                    }
+                    if self.diagnostic_is_ignored(diagnostic) {
+                        ignored_count += 1;
+                        if !show_ignored {
+                            continue;
+                        }
+                    }
                     counts[diagnostic_bucket(diagnostic.severity)] += 1;
                 }
                 let names = ["Errors", "Warnings", "Info", "Hints"];
@@ -598,6 +646,27 @@ impl EditorApp {
                             filters[index] = !filters[index];
                         }
                     }
+                    if ignored_count > 0 {
+                        ui.label(
+                            RichText::new(format!("{ignored_count} ignored"))
+                                .color(palette.muted),
+                        );
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Source");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut source_filter)
+                            .hint_text("filter by source")
+                            .desired_width(140.0),
+                    );
+                    ui.label("Text");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text_filter)
+                            .hint_text("message or code")
+                            .desired_width(180.0),
+                    );
+                    ui.checkbox(&mut inline_severity, "Inline severity styling");
                 });
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -605,29 +674,151 @@ impl EditorApp {
                     let mut shown = 0usize;
                     for (path, diagnostic) in &scoped {
                         let bucket = diagnostic_bucket(diagnostic.severity);
-                        if !filters[bucket] {
+                        if !filters[bucket] || !passes(diagnostic) {
+                            continue;
+                        }
+                        let ignored = self.diagnostic_is_ignored(diagnostic);
+                        if ignored && !show_ignored {
                             continue;
                         }
                         shown += 1;
-                        let label = format!(
-                            "{}:{}:{}  {}  {}",
-                            workspace_relative_label(&roots, path),
-                            diagnostic.line + 1,
-                            diagnostic.start + 1,
-                            diagnostic_severity_label(diagnostic.severity),
-                            diagnostic.message
-                        );
-                        let color = match diagnostic_bucket(diagnostic.severity) {
+                        let color = match bucket {
                             0 => Color32::from_rgb(240, 96, 96),
                             1 => Color32::from_rgb(232, 180, 88),
                             2 => Color32::from_rgb(112, 168, 240),
-                            _ => self.palette.muted,
+                            _ => palette.muted,
                         };
-                        if ui
-                            .selectable_label(false, RichText::new(label).color(color))
-                            .clicked()
-                        {
-                            selected = Some((path.clone(), diagnostic.line, diagnostic.start));
+                        let row_color = if inline_severity { color } else { palette.text };
+                        let relative = workspace_relative_label(&roots, path);
+                        let location = format!(
+                            "{}:{}:{}",
+                            relative,
+                            diagnostic.line + 1,
+                            diagnostic.start + 1
+                        );
+                        let mut meta = vec![diagnostic_severity_label(diagnostic.severity).to_owned()];
+                        if let Some(source) = diagnostic.source() {
+                            meta.push(source.to_owned());
+                        }
+                        if let Some(code) = diagnostic.code() {
+                            meta.push(code);
+                        }
+                        if diagnostic.is_unnecessary() {
+                            meta.push("unnecessary".to_owned());
+                        }
+                        if diagnostic.is_deprecated() {
+                            meta.push("deprecated".to_owned());
+                        }
+                        if ignored {
+                            meta.push("ignored".to_owned());
+                        }
+                        let first_line = diagnostic.message.lines().next().unwrap_or("");
+                        let extra_lines = diagnostic.message.lines().count().saturating_sub(1);
+                        let label = if extra_lines > 0 {
+                            format!(
+                                "{location}  [{}]  {first_line}  (+{extra_lines} line(s))",
+                                meta.join(", ")
+                            )
+                        } else {
+                            format!("{location}  [{}]  {first_line}", meta.join(", "))
+                        };
+                        let has_detail =
+                            extra_lines > 0 || !diagnostic.related_information().is_empty();
+                        ui.horizontal_wrapped(|ui| {
+                            let response = ui.selectable_label(
+                                false,
+                                RichText::new(label)
+                                    .color(if ignored { palette.muted } else { row_color }),
+                            );
+                            if response.clicked() && !has_detail {
+                                selected = Some((path.clone(), diagnostic.line, diagnostic.start));
+                            }
+                            if ui.small_button("Quick Fix").clicked() {
+                                quick_fix_request =
+                                    Some((path.clone(), diagnostic.line, diagnostic.start));
+                            }
+                            if ui.small_button("Copy").clicked() {
+                                copy_request =
+                                    Some(self.diagnostic_clipboard_text(Some(path), diagnostic));
+                            }
+                            let keys = v04::diagnostic_rule_keys(diagnostic);
+                            if !keys.is_empty() {
+                                ui.menu_button("Ignore", |ui| {
+                                    for key in &keys {
+                                        ui.menu_button(key, |ui| {
+                                            for scope in [
+                                                v04::IgnoreScope::Session,
+                                                v04::IgnoreScope::Workspace,
+                                                v04::IgnoreScope::User,
+                                            ] {
+                                                let active = self.check_ignore_rule(key, scope);
+                                                let action_label = if active {
+                                                    format!("Restore ({})", scope.label())
+                                                } else {
+                                                    format!("Ignore in {}", scope.label())
+                                                };
+                                                if ui.button(action_label).clicked() {
+                                                    ignore_action =
+                                                        Some((key.clone(), scope, !active));
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                        if has_detail {
+                            let extra: Vec<&str> =
+                                diagnostic.message.lines().skip(1).collect();
+                            if !extra.is_empty() {
+                                for line in extra {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(22.0);
+                                        ui.label(RichText::new(line).color(row_color));
+                                    });
+                                }
+                            }
+                            let related = diagnostic.related_information();
+                            if !related.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(22.0);
+                                    if ui
+                                        .small_button(
+                                            format!("Related information ({})", related.len()),
+                                        )
+                                        .clicked()
+                                    {
+                                        selected =
+                                            Some((path.clone(), diagnostic.line, diagnostic.start));
+                                    }
+                                });
+                                for item in &related {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(34.0);
+                                        let label = format!(
+                                            "→ {} ({})",
+                                            item.message,
+                                            lsp::uri_to_path(&item.uri)
+                                                .map(|target| workspace_relative_label(
+                                                    &roots, &target
+                                                ))
+                                                .unwrap_or_else(|| item.uri.clone())
+                                        );
+                                        if ui
+                                            .selectable_label(
+                                                false,
+                                                RichText::new(label).color(palette.muted),
+                                            )
+                                            .clicked()
+                                            && let Some(target) = lsp::uri_to_path(&item.uri)
+                                        {
+                                            selected =
+                                                Some((target, item.line, item.start));
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
                     if shown == 0 {
@@ -641,26 +832,30 @@ impl EditorApp {
             });
         self.problems_filters = filters;
         self.problems_workspace_scope = workspace_scope;
+        self.v04.show_ignored_diagnostics = show_ignored;
+        self.v04.diagnostic_source_filter = source_filter;
+        self.v04.diagnostic_text_filter = text_filter;
+        self.v04.inline_severity = inline_severity;
+        if let Some((rule, scope, ignore)) = ignore_action {
+            self.set_ignore_rule(&rule, scope, ignore);
+        }
+        if let Some(text) = copy_request {
+            ctx.copy_text(text);
+            self.status = "Copied diagnostic to clipboard".to_owned();
+        }
+        if clear_clicked {
+            self.clear_workspace_diagnostics();
+        }
+        if let Some((path, line, col)) = quick_fix_request {
+            if self.open_problem_location(path, line, col) {
+                self.sync_lsp_document();
+                self.request_editor_action(false);
+            }
+            visible = false;
+        }
         if let Some((path, line, col)) = selected {
-            self.store_active_syntax_state();
-            let open_result = self.tabs.open_path(path);
-            self.load_active_syntax_state();
-            match open_result {
-                Ok(_) => {
-                    self.adopt_active_tab_in_split();
-                    self.reset_search_for_active_document();
-                    self.lsp_document_sync_needed = true;
-                    self.focus_initialized = false;
-                    self.row = (line as usize).min(self.lines.len() - 1);
-                    self.col = utf16_column_to_char_index(&self.lines[self.row], col);
-                    self.scroll_row = self.row;
-                    self.display_scroll_row = self.row as f32;
-                    self.wheel_scroll_remainder = 0.0;
-                    self.scroll_col = 0;
-                    self.editor_focus_pending = true;
-                    visible = false;
-                }
-                Err(error) => self.status = format!("Could not open diagnostic: {error}"),
+            if self.open_problem_location(path, line, col) {
+                visible = false;
             }
         }
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
@@ -711,7 +906,13 @@ impl EditorApp {
             .map(sentence_case)
             .unwrap_or_else(|| status.clone());
         let connected = state == LspStatus::Connected;
+        let progress = self.lsp.active_progress_label();
+        let recovery_attempts = self.lsp.recovery_attempts();
+        let capability_labels = lsp::server_capability_labels(self.lsp.capabilities());
+        let folder_count = self.workspace.roots().len();
         let mut retry_lsp = false;
+        let mut restart_lsp = false;
+        let mut open_status_center = false;
         let mut open_settings = false;
         let mut close_clicked = false;
         let mut copy_request: Option<(&'static str, String)> = None;
@@ -847,6 +1048,29 @@ impl EditorApp {
                                 };
                                 dialog_detail_row(ui, "Diagnostics", &summary, &palette);
                             }
+                            if let Some(progress) = progress.as_deref() {
+                                dialog_detail_row(ui, "Progress", progress, &palette);
+                            }
+                            if recovery_attempts > 0 {
+                                dialog_detail_row(
+                                    ui,
+                                    "Crash recovery",
+                                    &format!("{recovery_attempts}/2 attempts"),
+                                    &palette,
+                                );
+                            }
+                            dialog_detail_row(
+                                ui,
+                                "Workspace folders",
+                                &folder_count.to_string(),
+                                &palette,
+                            );
+                            let caps = if capability_labels.is_empty() {
+                                "Pending".to_owned()
+                            } else {
+                                capability_labels.join(", ")
+                            };
+                            dialog_detail_row(ui, "Capabilities", &caps, &palette);
                         });
 
                         if let Some(log) = log.as_deref() {
@@ -1057,6 +1281,28 @@ impl EditorApp {
                     }
                     if dialog_button(
                         ui,
+                        "Restart",
+                        DialogButtonKind::Secondary,
+                        true,
+                        &palette,
+                    )
+                    .clicked()
+                    {
+                        restart_lsp = true;
+                    }
+                    if dialog_button(
+                        ui,
+                        "Status center",
+                        DialogButtonKind::Secondary,
+                        true,
+                        &palette,
+                    )
+                    .clicked()
+                    {
+                        open_status_center = true;
+                    }
+                    if dialog_button(
+                        ui,
                         "Open Settings",
                         DialogButtonKind::Secondary,
                         true,
@@ -1090,8 +1336,17 @@ impl EditorApp {
         }
         if open_settings {
             self.lsp_setup_open = false;
+            self.settings_draft = self.base_config.clone();
+            self.workspace_settings_draft = self.workspace_settings.clone();
             self.settings_tab = 5;
             self.settings_open = true;
+        }
+        if open_status_center {
+            self.lsp_setup_open = false;
+            self.v04.language_status_open = true;
+        }
+        if restart_lsp {
+            self.restart_language_server();
         }
         if retry_lsp {
             self.sync_lsp_document();
@@ -1431,6 +1686,65 @@ impl EditorApp {
                         );
                     });
                     ui.separator();
+                    settings_heading(ui, "Diagnostics triage", &self.palette);
+                    ui.label("Ignored diagnostic rules apply to Problems and the terminal mirror. Use source:<name> or code:<id>.");
+                    let mut remove_rule: Option<usize> = None;
+                    for (index, rule) in self
+                        .settings_draft
+                        .lsp
+                        .diagnostics_ignored
+                        .iter()
+                        .enumerate()
+                    {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(rule).monospace());
+                            if ui.small_button("Remove").clicked() {
+                                remove_rule = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = remove_rule {
+                        self.settings_draft.lsp.diagnostics_ignored.remove(index);
+                    }
+                    ui.horizontal(|ui| {
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut self.v04.settings_new_ignore_rule)
+                                .hint_text("source:clippy or code:E0308")
+                                .desired_width(240.0),
+                        );
+                        add_text_edit_context_menu(
+                            &response,
+                            ui.ctx(),
+                            &self.v04.settings_new_ignore_rule,
+                        );
+                        if ui.button("Add rule").clicked() {
+                            let rule = self.v04.settings_new_ignore_rule.trim().to_ascii_lowercase();
+                            if !rule.is_empty()
+                                && !self
+                                    .settings_draft
+                                    .lsp
+                                    .diagnostics_ignored
+                                    .iter()
+                                    .any(|existing| existing.eq_ignore_ascii_case(&rule))
+                            {
+                                self.settings_draft.lsp.diagnostics_ignored.push(rule);
+                                self.v04.settings_new_ignore_rule.clear();
+                            }
+                        }
+                    });
+                    if let Some(workspace_rules) =
+                        self.workspace_settings_draft.diagnostics_ignored.as_ref()
+                    {
+                        ui.label(format!(
+                            "Workspace rules: {}",
+                            if workspace_rules.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                workspace_rules.join(", ")
+                            }
+                        ));
+                    }
+                    ui.separator();
                     settings_heading(ui, "Python interpreter", &self.palette);
                     ui.label("Interpreter used by Pyright for diagnostics and completions.");
                     let workspace_root = self.workspace.root().map(Path::to_path_buf);
@@ -1622,6 +1936,58 @@ impl EditorApp {
                                         RichText::new(format!(
                                             "Inherited ({})",
                                             if self.settings_draft.format_on_save { "on" } else { "off" }
+                                        ))
+                                        .small()
+                                        .color(self.palette.muted),
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.workspace_settings_draft.format_on_type.is_some();
+                                if ui
+                                    .checkbox(&mut enabled, "Format on type")
+                                    .on_hover_text("Override format on type for this workspace")
+                                    .changed()
+                                {
+                                    self.workspace_settings_draft.format_on_type = if enabled {
+                                        Some(self.settings_draft.lsp.format_on_type)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                if let Some(value) = self.workspace_settings_draft.format_on_type.as_mut() {
+                                    ui.checkbox(value, "Enabled");
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Inherited ({})",
+                                            if self.settings_draft.lsp.format_on_type { "on" } else { "off" }
+                                        ))
+                                        .small()
+                                        .color(self.palette.muted),
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.workspace_settings_draft.format_on_paste.is_some();
+                                if ui
+                                    .checkbox(&mut enabled, "Format on paste")
+                                    .on_hover_text("Override format on paste for this workspace")
+                                    .changed()
+                                {
+                                    self.workspace_settings_draft.format_on_paste = if enabled {
+                                        Some(self.settings_draft.lsp.format_on_paste)
+                                    } else {
+                                        None
+                                    };
+                                }
+                                if let Some(value) = self.workspace_settings_draft.format_on_paste.as_mut() {
+                                    ui.checkbox(value, "Enabled");
+                                } else {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Inherited ({})",
+                                            if self.settings_draft.lsp.format_on_paste { "on" } else { "off" }
                                         ))
                                         .small()
                                         .color(self.palette.muted),
@@ -2011,6 +2377,14 @@ impl EditorApp {
             ui.checkbox(
                 &mut self.settings_draft.format_on_save,
                 "Format on save (requires a language server)",
+            );
+            ui.checkbox(
+                &mut self.settings_draft.lsp.format_on_type,
+                "Format on type",
+            );
+            ui.checkbox(
+                &mut self.settings_draft.lsp.format_on_paste,
+                "Format on paste",
             );
         });
         ui.horizontal_wrapped(|ui| {
@@ -2461,9 +2835,10 @@ impl EditorApp {
         let mut visible = self.quick_fixes_open;
         let mut selected = None;
         let mut keep_snapshot = false;
+        let mut source_action: Option<(&'static str, &'static str)> = None;
         egui::Window::new("Code actions")
             .open(&mut visible)
-            .default_size([520.0, 270.0])
+            .default_size([520.0, 320.0])
             .show(ctx, |ui| {
                 if self.quick_fixes.is_empty() {
                     ui.label("No code actions available at the cursor.");
@@ -2484,26 +2859,39 @@ impl EditorApp {
                         selected = Some(index);
                     }
                 }
+                ui.separator();
+                ui.label(RichText::new("Source actions").strong());
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Organize imports").clicked() {
+                        source_action = Some(("source.organizeImports", "Organize imports"));
+                    }
+                    if ui.button("Fix all").clicked() {
+                        source_action = Some(("source.fixAll", "Fix all"));
+                    }
+                    if ui.button("Refactor extract").clicked() {
+                        source_action = Some(("refactor.extract", "Refactor extract"));
+                    }
+                });
+                ui.label(
+                    RichText::new("All edits are previewed before they are applied.")
+                        .size(11.0)
+                        .color(self.palette.muted),
+                );
             });
         if let Some(index) = selected {
             if let Some(action) = self.quick_fixes.get(index).cloned() {
                 if action.resolvable {
-                    if self.action_snapshot.is_none() {
-                        self.action_snapshot = Some(self.document_snapshot());
-                    }
-                    if self.lsp.resolve_code_action(&action) {
-                        self.status = format!("Resolving code action: {}", action.title);
-                        keep_snapshot = true;
-                    } else {
-                        self.status = "Code action requires an active language server".to_owned();
-                    }
-                } else if let Ok(edits) = action.edits {
-                    self.status = match self.apply_editor_action(edits) {
-                        Ok(count) => format!("Applied code action to {count} file(s)"),
-                        Err(error) => format!("Code action failed: {error}"),
-                    };
+                    self.resolve_or_preview_action(&action);
+                    keep_snapshot = self.action_snapshot.is_some();
+                } else if action.edits.is_ok() {
+                    self.resolve_or_preview_action(&action);
                 }
             }
+            visible = false;
+        }
+        if let Some((kind, label)) = source_action {
+            self.request_source_action_kind(kind, label);
+            keep_snapshot = self.action_snapshot.is_some();
             visible = false;
         }
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
@@ -2511,6 +2899,7 @@ impl EditorApp {
         }
         if !visible && !keep_snapshot {
             self.action_snapshot = None;
+            self.v04.pending_action_title = None;
         }
         self.quick_fixes_open = visible;
     }
