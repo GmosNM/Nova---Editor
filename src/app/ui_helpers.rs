@@ -1067,29 +1067,43 @@ pub(super) fn configure_windows_fonts(
     let windows = env::var_os("WINDIR").ok_or("Windows font directory is unavailable")?;
     let directory = PathBuf::from(windows).join("Fonts");
     let mut fonts = egui::FontDefinitions::default();
+    // Keep only egui's own icon font from the embedded defaults; native Windows
+    // fonts replace the bundled text fonts and avoid parsing unused faces.
+    for name in ["Hack", "Ubuntu-Light", "NotoEmoji-Regular", "emoji-icon-font"] {
+        fonts.font_data.remove(name);
+    }
+    fonts
+        .families
+        .insert(egui::FontFamily::Proportional, Vec::new());
+    fonts
+        .families
+        .insert(egui::FontFamily::Monospace, Vec::new());
+    let mut loaded_files: Vec<String> = Vec::new();
     let mut errors = Vec::new();
-    for (name, filename) in [
-        ("windows-ui", "segoeui.ttf"),
-        ("windows-symbols", "seguisym.ttf"),
-        ("windows-emoji", "seguiemj.ttf"),
-    ] {
-        let path = directory.join(filename);
-        match fs::read(&path) {
-            Ok(data) => {
-                fonts.font_data.insert(
-                    name.to_owned(),
-                    std::sync::Arc::new(egui::FontData::from_owned(data)),
-                );
-                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                    fonts
-                        .families
-                        .entry(family)
-                        .or_default()
-                        .push(name.to_owned());
-                }
+    let ui_path = directory.join("segoeui.ttf");
+    match fs::read(&ui_path) {
+        Ok(data) => {
+            fonts.font_data.insert(
+                "windows-ui".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(data)),
+            );
+            loaded_files.push("segoeui.ttf".to_owned());
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("windows-ui".to_owned());
             }
-            Err(error) => errors.push(format!("{}: {error}", path.display())),
         }
+        Err(error) => errors.push(format!("{}: {error}", ui_path.display())),
+    }
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push("egui-icons".to_owned());
     }
     let mut configured = Vec::new();
     for (index, fallback) in fallbacks
@@ -1112,28 +1126,39 @@ pub(super) fn configure_windows_fonts(
             "source code pro" => ["SourceCodePro-Regular.ttf"].as_slice(),
             _ => {
                 let direct = directory.join(fallback);
-                if direct.is_file() {
-                    let key = format!("custom-{index}");
+                let name = direct
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(fallback)
+                    .to_ascii_lowercase();
+                if direct.is_file() && !loaded_files.contains(&name) {
                     if let Ok(data) = fs::read(&direct) {
+                        let key = format!("custom-{index}");
                         fonts.font_data.insert(
                             key.clone(),
                             std::sync::Arc::new(egui::FontData::from_owned(data)),
                         );
+                        loaded_files.push(name);
                         configured.push(key);
                     }
                 }
                 continue;
             }
         };
-        if let Some((_, data)) = filename.iter().find_map(|name| {
+        if let Some((name, data)) = filename.iter().find_map(|name| {
             let path = directory.join(name);
             fs::read(&path).ok().map(|data| (*name, data))
         }) {
+            let lower = name.to_ascii_lowercase();
+            if loaded_files.contains(&lower) {
+                continue;
+            }
             let key = format!("custom-{index}");
             fonts.font_data.insert(
                 key.clone(),
                 std::sync::Arc::new(egui::FontData::from_owned(data)),
             );
+            loaded_files.push(lower);
             configured.push(key);
         }
     }
@@ -1147,6 +1172,56 @@ pub(super) fn configure_windows_fonts(
         }
     }
     ctx.set_fonts(fonts);
+    let lazy_fonts = [
+        ("windows-symbols", "seguisym.ttf"),
+        ("windows-emoji", "seguiemj.ttf"),
+    ];
+    let mut lazy_paths = Vec::new();
+    for (name, filename) in lazy_fonts {
+        let path = directory.join(filename);
+        if path.is_file() {
+            lazy_paths.push((name, path));
+        } else {
+            errors.push(format!("{}: file not found", path.display()));
+        }
+    }
+    let symbol = std::sync::Arc::new(std::sync::Mutex::new(None::<Option<egui::FontData>>));
+    let emoji = std::sync::Arc::new(std::sync::Mutex::new(None::<Option<egui::FontData>>));
+    let symbol_path = lazy_paths
+        .iter()
+        .find(|(name, _)| *name == "windows-symbols")
+        .map(|(_, path)| path.clone());
+    let emoji_path = lazy_paths
+        .iter()
+        .find(|(name, _)| *name == "windows-emoji")
+        .map(|(_, path)| path.clone());
+    ctx.set_font_providers(vec![std::sync::Arc::new(
+        move |request: &egui::FallbackRequest<'_>| {
+            let character = request.cluster.chars().next()?;
+            let use_emoji = matches!(character as u32, 0x1F000..=0x1FAFF);
+            let (path, cache, name) = if use_emoji {
+                (emoji_path.as_ref()?, &emoji, "windows-emoji")
+            } else {
+                (symbol_path.as_ref()?, &symbol, "windows-symbols")
+            };
+            let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let data = guard.get_or_insert_with(|| {
+                fs::read(path)
+                    .ok()
+                    .map(egui::FontData::from_owned)
+            });
+            data.clone().map(|data| {
+                egui::FontInsert::new(
+                    name,
+                    data,
+                    vec![egui::InsertFontFamily {
+                        family: request.family.clone(),
+                        priority: egui::FontPriority::Lowest,
+                    }],
+                )
+            })
+        },
+    )]);
     if errors.is_empty() {
         Ok(())
     } else {

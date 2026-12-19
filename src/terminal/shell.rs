@@ -133,12 +133,59 @@ pub(super) fn wsl_mount_path(path: &Path) -> String {
     }
 }
 
+fn powershell_integration_script() -> &'static str {
+    r#"$global:__NovaOriginalPrompt = $function:prompt; function global:prompt { $code = if ($null -ne $global:LASTEXITCODE) { $global:LASTEXITCODE } else { 0 }; $esc = [char]27; $cwd = (Get-Location).Path.Replace('\','/'); $label = "PS $((Get-Location).Path)> "; $global:LASTEXITCODE = 0; return "$esc]133;D;$code$esc\$esc]133;A$esc\$esc]7;file://localhost/$cwd$esc\$label$esc]133;B$esc\" }"#
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        output.push(TABLE[(first >> 2) as usize] as char);
+        output.push(TABLE[(((first & 0x03) << 4) | (second >> 4)) as usize] as char);
+        output.push(if chunk.len() > 1 {
+            TABLE[(((second & 0x0f) << 2) | (third >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        output.push(if chunk.len() > 2 {
+            TABLE[(third & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    output
+}
+
+pub(super) fn powershell_encoded_command(script: &str) -> String {
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    base64_encode(&bytes)
+}
+
+pub(super) fn shell_integration_command_line(
+    shell: TerminalShell,
+    command_line: String,
+) -> (String, bool) {
+    match shell {
+        TerminalShell::PowerShell | TerminalShell::Pwsh => {
+            let encoded = powershell_encoded_command(powershell_integration_script());
+            (format!("{command_line} -NoExit -EncodedCommand {encoded}"), true)
+        }
+        _ => (command_line, false),
+    }
+}
+
 pub(super) fn shell_integration_setup(shell: TerminalShell) -> Option<String> {
     match shell {
-        TerminalShell::PowerShell | TerminalShell::Pwsh => Some(
-            r#"$global:__NovaOriginalPrompt = $function:prompt; function global:prompt { $code = if ($null -ne $global:LASTEXITCODE) { $global:LASTEXITCODE } else { 0 }; $esc = [char]27; $cwd = (Get-Location).Path.Replace('\','/'); $label = "PS $((Get-Location).Path)> "; $global:LASTEXITCODE = 0; return "$esc]133;D;$code$esc\$esc]133;A$esc\$esc]7;file://localhost/$cwd$esc\$label$esc]133;B$esc\" }"#
-                .to_owned(),
-        ),
+        TerminalShell::PowerShell | TerminalShell::Pwsh => {
+            Some(powershell_integration_script().to_owned())
+        }
         TerminalShell::Bash => {
             let script = r#"__nova_prompt_command() {
     local exit_code=$?

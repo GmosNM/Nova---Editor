@@ -231,6 +231,7 @@ impl TaskProcessControl {
             command.env(key, value);
         }
         command.env("NOVA_TERMINAL", "task");
+        command.creation_flags(0x0800_0000);
         let mut child = command
             .spawn()
             .map_err(|error| format!("Could not start task: {error}"))?;

@@ -401,7 +401,7 @@ fn windows_fallback_fonts_include_editor_symbols() {
     configure_windows_fonts(&ctx, "", true).expect("load Windows fallback fonts");
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         for font in [FontId::proportional(14.0), FontId::monospace(14.0)] {
-            for character in "▾▸↻−×•…ع".chars() {
+            for character in "▾▸↻−×•…ع😀⚡".chars() {
                 assert!(
                     ui.fonts_mut(|fonts| fonts.has_glyph(&font, character)),
                     "missing {character:?} in {font:?}"

@@ -1286,6 +1286,82 @@ fn powershell_integration_works_without_script_execution_policy() {
     assert!(stdout.contains("file://localhost/"), "{stdout:?}");
 }
 
+fn decode_base64(input: &str) -> Vec<u8> {
+    let mut decoded = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        if byte == b'=' {
+            break;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            decoded.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    decoded
+}
+
+#[test]
+fn powershell_shell_integration_launches_with_encoded_command() {
+    let setup = shell_integration_setup(TerminalShell::PowerShell).unwrap();
+    let config = TerminalConfig::default();
+    let (command_line, via_launch) =
+        shell_integration_command_line(TerminalShell::PowerShell, config.command_line());
+    assert!(via_launch);
+    assert!(command_line.starts_with("powershell.exe -NoLogo -NoExit -EncodedCommand "));
+    let encoded = command_line
+        .rsplit_once(" -EncodedCommand ")
+        .unwrap()
+        .1;
+    let decoded = decode_base64(encoded);
+    assert_eq!(decoded.len() % 2, 0);
+    let units: Vec<u16> = decoded
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    assert_eq!(String::from_utf16(&units).unwrap(), setup);
+
+    let (cmd_line, cmd_via_launch) =
+        shell_integration_command_line(TerminalShell::Cmd, "cmd.exe".to_owned());
+    assert!(!cmd_via_launch);
+    assert_eq!(cmd_line, "cmd.exe");
+}
+
+#[test]
+fn powershell_integration_starts_silently_without_echoing_setup() {
+    let mut config = TerminalConfig::default();
+    config.shell_integration = true;
+    config.shell = TerminalShell::PowerShell;
+    let mut session = PtySession::new_with_profile(7, Some(std::env::temp_dir()), &config, None);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        session.poll_results();
+        if session.last_prompt_row.is_some() && session.working_directory.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let text = session.emulator.plain_text();
+    assert!(session.alive, "{text}");
+    assert!(session.last_prompt_row.is_some(), "{text}");
+    assert!(session.working_directory.is_some(), "{text}");
+    assert!(!text.contains("function global:prompt"), "{text}");
+    assert!(!text.contains("EncodedCommand"), "{text}");
+    assert!(!text.contains("133;"), "{text}");
+    drop(session);
+}
+
 #[test]
 fn cmd_shell_integration_marks_prompt_boundaries_and_cwd_without_leaks() {
     use crate::settings::TerminalProfile;

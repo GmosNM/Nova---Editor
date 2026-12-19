@@ -111,7 +111,13 @@ impl PtySession {
             config.custom_command.clone()
         };
         let shell_label = shell_display_name(shell, &custom_shell);
-        let command_line = profile.command_line_with(config);
+        let mut command_line = profile.command_line_with(config);
+        let mut integration_via_launch = false;
+        if config.shell_integration {
+            let (line, via_launch) = shell_integration_command_line(shell, command_line);
+            command_line = line;
+            integration_via_launch = via_launch;
+        }
         let mut env = profile.env.clone();
         if config.shell_integration {
             env.insert("NOVA_SHELL_INTEGRATION".into(), "1".into());
@@ -186,6 +192,7 @@ impl PtySession {
             scroll_to_row: None,
         };
         if config.shell_integration
+            && !integration_via_launch
             && let Some(setup) = shell_integration_setup(shell)
         {
             session.send_input(format!("{setup}\r").as_bytes());
@@ -699,13 +706,19 @@ impl PtySession {
 
     pub(super) fn restart_with_volume_and_startup(&mut self, volume: f32, startup_command: Option<&str>) {
         let _ = self.sender.send(pty::PtyRequest::Shutdown);
-        let command_line = TerminalConfig {
+        let mut command_line = TerminalConfig {
             shell: self.shell,
             custom_command: self.custom_shell.clone(),
             shell_integration: self.shell_integration,
             ..TerminalConfig::default()
         }
         .command_line();
+        let mut integration_via_launch = false;
+        if self.shell_integration {
+            let (line, via_launch) = shell_integration_command_line(self.shell, command_line);
+            command_line = line;
+            integration_via_launch = via_launch;
+        }
         let mut env = self.profile_env.clone();
         if !self.shell_integration && !env.is_empty() {
             env.remove("NOVA_SHELL_INTEGRATION");
@@ -737,6 +750,7 @@ impl PtySession {
         self.reset_input_line();
         self.invalidate_search();
         if self.shell_integration
+            && !integration_via_launch
             && let Some(setup) = shell_integration_setup(self.shell)
         {
             self.send_input(format!("{setup}\r").as_bytes());

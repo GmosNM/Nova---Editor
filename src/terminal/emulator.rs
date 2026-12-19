@@ -54,6 +54,20 @@ impl Cell {
     pub(super) fn is_continuation(&self) -> bool {
         self.width == 0
     }
+
+    fn is_default_blank(&self) -> bool {
+        self.ch == ' ' && self.width == 1 && self.style == CellStyle::default()
+    }
+}
+
+fn trim_scrollback_row(mut line: Vec<Cell>) -> Vec<Cell> {
+    let mut end = line.len();
+    while end > 0 && line[end - 1].is_default_blank() {
+        end -= 1;
+    }
+    line.truncate(end);
+    line.shrink_to_fit();
+    line
 }
 
 pub(super) fn to_ansi_style(style: CellStyle, dark: bool) -> AnsiStyle {
@@ -634,15 +648,16 @@ impl TerminalEmulator {
         self.rows = rows;
         if rows < old_rows {
             while self.main.lines.len() > rows && self.main.cursor_row >= rows {
-                if let Some(line) = self.main.lines.first().cloned() {
-                    self.main.scrollback.push_back(line);
-                    while self.main.scrollback.len() > self.scrollback_limit {
-                        self.main.scrollback.pop_front();
-                    }
-                    self.main.cursor_row = self.main.cursor_row.saturating_sub(1);
-                    self.main.saved_row = self.main.saved_row.saturating_sub(1);
+                if self.main.lines.is_empty() {
+                    break;
                 }
-                self.main.lines.remove(0);
+                let line = trim_scrollback_row(self.main.lines.remove(0));
+                self.main.scrollback.push_back(line);
+                while self.main.scrollback.len() > self.scrollback_limit {
+                    self.main.scrollback.pop_front();
+                }
+                self.main.cursor_row = self.main.cursor_row.saturating_sub(1);
+                self.main.saved_row = self.main.saved_row.saturating_sub(1);
             }
         }
         Self::resize_buffer(&mut self.main, cols, rows, old_cols);
@@ -1258,7 +1273,9 @@ impl TerminalEmulator {
         }
         if !alt_active {
             self.scroll_up_total = self.scroll_up_total.saturating_add(count);
-            self.main.scrollback.extend(removed);
+            self.main
+                .scrollback
+                .extend(removed.into_iter().map(trim_scrollback_row));
             while self.main.scrollback.len() > self.scrollback_limit {
                 self.main.scrollback.pop_front();
             }
@@ -1769,5 +1786,19 @@ mod tests {
         assert_eq!(insensitive.len(), 1);
         assert!(emulator.find_matches_regex("(", true).is_err());
         assert!(emulator.find_matches("", true).is_empty());
+    }
+    #[test]
+    fn scrollback_rows_trim_default_trailing_blanks() {
+        let mut emulator = TerminalEmulator::new(80, 2);
+        emulator.feed("short\r\n\r\nline2\r\n");
+        let scrollback_row = emulator.row_at(0).unwrap();
+        assert_eq!(scrollback_row.len(), 5);
+        assert_eq!(
+            scrollback_row.iter().map(|cell| cell.ch).collect::<String>(),
+            "short"
+        );
+        assert_eq!(emulator.row_at(1).unwrap().len(), 0);
+        assert_eq!(emulator.selected_text(0, 0, 2, 80).as_deref(), Some("short\n\nline2"));
+        assert_eq!(emulator.find_matches("short", true).len(), 1);
     }
 }

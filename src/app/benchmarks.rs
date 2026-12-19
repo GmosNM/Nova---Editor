@@ -560,6 +560,99 @@ fn process_handle_count() -> u32 {
 }
 
 #[test]
+#[ignore = "prints process and font-atlas memory breakdown"]
+fn ui_memory_profile_benchmark() {
+    let root = env::temp_dir().join(format!(
+        "nova-memory-profile-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let app_data = root.join("app-data");
+    let workspace_root = root.join("workspace");
+    fs::create_dir_all(&app_data).unwrap();
+    fs::create_dir_all(&workspace_root).unwrap();
+    let path = workspace_root.join("sample.py");
+    fs::write(
+        &path,
+        "def greet(name: str) -> str:\n    return f'hello {name}'\n".repeat(80),
+    )
+    .unwrap();
+    let config = EditorConfig::default();
+    let base = process_memory_kb();
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        config,
+        Some(app_data.clone()),
+    );
+    let after_app = process_memory_kb();
+    let ctx = egui::Context::default();
+    configure_windows_fonts(&ctx, &editor.config.font_fallbacks, false).unwrap();
+    editor.config.onboarding_complete = true;
+    editor.welcome_open = false;
+    editor.config.backup_history = false;
+    editor.mode = Mode::Insert;
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+    let mut clock = 0.0;
+    let mut run_frames = |editor: &mut EditorApp, frames: usize| {
+        for _ in 0..frames {
+            clock += 0.1;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(clock),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    editor.show_ui(ui, &ctx);
+                },
+            );
+            output.textures_delta.clear();
+        }
+    };
+    run_frames(&mut editor, 5);
+    let (resolution, fill, galleys) = ctx.fonts(|fonts| {
+        (
+            fonts.font_image_resolution(),
+            fonts.font_atlas_fill_ratio(),
+            fonts.num_galleys_in_cache(),
+        )
+    });
+    let after_ui = process_memory_kb();
+    editor.workspace.open(&workspace_root).unwrap();
+    editor.open_path(path.clone());
+    run_frames(&mut editor, 10);
+    let (resolution2, fill2, galleys2) = ctx.fonts(|fonts| {
+        (
+            fonts.font_image_resolution(),
+            fonts.font_atlas_fill_ratio(),
+            fonts.num_galleys_in_cache(),
+        )
+    });
+    let after_workspace = process_memory_kb();
+    println!(
+        "BENCH memory_profile base_rss={} app_rss={} ui_rss={} workspace_rss={} | base_priv={} app_priv={} ui_priv={} workspace_priv={} | atlas={:?} fill={:.3} galleys={} | atlas_ws={:?} fill={:.3} galleys={}",
+        base.0,
+        after_app.0,
+        after_ui.0,
+        after_workspace.0,
+        base.2,
+        after_app.2,
+        after_ui.2,
+        after_workspace.2,
+        resolution,
+        fill,
+        galleys,
+        resolution2,
+        fill2,
+        galleys2,
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 #[ignore = "measures idle full-UI CPU usage and tab lifecycle memory stability"]
 fn idle_cpu_and_memory_leak_benchmark() {
     let root = env::temp_dir().join(format!(
