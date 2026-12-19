@@ -103,6 +103,8 @@ Already present in the 0.1 foundation:
 
 **Goal:** make Nova comfortable on real multi-folder, multi-language repositories.
 
+**Status:** implemented in the current 0.3 development line; automated coverage is in `src/app/v03_tests.rs`, `src/app/explorer.rs`, and `src/workspace.rs`, and manual checks are in [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md).
+
 ### Workspace model
 
 - Multi-root workspaces and saved `.nova-workspace` files.

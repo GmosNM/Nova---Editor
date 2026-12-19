@@ -98,6 +98,80 @@ fn diagnostic_severity_label(severity: u32) -> &'static str {
     }
 }
 
+fn settings_page_meta(tab: usize) -> (&'static str, &'static str) {
+    match tab {
+        0 => ("General", "Editor behavior, motion, and recovery"),
+        1 => ("Appearance", "Theme, whitespace, and token colors"),
+        2 => ("Typography", "Fonts, sizing, and per-language overrides"),
+        3 => ("Keys", "Shortcuts and command bindings"),
+        4 => ("AI", "Provider, command, and sign-in"),
+        5 => ("Language servers", "LSP setup, Python, and diagnostics"),
+        6 => ("Workspace", "Trust, overrides, and workspace files"),
+        7 => ("Terminal", "Shell profile and command line"),
+        8 => ("Files & safety", "External changes, backups, and large files"),
+        _ => ("Settings", "Configure Nova"),
+    }
+}
+
+fn settings_heading(ui: &mut egui::Ui, text: &str, palette: &Palette) {
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(text)
+            .strong()
+            .size(13.5)
+            .color(palette.text),
+    );
+}
+
+fn language_display_name(language: &str) -> String {
+    match language {
+        "bash" => "Shell (bash)".to_owned(),
+        "csharp" => "C#".to_owned(),
+        "cpp" => "C++".to_owned(),
+        "css" => "CSS".to_owned(),
+        "html" => "HTML".to_owned(),
+        "javascript" => "JavaScript".to_owned(),
+        "json" => "JSON".to_owned(),
+        "php" => "PHP".to_owned(),
+        "sql" => "SQL".to_owned(),
+        "toml" => "TOML".to_owned(),
+        "tsx" => "TypeScript React".to_owned(),
+        "typescript" => "TypeScript".to_owned(),
+        "yaml" => "YAML".to_owned(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => {
+                    first.to_uppercase().collect::<String>() + chars.as_str()
+                }
+                None => String::new(),
+            }
+        }
+    }
+}
+
+fn sentence_case(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn lsp_tip(ui: &mut egui::Ui, text: &str, palette: &Palette) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 16.0), Sense::hover());
+        ui.painter().circle_filled(
+            Pos2::new(rect.center().x, rect.center().y),
+            2.0,
+            palette.accent,
+        );
+        ui.add(
+            egui::Label::new(RichText::new(text).size(11.5).color(palette.muted)).wrap(),
+        );
+    });
+}
+
 impl EditorApp {
     pub(super) fn show_welcome(&mut self, ctx: &egui::Context) {
         let mut done = false;
@@ -390,9 +464,12 @@ impl EditorApp {
         let mut visible = self.recent_open;
         let mut selected_file = None;
         let mut selected_workspace = None;
+        let mut toggle_pin = None;
+        let mut open_workspace_file_dialog = false;
+        let ordered = self.ordered_recent_workspaces();
         egui::Window::new("Recent")
             .open(&mut visible)
-            .default_size([500.0, 320.0])
+            .default_size([560.0, 360.0])
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.strong("Files");
@@ -405,17 +482,51 @@ impl EditorApp {
                         }
                     }
                     ui.separator();
-                    ui.strong("Workspaces");
-                    if self.recent_workspaces.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.strong("Workspaces");
+                        if ui.small_button("Open .nova-workspace...").clicked() {
+                            open_workspace_file_dialog = true;
+                        }
+                    });
+                    if ordered.is_empty() {
                         ui.label("No recent workspaces");
                     }
-                    for path in &self.recent_workspaces {
-                        if ui.button(path.display().to_string()).clicked() {
-                            selected_workspace = Some(path.clone());
-                        }
+                    for path in &ordered {
+                        let pinned = self.v03.pinned_workspaces.iter().any(|item| {
+                            item == path
+                                || fs::canonicalize(item).ok() == fs::canonicalize(path).ok()
+                        });
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    format!(
+                                        "{} {}",
+                                        if pinned { "★" } else { " " },
+                                        path.display()
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                selected_workspace = Some(path.clone());
+                            }
+                            if ui
+                                .small_button(if pinned { "Unpin" } else { "Pin" })
+                                .clicked()
+                            {
+                                toggle_pin = Some(path.clone());
+                            }
+                        });
                     }
                 });
             });
+        if let Some(path) = toggle_pin {
+            self.toggle_workspace_pin(&path);
+        }
+        if open_workspace_file_dialog {
+            visible = false;
+            self.open_workspace_file_dialog();
+        }
         if let Some(path) = selected_file {
             self.open_path(path);
             visible = false;
@@ -558,6 +669,436 @@ impl EditorApp {
         self.diagnostics_open = visible;
     }
 
+    pub(super) fn show_lsp_setup(&mut self, ctx: &egui::Context) {
+        let palette = self.palette;
+        let mut visible = self.lsp_setup_open;
+        let state = self.lsp.state;
+        let status = self.lsp.status.clone();
+        let error = self.lsp.error_detail().map(str::to_owned);
+        let log = self.lsp.server_log_tail().map(str::to_owned);
+        let server_name = self.lsp.server_name().map(str::to_owned);
+        let server_program = self
+            .lsp
+            .server_program()
+            .map(|path| path.display().to_string());
+        let active_file = self.file.as_ref().map(|path| path.display().to_string());
+        let language = self
+            .file
+            .as_ref()
+            .and_then(|path| syntax::language_for_path(path));
+        let language_name = language.as_deref().map(language_display_name);
+        let guide = language.as_deref().and_then(lsp::language_server_guide);
+        let show_diagnostics = matches!(
+            state,
+            LspStatus::Connected | LspStatus::Indexing | LspStatus::Warning
+        );
+        let diagnostic_count = if show_diagnostics {
+            self.lsp
+                .status_diagnostic_count(self.workspace.roots(), self.file.as_deref())
+        } else {
+            0
+        };
+        let (badge_label, state_color, badge_icon) = match state {
+            LspStatus::NoServer => ("NO SERVER", palette.muted, DialogBadgeIcon::Code),
+            LspStatus::Connecting => ("CONNECTING", palette.warning, DialogBadgeIcon::Info),
+            LspStatus::Connected => ("CONNECTED", palette.insert, DialogBadgeIcon::Check),
+            LspStatus::Indexing => ("INDEXING", palette.warning, DialogBadgeIcon::Info),
+            LspStatus::Warning => ("WARNING", palette.warning, DialogBadgeIcon::Info),
+            LspStatus::Error => ("ERROR", palette.error, DialogBadgeIcon::Error),
+        };
+        let status_body = status
+            .strip_prefix("LSP: ")
+            .map(sentence_case)
+            .unwrap_or_else(|| status.clone());
+        let connected = state == LspStatus::Connected;
+        let mut retry_lsp = false;
+        let mut open_settings = false;
+        let mut close_clicked = false;
+        let mut copy_request: Option<(&'static str, String)> = None;
+
+        egui::Window::new("Language server setup")
+            .open(&mut visible)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width(632.0)
+            .frame(dialog_frame(&palette))
+            .show(ctx, |ui| {
+                ui.set_width(600.0);
+                ui.horizontal(|ui| {
+                    dialog_icon_badge(ui, badge_icon, state_color, &palette);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Language server")
+                                .strong()
+                                .size(17.0)
+                                .color(palette.text),
+                        );
+                        ui.label(
+                            RichText::new("Connection, diagnostics, and setup help")
+                                .size(11.5)
+                                .color(palette.muted),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        status_mode_badge(ui, badge_label, state_color);
+                    });
+                });
+                ui.add_space(10.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("lsp-setup-body")
+                    .max_height(520.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        dialog_card_frame(&palette).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            dialog_caps(ui, "STATUS", palette.muted);
+                            ui.add_space(5.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(status_body.as_str())
+                                        .size(13.0)
+                                        .color(palette.text),
+                                )
+                                .wrap(),
+                            );
+                        });
+
+                        if let Some(error) = error.as_deref() {
+                            ui.add_space(8.0);
+                            egui::Frame::NONE
+                                .fill(topbar_alpha(palette.error, 20))
+                                .stroke(egui::Stroke::new(
+                                    1.0,
+                                    topbar_alpha(palette.error, 90),
+                                ))
+                                .corner_radius(egui::CornerRadius::same(9))
+                                .inner_margin(egui::Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        dialog_caps(ui, "ERROR DETAIL", palette.error);
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if dialog_small_button(
+                                                    ui,
+                                                    "Copy error",
+                                                    DialogButtonKind::Secondary,
+                                                    true,
+                                                    &palette,
+                                                )
+                                                .clicked()
+                                                {
+                                                    copy_request = Some((
+                                                        "error detail",
+                                                        error.to_owned(),
+                                                    ));
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(5.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(error)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(palette.text),
+                                        )
+                                        .selectable(true)
+                                        .wrap(),
+                                    );
+                                });
+                        }
+
+                        ui.add_space(8.0);
+                        dialog_card_frame(&palette).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            dialog_caps(ui, "CONTEXT", palette.muted);
+                            ui.add_space(6.0);
+                            dialog_detail_row(
+                                ui,
+                                "File",
+                                active_file.as_deref().unwrap_or("No active file"),
+                                &palette,
+                            );
+                            dialog_detail_row(
+                                ui,
+                                "Language",
+                                language_name.as_deref().unwrap_or("Not detected"),
+                                &palette,
+                            );
+                            let server_row = server_name
+                                .as_deref()
+                                .or_else(|| guide.map(|guide| guide.server))
+                                .unwrap_or("No server configured");
+                            dialog_detail_row(ui, "Server", server_row, &palette);
+                            if let Some(program) = server_program.as_deref() {
+                                dialog_detail_row(ui, "Executable", program, &palette);
+                            }
+                            if show_diagnostics {
+                                let summary = if diagnostic_count == 1 {
+                                    "1 issue".to_owned()
+                                } else {
+                                    format!("{diagnostic_count} issues")
+                                };
+                                dialog_detail_row(ui, "Diagnostics", &summary, &palette);
+                            }
+                        });
+
+                        if let Some(log) = log.as_deref() {
+                            ui.add_space(8.0);
+                            dialog_card_frame(&palette)
+                                .fill(palette.bg)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        dialog_caps(ui, "SERVER LOG", palette.muted);
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if dialog_small_button(
+                                                    ui,
+                                                    "Copy log",
+                                                    DialogButtonKind::Secondary,
+                                                    true,
+                                                    &palette,
+                                                )
+                                                .clicked()
+                                                {
+                                                    copy_request = Some((
+                                                        "server log",
+                                                        log.to_owned(),
+                                                    ));
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(5.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("lsp-setup-log")
+                                        .max_height(120.0)
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(log)
+                                                        .monospace()
+                                                        .size(11.0)
+                                                        .color(palette.text),
+                                                )
+                                                .selectable(true)
+                                                .wrap(),
+                                            );
+                                        });
+                                });
+                        }
+
+                        ui.add_space(8.0);
+                        dialog_card_frame(&palette).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            dialog_caps(
+                                ui,
+                                if connected { "READY" } else { "SETUP HELP" },
+                                if connected {
+                                    palette.insert
+                                } else {
+                                    palette.muted
+                                },
+                            );
+                            ui.add_space(5.0);
+                            if let (Some(lang), Some(guide)) = (language_name.as_deref(), guide) {
+                                if connected {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{} is connected for {} files. Diagnostics, completion, and navigation are available.",
+                                                server_name
+                                                    .as_deref()
+                                                    .unwrap_or(guide.server),
+                                                lang
+                                            ))
+                                            .size(12.5)
+                                            .color(palette.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add_space(4.0);
+                                    lsp_tip(
+                                        ui,
+                                        "Use Retry LSP after changing PATH or language server settings.",
+                                        &palette,
+                                    );
+                                    lsp_tip(
+                                        ui,
+                                        "Open Settings to customize server settings or extra PATH entries.",
+                                        &palette,
+                                    );
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "For {} files, Nova looks for {}. Install it using its official instructions and keep it available on PATH.",
+                                                lang, guide.server
+                                            ))
+                                            .size(12.5)
+                                            .color(palette.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                    if let Some(command) = guide.install_command {
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui| {
+                                            dialog_caps(ui, "INSTALL COMMAND", palette.muted);
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Copy command",
+                                                        DialogButtonKind::Secondary,
+                                                        true,
+                                                        &palette,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        copy_request = Some((
+                                                            "install command",
+                                                            command.to_owned(),
+                                                        ));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        dialog_input_frame(&palette).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(command)
+                                                        .monospace()
+                                                        .size(11.5)
+                                                        .color(palette.text),
+                                                )
+                                                .selectable(true)
+                                                .wrap(),
+                                            );
+                                        });
+                                    }
+                                    ui.add_space(7.0);
+                                    lsp_tip(
+                                        ui,
+                                        "After installing, click Retry LSP. If it still fails, confirm the executable is on PATH.",
+                                        &palette,
+                                    );
+                                    lsp_tip(
+                                        ui,
+                                        "Large workspaces can take a moment to index after the server connects.",
+                                        &palette,
+                                    );
+                                }
+                            } else if let Some(lang) = language_name.as_deref() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "{lang} files are open, but Nova has no built-in language server mapping for this language."
+                                        ))
+                                        .size(12.5)
+                                        .color(palette.text),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(4.0);
+                                lsp_tip(
+                                    ui,
+                                    "Open Settings to review language server configuration.",
+                                    &palette,
+                                );
+                            } else {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            "Open a supported code file to start a language server. Nova detects the language from the file extension.",
+                                        )
+                                        .size(12.5)
+                                        .color(palette.text),
+                                    )
+                                    .wrap(),
+                                );
+                                if !connected {
+                                    ui.add_space(4.0);
+                                    lsp_tip(
+                                        ui,
+                                        "Then click Retry LSP if the server does not start automatically.",
+                                        &palette,
+                                    );
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(10.0);
+                dialog_divider(ui, &palette);
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if dialog_button(
+                        ui,
+                        "Retry LSP",
+                        DialogButtonKind::Primary,
+                        true,
+                        &palette,
+                    )
+                    .clicked()
+                    {
+                        retry_lsp = true;
+                    }
+                    if dialog_button(
+                        ui,
+                        "Open Settings",
+                        DialogButtonKind::Secondary,
+                        true,
+                        &palette,
+                    )
+                    .clicked()
+                    {
+                        open_settings = true;
+                    }
+                    if dialog_button(
+                        ui,
+                        "Close",
+                        DialogButtonKind::Ghost,
+                        true,
+                        &palette,
+                    )
+                    .clicked()
+                    {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            visible = false;
+        }
+        self.lsp_setup_open = visible && !close_clicked;
+        if let Some((label, text)) = copy_request {
+            ctx.copy_text(text);
+            self.status = format!("Copied LSP {label}");
+        }
+        if open_settings {
+            self.lsp_setup_open = false;
+            self.settings_tab = 5;
+            self.settings_open = true;
+        }
+        if retry_lsp {
+            self.sync_lsp_document();
+            self.status = "Retrying language server".to_owned();
+        }
+    }
+
     pub(super) fn show_settings(&mut self, ctx: &egui::Context) {
         let mut visible = self.settings_open;
         let mut save = false;
@@ -566,11 +1107,28 @@ impl EditorApp {
         let mut close_clicked = false;
         egui::Window::new("Settings")
             .open(&mut visible)
-            .default_size([780.0, 640.0])
-            .min_width(640.0)
+            .default_size([900.0, 660.0])
+            .min_width(680.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(self.palette.panel)
+                    .stroke(egui::Stroke::new(1.0, self.palette.border))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(16)),
+            )
             .show(ctx, |ui| {
                 self.show_settings_toolbar(ui, &mut import_clicked, &mut export_clicked);
-                ui.separator();
+                ui.add_space(4.0);
+                let (top_divider, _) = ui.allocate_exact_size(
+                    egui::Vec2::new(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(
+                    top_divider,
+                    0,
+                    topbar_alpha(self.palette.border, 190),
+                );
+                ui.add_space(8.0);
                 let tab = self.settings_tab;
                 let query = self.settings_search.trim().to_lowercase();
                 let searching = !query.is_empty();
@@ -593,7 +1151,88 @@ impl EditorApp {
                             || definition.id.contains(&query)
                             || binding.to_lowercase().contains(&query)
                     });
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                let body_height = ui.available_height().max(160.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::new(0.0, 4.0);
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(156.0, body_height),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_min_width(156.0);
+                            ui.set_max_width(156.0);
+                            ui.label(
+                                RichText::new("SECTIONS")
+                                    .strong()
+                                    .size(10.0)
+                                    .color(self.palette.muted),
+                            );
+                            ui.add_space(4.0);
+                            for (index, label) in [
+                                "General",
+                                "Appearance",
+                                "Typography",
+                                "Keys",
+                                "AI",
+                                "Language servers",
+                                "Workspace",
+                                "Terminal",
+                                "Files & safety",
+                            ]
+                            .iter()
+                            .enumerate()
+                            {
+                                if settings_nav_button(
+                                    ui,
+                                    label,
+                                    self.settings_tab == index,
+                                    &self.palette,
+                                ) {
+                                    self.settings_tab = index;
+                                }
+                            }
+                        },
+                    );
+                    ui.add_space(8.0);
+                    let (divider, _) = ui.allocate_exact_size(
+                        egui::Vec2::new(1.0, body_height),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(divider.center().x, divider.top()),
+                            Pos2::new(divider.center().x, divider.bottom()),
+                        ],
+                        egui::Stroke::new(1.0, topbar_alpha(self.palette.border, 170)),
+                    );
+                    ui.add_space(8.0);
+                    let content_width = ui.available_width().max(200.0);
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(content_width, body_height),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            let (page_title, page_subtitle) = if searching {
+                                ("Search results", "Sections and commands matching your search")
+                            } else {
+                                settings_page_meta(self.settings_tab)
+                            };
+                            ui.label(
+                                RichText::new(page_title)
+                                    .strong()
+                                    .size(18.0)
+                                    .color(self.palette.text),
+                            );
+                            ui.label(
+                                RichText::new(page_subtitle)
+                                    .size(11.5)
+                                    .color(self.palette.muted),
+                            );
+                            ui.add_space(6.0);
+                            let scroll_height = (ui.available_height() - 40.0).max(80.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("settings-sections")
+                                .max_height(scroll_height)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
                     if section(0, "General", "word wrap indent format inlay hints vim cursor motion breadcrumbs minimap smooth sticky reduced blink") {
                         self.show_settings_general(ui);
                     }
@@ -607,7 +1246,7 @@ impl EditorApp {
                         self.show_settings_keys(ui);
                     }
                     if section(4, "AI", "ai provider copilot qoder sign in command build") {
-                        ui.label(RichText::new("AI").strong());
+                        settings_heading(ui, "AI", &self.palette);
                     ui.label("AI provider");
                     let providers = [
                         (settings::AiProvider::GitHubCopilot, "GitHub Copilot"),
@@ -657,7 +1296,7 @@ impl EditorApp {
                     match self.settings_draft.ai.provider {
                         settings::AiProvider::GitHubCopilot => {
                             ui.separator();
-                            ui.label(RichText::new("GitHub Copilot sign-in").strong());
+                            settings_heading(ui, "GitHub Copilot sign-in", &self.palette);
                             ui.label("Sign in through your browser. Copilot CLI manages your credentials; Nova does not save them.");
                             ui.horizontal(|ui| {
                                 if ui
@@ -686,7 +1325,7 @@ impl EditorApp {
                         }
                         settings::AiProvider::Qoder => {
                             ui.separator();
-                            ui.label(RichText::new("Qoder sign-in").strong());
+                            settings_heading(ui, "Qoder sign-in", &self.palette);
                             ui.label("Sign in through your browser. Qoder CLI manages your credentials; Nova does not save them.");
                             ui.horizontal(|ui| {
                                 if ui
@@ -743,7 +1382,7 @@ impl EditorApp {
                     }
                     if section(5, "Language servers", "language servers lsp type checking pyright python interpreter environment venv") {
                     ui.separator();
-                    ui.label(RichText::new("Language servers").strong());
+                    settings_heading(ui, "Language servers", &self.palette);
                     ui.label("Type checking and import/search settings for all language servers.");
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Type checking");
@@ -792,7 +1431,7 @@ impl EditorApp {
                         );
                     });
                     ui.separator();
-                    ui.label(RichText::new("Python interpreter").strong());
+                    settings_heading(ui, "Python interpreter", &self.palette);
                     ui.label("Interpreter used by Pyright for diagnostics and completions.");
                     let workspace_root = self.workspace.root().map(Path::to_path_buf);
                     let detected = lsp::detect_python_environments(
@@ -877,7 +1516,7 @@ impl EditorApp {
                     }
                     if section(6, "Workspace", "workspace overrides sparse folder") {
                     ui.separator();
-                    ui.label(RichText::new("Workspace settings").strong());
+                    settings_heading(ui, "Workspace settings", &self.palette);
                     let workspace_root = self.workspace.root().map(Path::to_path_buf);
                     if let Some(root) = workspace_root.as_deref() {
                         ui.label(format!(
@@ -1121,7 +1760,7 @@ impl EditorApp {
                     }
                     if section(7, "Terminal", "terminal shell powershell cmd bash wsl working directory") {
                     ui.separator();
-                    ui.label(RichText::new("Terminal").strong());
+                    settings_heading(ui, "Terminal", &self.palette);
                     ui.label("Shell profile used for new and restarted terminal sessions.");
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Shell");
@@ -1165,13 +1804,27 @@ impl EditorApp {
                     if section(8, "Files & safety", "files autosave watcher external reload backups history version large file safety chord") {
                         self.show_settings_safety(ui);
                     }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        save = ui.button("Save settings").clicked();
-                        if ui.button("Close").clicked() {
-                            close_clicked = true;
-                        }
-                    });
+                                });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let save_button = egui::Button::new(
+                                    RichText::new("Save settings")
+                                        .strong()
+                                        .color(self.palette.bg),
+                                )
+                                .fill(self.palette.accent)
+                                .stroke(egui::Stroke::new(1.0, self.palette.accent))
+                                .corner_radius(egui::CornerRadius::same(7))
+                                .min_size(egui::Vec2::new(116.0, 28.0));
+                                if ui.add(save_button).clicked() {
+                                    save = true;
+                                }
+                                if topbar_action_button(ui, "Close", false, &self.palette).clicked() {
+                                    close_clicked = true;
+                                }
+                            });
+                        },
+                    );
                 });
             });
         if close_clicked {
@@ -1282,49 +1935,73 @@ impl EditorApp {
         import_clicked: &mut bool,
         export_clicked: &mut bool,
     ) {
-        ui.horizontal_wrapped(|ui| {
-            let tabs = [
-                "General",
-                "Appearance",
-                "Typography",
-                "Keys",
-                "AI",
-                "Language servers",
-                "Workspace",
-                "Terminal",
-                "Files & safety",
-            ];
-            for (index, label) in tabs.iter().enumerate() {
-                if ui
-                    .selectable_label(self.settings_tab == index, *label)
-                    .clicked()
-                {
-                    self.settings_tab = index;
-                }
-            }
-        });
         ui.horizontal(|ui| {
-            ui.label("Search settings");
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.settings_search)
-                    .hint_text("Filter sections and commands...")
-                    .desired_width(240.0),
-            );
-            add_text_edit_context_menu(&response, ui.ctx(), &self.settings_search);
-            if !self.settings_search.is_empty() && ui.small_button("Clear").clicked() {
-                self.settings_search.clear();
-            }
-            if ui.button("Import JSON").clicked() {
-                *import_clicked = true;
-            }
-            if ui.button("Export JSON").clicked() {
-                *export_clicked = true;
-            }
+            ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
+            let field_width = (ui.available_width() - 200.0).clamp(160.0, 430.0);
+            egui::Frame::NONE
+                .fill(self.palette.bg)
+                .stroke(egui::Stroke::new(1.0, self.palette.border))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(9, 4))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) = ui.allocate_exact_size(
+                            egui::Vec2::new(14.0, 18.0),
+                            egui::Sense::hover(),
+                        );
+                        let icon_center = Pos2::new(icon_rect.left() + 4.5, icon_rect.center().y - 1.0);
+                        let icon_stroke = egui::Stroke::new(1.3, self.palette.muted);
+                        ui.painter().circle_stroke(icon_center, 3.5, icon_stroke);
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(icon_center.x + 2.6, icon_center.y + 2.6),
+                                Pos2::new(icon_center.x + 5.8, icon_center.y + 5.8),
+                            ],
+                            icon_stroke,
+                        );
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut self.settings_search)
+                                .frame(egui::Frame::NONE)
+                                .hint_text("Search settings and commands...")
+                                .desired_width((field_width - 58.0).max(120.0)),
+                        );
+                        add_text_edit_context_menu(
+                            &response,
+                            ui.ctx(),
+                            &self.settings_search,
+                        );
+                        if !self.settings_search.is_empty()
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("×").color(self.palette.muted),
+                                    )
+                                    .frame(false)
+                                    .min_size(egui::Vec2::splat(18.0)),
+                                )
+                                .on_hover_text("Clear search")
+                                .clicked()
+                        {
+                            self.settings_search.clear();
+                        }
+                    });
+                });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add_space(4.0);
+                if topbar_action_button(ui, "Export JSON", false, &self.palette).clicked() {
+                    *export_clicked = true;
+                }
+                if topbar_action_button(ui, "Import JSON", false, &self.palette).clicked() {
+                    *import_clicked = true;
+                }
+            });
         });
     }
 
     fn show_settings_general(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Editing").strong());
+        settings_heading(ui, "Editing", &self.palette);
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.settings_draft.word_wrap, "Word wrap");
             ui.add(
@@ -1341,7 +2018,7 @@ impl EditorApp {
             ui.checkbox(&mut self.settings_draft.vim_mode, "Vim editing mode");
         });
         ui.separator();
-        ui.label(RichText::new("Editor appearance and motion").strong());
+        settings_heading(ui, "Editor appearance and motion", &self.palette);
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.settings_draft.breadcrumbs, "Breadcrumbs");
             ui.checkbox(&mut self.settings_draft.indent_guides, "Indentation guides");
@@ -1370,7 +2047,7 @@ impl EditorApp {
         });
         ui.label("Reduced motion disables smooth scrolling, smooth cursor motion and cursor blinking.");
         ui.separator();
-        ui.label(RichText::new("Autosave and recovery").strong());
+        settings_heading(ui, "Autosave and recovery", &self.palette);
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.settings_draft.autosave, "Autosave");
             ui.add(
@@ -1382,7 +2059,7 @@ impl EditorApp {
     }
 
     fn show_settings_appearance(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Theme").strong());
+        settings_heading(ui, "Theme", &self.palette);
         ui.horizontal_wrapped(|ui| {
             for theme in ThemeChoice::ALL {
                 ui.selectable_value(&mut self.settings_draft.theme, theme, theme.label());
@@ -1406,7 +2083,7 @@ impl EditorApp {
             }
         });
         ui.separator();
-        ui.label(RichText::new("Whitespace and guides").strong());
+        settings_heading(ui, "Whitespace and guides", &self.palette);
         ui.horizontal_wrapped(|ui| {
             ui.label("Render whitespace");
             for mode in settings::RenderWhitespace::ALL {
@@ -1443,7 +2120,7 @@ impl EditorApp {
             );
         });
         ui.separator();
-        ui.label(RichText::new("Token color overrides").strong());
+        settings_heading(ui, "Token color overrides", &self.palette);
         ui.label("Hex colors such as #ff8800 or #ff8800cc. Leave empty to use the theme color.");
         let overrides = &mut self.settings_draft.theme_overrides;
         ui.columns(2, |columns| {
@@ -1494,7 +2171,7 @@ impl EditorApp {
                 .color(self.palette.muted),
         );
         ui.separator();
-        ui.label(RichText::new("Per-language font size").strong());
+        settings_heading(ui, "Per-language font size", &self.palette);
         ui.label("Override the editor font size by file extension (for example py, rs, md).");
         let mut remove_key = None;
         for (extension, size) in self.settings_draft.language_font_sizes.iter_mut() {
@@ -1689,7 +2366,7 @@ impl EditorApp {
     }
 
     fn show_settings_safety(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("External files").strong());
+        settings_heading(ui, "External files", &self.palette);
         ui.checkbox(
             &mut self.settings_draft.watch_external_files,
             "Watch open files for external changes",
@@ -1699,7 +2376,7 @@ impl EditorApp {
             "Automatically reload unmodified files changed on disk",
         );
         ui.separator();
-        ui.label(RichText::new("Backups and local history").strong());
+        settings_heading(ui, "Backups and local history", &self.palette);
         ui.checkbox(
             &mut self.settings_draft.backup_history,
             "Keep a backup of the previous version on every save",
@@ -1713,7 +2390,7 @@ impl EditorApp {
             self.open_local_history();
         }
         ui.separator();
-        ui.label(RichText::new("Large files").strong());
+        settings_heading(ui, "Large files", &self.palette);
         ui.add(
             egui::DragValue::new(&mut self.settings_draft.large_file_mode_mb)
                 .range(1..=1024)
@@ -1726,7 +2403,7 @@ impl EditorApp {
                 .color(self.palette.muted),
         );
         ui.separator();
-        ui.label(RichText::new("Key chords").strong());
+        settings_heading(ui, "Key chords", &self.palette);
         ui.add(
             egui::DragValue::new(&mut self.settings_draft.chord_timeout_ms)
                 .range(200..=5000)

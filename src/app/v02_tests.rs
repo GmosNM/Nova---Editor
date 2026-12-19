@@ -668,6 +668,11 @@ fn session_restores_split_cursors_scroll_and_terminal_metadata() {
         left: left_id,
         right: right_id,
         active_left: false,
+        vertical: false,
+        minimized_left: false,
+        minimized_right: false,
+        maximized_left: false,
+        maximized_right: false,
     });
     editor.terminal.open = true;
     editor.terminal.set_panel_height(321.0);

@@ -1689,6 +1689,9 @@ impl EditorApp {
         if self.ai_chat.pending {
             return false;
         }
+        if !self.ensure_workspace_trusted("AI commands") {
+            return false;
+        }
         if question.is_empty() {
             self.status = "Enter a prompt for AI".to_owned();
             return false;
@@ -2452,217 +2455,671 @@ impl EditorApp {
         if !self.ai_chat.open {
             return;
         }
+        let palette = self.palette;
         egui::Panel::right("ai_chat")
             .default_size(if ctx.content_rect().width() < 1100.0 {
-                280.0
+                300.0
             } else {
-                340.0
+                360.0
             })
-            .min_size(240.0)
-            .max_size(460.0)
+            .min_size(250.0)
+            .max_size(480.0)
             .resizable(true)
-            .frame(egui::Frame::NONE.fill(self.palette.panel))
+            .frame(egui::Frame::NONE.fill(palette.panel))
             .show(root_ui, |ui| {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.heading(RichText::new("AI Chat").color(self.palette.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new("×").sense(egui::Sense::CLICK))
-                            .clicked()
-                        {
-                            self.ai_chat.open = false;
-                        }
-                        if ui
-                            .add(egui::Button::new("Clear").sense(egui::Sense::CLICK))
-                            .clicked()
-                        {
-                            self.ai_chat.messages.clear();
-                        }
-                    });
-                });
-                ui.separator();
                 if self.ai_chat.pending {
                     ctx.request_repaint_after(Duration::from_millis(120));
                 }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Provider").color(self.palette.muted));
-                    ui.add_enabled_ui(!self.ai_chat.pending, |ui| {
-                        egui::ComboBox::from_id_salt("ai-chat-provider")
-                            .selected_text(self.config.ai.provider.label())
-                            .show_ui(ui, |ui| {
-                                for provider in [
-                                    settings::AiProvider::GitHubCopilot,
-                                    settings::AiProvider::Qoder,
-                                    settings::AiProvider::CustomCommand,
-                                ] {
-                                    let active = self.config.ai.provider == provider;
-                                    if ui
-                                        .add(
-                                            egui::Button::selectable(active, provider.label())
-                                                .sense(egui::Sense::CLICK),
-                                        )
+                egui::Frame::NONE
+                    .fill(palette.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(7.0, 0.0);
+                            ai_chat_header_badge(ui, &palette);
+                            ui.label(
+                                RichText::new("AI Chat")
+                                    .strong()
+                                    .size(14.0)
+                                    .color(palette.text),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if ai_chat_close_button(ui, &palette)
+                                        .on_hover_text("Close AI chat")
                                         .clicked()
                                     {
-                                        self.select_ai_provider(provider);
+                                        self.ai_chat.open = false;
+                                        self.ai_chat.input_focused = false;
                                     }
-                                }
-                            });
-                    });
-                });
-                ui.separator();
-
-                let history_height = (ui.available_height() - 360.0).max(80.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("ai-panel")
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("ai-history")
-                            .stick_to_bottom(true)
-                            .max_height(history_height)
-                            .show(ui, |ui| {
-                                for message in &self.ai_chat.messages {
-                                    let is_output = message.role == settings::AiChatRole::Output;
-                                    let (role_label, role_color) = match message.role {
-                                        settings::AiChatRole::User => ("You", self.palette.accent),
-                                        settings::AiChatRole::Assistant => ("AI", self.palette.insert),
-                                        settings::AiChatRole::Thinking => {
-                                            ("Thinking", self.palette.muted)
-                                        }
-                                        settings::AiChatRole::Output => {
-                                            ("Output", Color32::from_rgb(240, 185, 80))
-                                        }
-                                    };
-                                    ui.group(|ui| {
-                                        ui.label(
-                                            RichText::new(role_label)
-                                                .small()
-                                                .strong()
-                                                .color(role_color),
-                                        );
-                                        let content = if is_output {
-                                            RichText::new(&message.content)
-                                                .monospace()
-                                                .small()
-                                                .color(self.palette.text)
-                                        } else if message.role == settings::AiChatRole::Assistant {
-                                            RichText::new(chat_summary(&message.content))
-                                                .color(self.palette.text)
-                                        } else if message.role == settings::AiChatRole::Thinking {
-                                            RichText::new(&message.content)
-                                                .small()
-                                                .color(self.palette.muted)
-                                        } else {
-                                            RichText::new(&message.content).color(self.palette.text)
-                                        };
-                                        ui.label(content);
-                                    });
-                                }
-                                if self.ai_chat.pending {
-                                    if self.ai_chat.thinking.trim().is_empty() {
-                                        let dots = ".".repeat(
-                                            1 + self
-                                                .ai_chat
-                                                .pending_started
-                                                .map(|started| {
-                                                    (started.elapsed().as_millis() / 450) as usize
-                                                })
-                                                .unwrap_or(0)
-                                                % 3,
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} is thinking{dots}",
-                                                self.config.ai.provider.label()
-                                            ))
-                                            .color(self.palette.muted),
-                                        );
-                                    } else {
-                                        ui.group(|ui| {
-                                            ui.label(
-                                                RichText::new("Thinking")
-                                                    .small()
-                                                    .strong()
-                                                    .color(self.palette.muted),
-                                            );
-                                            ui.label(
-                                                RichText::new(self.ai_chat.thinking.trim())
-                                                    .small()
-                                                    .color(self.palette.muted),
-                                            );
-                                        });
-                                        ui.label(
-                                            RichText::new("Working on the final response…")
-                                                .small()
-                                                .color(self.palette.muted),
-                                        );
-                                    }
-                                }
-                            });
-
-                        ui.separator();
-                        self.show_ai_validation(ui);
-                        self.show_ai_run(ui);
-                        if let Some(review) = self.ai_chat.review.as_ref() {
-                            if review.is_workspace() {
-                                ui.label("Review the proposed workspace changes in the editor area.");
-                            } else {
-                                ui.label("Review the proposed changes in the original file tab.");
-                            }
-                            if !self.reviewing_ai_change()
-                                && ui
-                                    .add(
-                                        egui::Button::new("Discard proposed changes")
-                                            .sense(egui::Sense::CLICK),
+                                    if dialog_small_button(
+                                        ui,
+                                        "Clear",
+                                        DialogButtonKind::Ghost,
+                                        !self.ai_chat.messages.is_empty(),
+                                        &palette,
                                     )
+                                    .on_hover_text("Clear conversation")
                                     .clicked()
-                            {
-                                self.discard_ai_review();
-                            }
+                                    {
+                                        self.ai_chat.messages.clear();
+                                    }
+                                },
+                            );
+                        });
+                    });
+                egui::Frame::NONE
+                    .fill(palette.panel)
+                    .inner_margin(egui::Margin::symmetric(12, 0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        dialog_caps(ui, "PROVIDER", palette.muted);
+                        if let Some(provider) = ai_provider_picker(
+                            ui,
+                            self.config.ai.provider,
+                            !self.ai_chat.pending,
+                            &palette,
+                        ) {
+                            self.select_ai_provider(provider);
                         }
+                    });
+                ui.add_space(10.0);
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(12, 0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        dialog_divider(ui, &palette);
+                    });
+
+                egui::Panel::bottom("ai_chat_composer")
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(palette.panel)
+                            .inner_margin(egui::Margin::symmetric(12, 10)),
+                    )
+                    .show(ui, |ui| {
+                        self.show_ai_automation(ui);
+                        ui.add_space(6.0);
                         let sent = if self.workspace.root().is_some() {
                             "The current file and relevant workspace files are sent with your request."
                         } else {
                             "The complete current file is sent with your request."
                         };
-                        ui.label(RichText::new(sent).small().color(self.palette.muted));
-                        ui.checkbox(
+                        ui.label(
+                            RichText::new(sent)
+                                .size(10.5)
+                                .color(palette.muted),
+                        );
+                        ui.add_space(4.0);
+                        modern_toggle(
+                            ui,
                             &mut self.ai_chat.include_selection,
                             "Focus on selected code",
+                            &palette,
                         );
-                        let response = ui.add(
-                            egui::TextEdit::multiline(&mut self.ai_chat.input)
-                                .hint_text("Ask about this code or workspace")
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY),
-                        );
-                        add_text_edit_context_menu(&response, ui.ctx(), &self.ai_chat.input);
-                        self.ai_chat.input_focused = response.has_focus();
-                        ui.horizontal(|ui| {
-                            let send = ui
-                                .add_enabled(
-                                    !self.ai_chat.pending
-                                        && self.ai_chat.review.is_none()
-                                        && !self.ai_chat.validation.prepare_needed
-                                        && self.ai_chat.validation.plan.is_none()
-                                        && self.ai_chat.validation.result.is_none()
-                                        && self.ai_chat.validation.deferred_failure.is_none()
-                                        && self.ai_chat.run.plan.is_none()
-                                        && self.ai_chat.run.result.is_none(),
-                                        
-                                    egui::Button::new("Send").sense(egui::Sense::CLICK),
+                        ui.add_space(3.0);
+                        let focused = self.ai_chat.input_focused;
+                        let response = egui::Frame::NONE
+                            .fill(palette.bg)
+                            .stroke(Stroke::new(
+                                1.0,
+                                if focused {
+                                    topbar_alpha(palette.accent, 165)
+                                } else {
+                                    topbar_alpha(palette.border, 205)
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(egui::Margin::symmetric(9, 8))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.ai_chat.input)
+                                        .frame(egui::Frame::NONE)
+                                        .hint_text("Ask about this code or workspace")
+                                        .desired_rows(3)
+                                        .desired_width(f32::INFINITY)
+                                        .text_color(palette.text),
                                 )
-                                .clicked();
-                            if send
-                                || (response.has_focus()
-                                    && ctx.input(|input| {
-                                        input.modifiers.ctrl && input.key_pressed(Key::Enter)
-                                    }))
-                            {
-                                self.send_ai_chat();
-                            }
+                            })
+                            .inner;
+                        add_text_edit_context_menu(&response, ctx, &self.ai_chat.input);
+                        self.ai_chat.input_focused = response.has_focus();
+                        ui.add_space(6.0);
+                        let can_send = !self.ai_chat.pending
+                            && self.ai_chat.review.is_none()
+                            && !self.ai_chat.validation.prepare_needed
+                            && self.ai_chat.validation.plan.is_none()
+                            && self.ai_chat.validation.result.is_none()
+                            && self.ai_chat.validation.deferred_failure.is_none()
+                            && self.ai_chat.run.plan.is_none()
+                            && self.ai_chat.run.result.is_none();
+                        let mut send = false;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Ctrl+Enter to send")
+                                    .size(10.5)
+                                    .color(palette.muted),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    send = dialog_small_button(
+                                        ui,
+                                        "Send",
+                                        DialogButtonKind::Primary,
+                                        can_send,
+                                        &palette,
+                                    )
+                                    .on_hover_text("Send message (Ctrl+Enter)")
+                                    .clicked();
+                                },
+                            );
                         });
+                        if send
+                            || (response.has_focus()
+                                && ctx.input(|input| {
+                                    input.modifiers.ctrl && input.key_pressed(Key::Enter)
+                                }))
+                        {
+                            self.send_ai_chat();
+                        }
+                    });
+
+                egui::ScrollArea::vertical()
+                    .id_salt("ai-history")
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::symmetric(12, 0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.add_space(10.0);
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                if self.ai_chat.messages.is_empty() && !self.ai_chat.pending {
+                                    ai_chat_empty_state(ui, &palette);
+                                }
+                                for message in &self.ai_chat.messages {
+                                    ai_message_card(
+                                        ui,
+                                        message.role,
+                                        &message.content,
+                                        &palette,
+                                    );
+                                }
+                                if self.ai_chat.pending {
+                                    ai_chat_pending(
+                                        ui,
+                                        self.config.ai.provider,
+                                        &self.ai_chat.thinking,
+                                        self.ai_chat.pending_started,
+                                        &palette,
+                                    );
+                                }
+                                self.show_ai_validation(ui);
+                                self.show_ai_run(ui);
+                                if self.ai_chat.review.is_some() {
+                                    let workspace = self
+                                        .ai_chat
+                                        .review
+                                        .as_ref()
+                                        .is_some_and(AiReview::is_workspace);
+                                    let mut discard = false;
+                                    egui::Frame::NONE
+                                        .fill(topbar_alpha(palette.surface, 170))
+                                        .stroke(Stroke::new(
+                                            1.0,
+                                            topbar_alpha(palette.accent, 80),
+                                        ))
+                                        .corner_radius(CornerRadius::same(9))
+                                        .inner_margin(egui::Margin::symmetric(9, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.spacing_mut().item_spacing.y = 6.0;
+                                            dialog_caps(ui, "REVIEW", palette.accent);
+                                            ui.label(
+                                                RichText::new(if workspace {
+                                                    "Review the proposed workspace changes in the editor area."
+                                                } else {
+                                                    "Review the proposed changes in the original file tab."
+                                                })
+                                                .size(11.5)
+                                                .color(palette.text),
+                                            );
+                                            if !self.reviewing_ai_change()
+                                                && dialog_small_button(
+                                                    ui,
+                                                    "Discard proposed changes",
+                                                    DialogButtonKind::Secondary,
+                                                    true,
+                                                    &palette,
+                                                )
+                                                .clicked()
+                                            {
+                                                discard = true;
+                                            }
+                                        });
+                                    if discard {
+                                        self.discard_ai_review();
+                                    }
+                                }
+                                ui.add_space(8.0);
+                            });
                     });
             });
+    }
+}
+
+fn ai_chat_header_badge(ui: &mut egui::Ui, palette: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(8),
+        topbar_alpha(palette.accent, 30),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, topbar_alpha(palette.accent, 95)),
+        egui::StrokeKind::Inside,
+    );
+    let center = rect.center();
+    let stroke = Stroke::new(1.4, palette.accent);
+    painter.add(egui::Shape::closed_line(
+        vec![
+            center + Vec2::new(0.0, -6.0),
+            center + Vec2::new(1.7, -1.7),
+            center + Vec2::new(6.0, 0.0),
+            center + Vec2::new(1.7, 1.7),
+            center + Vec2::new(0.0, 6.0),
+            center + Vec2::new(-1.7, 1.7),
+            center + Vec2::new(-6.0, 0.0),
+            center + Vec2::new(-1.7, -1.7),
+        ],
+        stroke,
+    ));
+    painter.circle_filled(center, 1.5, palette.accent);
+}
+
+fn ai_chat_close_button(ui: &mut egui::Ui, palette: &Palette) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            "Close AI chat",
+        )
+    });
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let painter = ui.painter();
+    if pressed {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(7),
+            topbar_alpha(palette.border, 165),
+        );
+    } else if hovered {
+        painter.rect_filled(rect, CornerRadius::same(7), palette.surface);
+    }
+    let color = if hovered {
+        palette.text
+    } else {
+        mix_rgb(palette.muted, palette.text, 0.55)
+    };
+    let center = rect.center();
+    let stroke = Stroke::new(1.4, color);
+    painter.line_segment(
+        [
+            center + Vec2::new(-4.0, -4.0),
+            center + Vec2::new(4.0, 4.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + Vec2::new(4.0, -4.0),
+            center + Vec2::new(-4.0, 4.0),
+        ],
+        stroke,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn ai_provider_picker(
+    ui: &mut egui::Ui,
+    current: settings::AiProvider,
+    enabled: bool,
+    palette: &Palette,
+) -> Option<settings::AiProvider> {
+    let font = egui::FontId::proportional(12.5);
+    let width = ui.available_width().max(80.0);
+    let interactive = enabled && ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, 30.0),
+        if interactive {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::ComboBox,
+            interactive,
+            format!("Provider: {}", current.label()),
+        )
+    });
+    let popup_open = egui::Popup::is_id_open(
+        ui.ctx(),
+        egui::Popup::default_response_id(&response),
+    );
+    let hovered = interactive && response.hovered();
+    let pressed = interactive && response.is_pointer_button_down_on();
+    let painter = ui.painter();
+    let fill = if pressed {
+        mix_rgb(palette.surface, palette.border, 0.45)
+    } else if popup_open {
+        topbar_alpha(palette.accent, 28)
+    } else if hovered {
+        mix_rgb(palette.surface, palette.border, 0.22)
+    } else {
+        palette.surface
+    };
+    let stroke = if popup_open || hovered {
+        topbar_alpha(palette.accent, 125)
+    } else {
+        topbar_alpha(palette.border, 210)
+    };
+    painter.rect_filled(rect, CornerRadius::same(8), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    let dot_color = if interactive {
+        palette.accent
+    } else {
+        topbar_alpha(palette.muted, 140)
+    };
+    painter.circle_filled(
+        Pos2::new(rect.left() + 12.0, rect.center().y),
+        3.0,
+        dot_color,
+    );
+    let text_color = if !interactive {
+        topbar_alpha(palette.muted, 150)
+    } else if popup_open {
+        palette.accent
+    } else if hovered {
+        palette.text
+    } else {
+        mix_rgb(palette.muted, palette.text, 0.8)
+    };
+    let galley = painter.layout_no_wrap(current.label().to_owned(), font, text_color);
+    painter.galley(
+        Pos2::new(
+            rect.left() + 22.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_color,
+    );
+    let chevron = Pos2::new(rect.right() - 13.0, rect.center().y);
+    let chevron_color = if !interactive {
+        topbar_alpha(palette.muted, 120)
+    } else if popup_open || hovered {
+        palette.accent
+    } else {
+        palette.muted
+    };
+    painter.add(egui::Shape::line(
+        vec![
+            chevron + Vec2::new(-3.5, -2.0),
+            chevron + Vec2::new(0.0, 2.0),
+            chevron + Vec2::new(3.5, -2.0),
+        ],
+        Stroke::new(1.4, chevron_color),
+    ));
+    if !interactive {
+        return None;
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut chosen = None;
+    egui::Popup::menu(&response)
+        .frame(
+            egui::Frame::NONE
+                .fill(palette.panel)
+                .stroke(Stroke::new(1.0, topbar_alpha(palette.border, 220)))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(egui::Margin::same(6)),
+        )
+        .width(rect.width().max(190.0))
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+            for provider in [
+                settings::AiProvider::GitHubCopilot,
+                settings::AiProvider::Qoder,
+                settings::AiProvider::CustomCommand,
+            ] {
+                let active = provider == current;
+                let (row_rect, row_response) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 28.0),
+                    Sense::click(),
+                );
+                row_response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::ComboBox,
+                        ui.is_enabled(),
+                        active,
+                        provider.label(),
+                    )
+                });
+                let row_hovered = row_response.hovered();
+                let painter = ui.painter();
+                if active {
+                    painter.rect_filled(
+                        row_rect,
+                        CornerRadius::same(6),
+                        topbar_alpha(palette.accent, 32),
+                    );
+                    painter.rect_stroke(
+                        row_rect,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0, topbar_alpha(palette.accent, 90)),
+                        egui::StrokeKind::Inside,
+                    );
+                } else if row_hovered {
+                    painter.rect_filled(row_rect, CornerRadius::same(6), palette.surface);
+                }
+                let color = if active {
+                    palette.accent
+                } else if row_hovered {
+                    palette.text
+                } else {
+                    palette.muted
+                };
+                if active {
+                    painter.circle_filled(
+                        Pos2::new(row_rect.left() + 12.0, row_rect.center().y),
+                        2.5,
+                        palette.accent,
+                    );
+                }
+                let galley = painter.layout_no_wrap(
+                    provider.label().to_owned(),
+                    egui::FontId::proportional(12.0),
+                    color,
+                );
+                painter.galley(
+                    Pos2::new(
+                        row_rect.left() + 22.0,
+                        row_rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    color,
+                );
+                if row_response.clicked() {
+                    chosen = Some(provider);
+                    ui.close();
+                }
+            }
+        });
+    chosen
+}
+
+fn ai_message_card(
+    ui: &mut egui::Ui,
+    role: settings::AiChatRole,
+    content: &str,
+    palette: &Palette,
+) {
+    use settings::AiChatRole as Role;
+    let (label, color, fill, border) = match role {
+        Role::User => (
+            "You",
+            palette.accent,
+            mix_rgb(palette.surface, palette.accent, 0.10),
+            topbar_alpha(palette.accent, 65),
+        ),
+        Role::Assistant => (
+            "AI",
+            palette.insert,
+            palette.surface,
+            topbar_alpha(palette.border, 190),
+        ),
+        Role::Thinking => (
+            "Thinking",
+            palette.muted,
+            topbar_alpha(palette.surface, 150),
+            topbar_alpha(palette.border, 125),
+        ),
+        Role::Output => (
+            "Output",
+            Color32::from_rgb(240, 185, 80),
+            palette.bg,
+            topbar_alpha(palette.border, 185),
+        ),
+    };
+    let visible = if role == Role::Assistant {
+        chat_summary(content)
+    } else {
+        content.to_owned()
+    };
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                dialog_tag(ui, label, color);
+            });
+            let body = match role {
+                Role::Output => RichText::new(visible)
+                    .monospace()
+                    .size(10.5)
+                    .color(palette.text),
+                Role::Thinking => RichText::new(visible)
+                    .size(11.0)
+                    .color(palette.muted),
+                _ => RichText::new(visible).size(12.0).color(palette.text),
+            };
+            ui.add(egui::Label::new(body).wrap().selectable(true));
+        });
+}
+
+fn ai_chat_empty_state(ui: &mut egui::Ui, palette: &Palette) {
+    egui::Frame::NONE
+        .fill(topbar_alpha(palette.surface, 140))
+        .stroke(Stroke::new(1.0, topbar_alpha(palette.border, 160)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 14))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.label(
+                RichText::new("Ask about this code or workspace")
+                    .strong()
+                    .size(12.5)
+                    .color(palette.text),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "Explain code, propose edits, or request a run. AI suggestions stay in review until you apply them.",
+                    )
+                    .size(11.0)
+                    .color(palette.muted),
+                )
+                .wrap(),
+            );
+        });
+}
+
+fn ai_chat_pending(
+    ui: &mut egui::Ui,
+    provider: settings::AiProvider,
+    thinking: &str,
+    pending_started: Option<Instant>,
+    palette: &Palette,
+) {
+    let thinking = thinking.trim();
+    if thinking.is_empty() {
+        let dots = ".".repeat(
+            1 + pending_started
+                .map(|started| (started.elapsed().as_millis() / 450) as usize)
+                .unwrap_or(0)
+                % 3,
+        );
+        let phase = pending_started
+            .map(|started| started.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
+        let pulse = ((phase * 3.6).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+        egui::Frame::NONE
+            .fill(topbar_alpha(palette.surface, 150))
+            .stroke(Stroke::new(1.0, topbar_alpha(palette.border, 150)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(10, 9))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        3.2,
+                        topbar_alpha(palette.accent, (125.0 + pulse * 105.0) as u8),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} is thinking{}",
+                            provider.label(),
+                            dots
+                        ))
+                        .size(11.5)
+                        .color(palette.muted),
+                    );
+                });
+            });
+    } else {
+        ai_message_card(ui, settings::AiChatRole::Thinking, thinking, palette);
+        ui.label(
+            RichText::new("Working on the final response…")
+                .size(10.5)
+                .color(palette.muted),
+        );
     }
 }

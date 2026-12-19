@@ -534,40 +534,79 @@ impl EditorApp {
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Untitled".to_owned());
-        let mut crumbs: Vec<(usize, String)> = vec![(0, file_label)];
-        crumbs.extend(
-            declaration_scopes(&self.lines, self.row)
+        let path_crumbs = self.file_path_crumbs();
+        let mut symbol_crumbs = self.breadcrumb_symbol_items();
+        if symbol_crumbs.is_empty() {
+            symbol_crumbs = declaration_scopes(&self.lines, self.row)
                 .into_iter()
-                .map(|scope| (scope.row, scope.label)),
-        );
-        let last = crumbs.len().saturating_sub(1);
+                .map(|scope| (scope.row, scope.label))
+                .collect();
+        }
         let mut clicked_row = None;
+        let mut reveal_target = None;
+        let palette = self.palette;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), BREADCRUMB_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 let bar_rect = ui.max_rect();
-                ui.painter().rect_filled(bar_rect, 0.0, self.palette.panel);
+                ui.painter().rect_filled(bar_rect, 0.0, palette.panel);
                 ui.painter().line_segment(
                     [bar_rect.left_bottom(), bar_rect.right_bottom()],
-                    egui::Stroke::new(1.0, self.palette.border),
+                    egui::Stroke::new(1.0, palette.border),
                 );
                 ui.spacing_mut().item_spacing.x = 4.0;
-                for (index, (row, label)) in crumbs.iter().enumerate() {
-                    if index > 0 {
+                let mut first = true;
+                let separator = |ui: &mut egui::Ui, first: &mut bool| {
+                    if !*first {
                         ui.label(
-                            egui::RichText::new("›")
-                                .color(self.palette.muted)
+                            RichText::new("›")
+                                .color(palette.muted)
                                 .size(12.0),
                         );
                     }
-                    let color = if index == last {
-                        self.palette.text
+                    *first = false;
+                };
+                for (path, label) in &path_crumbs {
+                    separator(ui, &mut first);
+                    let button = ui.add(
+                        egui::Button::new(
+                            RichText::new(label).color(palette.muted).size(12.0),
+                        )
+                        .frame(false),
+                    );
+                    if button.clicked() {
+                        reveal_target = Some(path.clone());
+                    }
+                }
+                separator(ui, &mut first);
+                let file_button = ui.add(
+                    egui::Button::new(
+                        RichText::new(&file_label)
+                            .color(if symbol_crumbs.is_empty() {
+                                palette.text
+                            } else {
+                                palette.muted
+                            })
+                            .size(12.0),
+                    )
+                    .frame(false),
+                );
+                if file_button.clicked()
+                    && let Some(file) = self.file.clone()
+                {
+                    reveal_target = Some(file);
+                }
+                let last_symbol = symbol_crumbs.len().saturating_sub(1);
+                for (index, (row, label)) in symbol_crumbs.iter().enumerate() {
+                    separator(ui, &mut first);
+                    let color = if index == last_symbol {
+                        palette.text
                     } else {
-                        self.palette.muted
+                        palette.muted
                     };
                     let button = ui.add(
-                        egui::Button::new(egui::RichText::new(label).color(color).size(12.0))
+                        egui::Button::new(RichText::new(label).color(color).size(12.0))
                             .frame(false),
                     );
                     if button.clicked() {
@@ -576,6 +615,11 @@ impl EditorApp {
                 }
             },
         );
+        if let Some(path) = reveal_target {
+            self.explorer.reveal_path(&self.workspace, &path);
+            self.explorer.expand_root(&self.workspace_root_or_parent(&path));
+            self.status = format!("Revealed {}", path.display());
+        }
         if let Some(row) = clicked_row {
             self.clear_extra_cursors();
             self.selection_anchor = None;
@@ -587,6 +631,16 @@ impl EditorApp {
             self.cursor_follow_pending = true;
             self.status = format!("Jumped to line {}", self.row + 1);
         }
+    }
+
+    fn workspace_root_or_parent(&self, path: &Path) -> PathBuf {
+        let roots = self.workspace.roots();
+        roots
+            .iter()
+            .find(|root| path.starts_with(root))
+            .cloned()
+            .or_else(|| path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| path.to_path_buf())
     }
 
     pub(super) fn refresh_syntax_cache(&mut self) {
@@ -816,6 +870,11 @@ impl EditorApp {
                 .map(|(start, end)| (start.row.min(end.row), start.row.max(end.row)))
         } else {
             None
+        };
+        let search_editor_matches = if !self.split_render_inactive {
+            self.search_editor_matches_for(self.file.as_deref(), &self.lines)
+        } else {
+            Vec::new()
         };
         {
             let ruler_right = rect.right() - minimap_width;
@@ -1054,6 +1113,36 @@ impl EditorApp {
                         } else {
                             self.palette.search_match
                         },
+                    );
+                }
+            }
+            if !search_editor_matches.is_empty() {
+                for found in &search_editor_matches {
+                    let touches_row = if found.start.row == found.end.row {
+                        found.start.row == row
+                    } else {
+                        row >= found.start.row && row <= found.end.row
+                    };
+                    if !touches_row {
+                        continue;
+                    }
+                    let raw_start = if row == found.start.row { found.start.col } else { 0 };
+                    let raw_end = if row == found.end.row {
+                        found.end.col
+                    } else {
+                        line.chars().count().max(1)
+                    };
+                    if raw_end <= segment.start_col || raw_start >= segment.end_col {
+                        continue;
+                    }
+                    let match_start = raw_start.max(segment.start_col);
+                    let match_end = raw_end.min(segment.end_col).max(match_start + 1);
+                    let left = display_x(match_start);
+                    let right = display_x(match_end.min(segment.end_col.max(match_start + 1)));
+                    painter.rect_filled(
+                        Rect::from_min_max(Pos2::new(left, y), Pos2::new(right, y + line_height)),
+                        0.0,
+                        self.palette.search_match,
                     );
                 }
             }

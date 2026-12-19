@@ -817,6 +817,11 @@ fn split_pane_wheel_scroll_preserves_box_selection_and_animates_inactive_pane() 
         left: left_id.clone(),
         right: right_id.clone(),
         active_left: true,
+        vertical: true,
+        minimized_left: false,
+        minimized_right: false,
+        maximized_left: false,
+        maximized_right: false,
     });
 
     let ctx = egui::Context::default();
@@ -1033,6 +1038,11 @@ fn quitting_active_tab_repairs_split_and_preserves_remaining_syntax_state() {
         left: first_id.clone(),
         right: second_id.clone(),
         active_left: false,
+        vertical: false,
+        minimized_left: false,
+        minimized_right: false,
+        maximized_left: false,
+        maximized_right: false,
     });
     editor.command = "q!".to_owned();
     let ctx = egui::Context::default();
@@ -1061,6 +1071,11 @@ fn split_tab_adoption_does_not_duplicate_panes() {
         left: alpha_id.clone(),
         right: beta_id.clone(),
         active_left: true,
+        vertical: false,
+        minimized_left: false,
+        minimized_right: false,
+        maximized_left: false,
+        maximized_right: false,
     });
 
     assert!(editor.switch_active_tab(1));
@@ -1099,6 +1114,11 @@ fn split_inactive_pane_click_activates_pane_and_moves_caret() {
         left: left_id.clone(),
         right: right_id.clone(),
         active_left: true,
+        vertical: true,
+        minimized_left: false,
+        minimized_right: false,
+        maximized_left: false,
+        maximized_right: false,
     });
 
     let ctx = egui::Context::default();

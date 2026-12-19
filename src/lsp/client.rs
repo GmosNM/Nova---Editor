@@ -255,6 +255,14 @@ impl LspClient {
         self.last_server_log.as_deref()
     }
 
+    pub fn server_name(&self) -> Option<&str> {
+        self.server_name.as_deref()
+    }
+
+    pub fn server_program(&self) -> Option<&Path> {
+        self.server_program.as_deref()
+    }
+
     fn clear_active_document_state(&mut self) {
         self.uri = None;
         self.active_source = None;
@@ -949,12 +957,16 @@ impl LspClient {
         Vec::new()
     }
 
-    pub fn status_diagnostic_count(&self, roots: &[PathBuf], active: Option<&Path>) -> usize {
+    pub fn status_diagnostic_counts(
+        &self,
+        roots: &[PathBuf],
+        active: Option<&Path>,
+    ) -> DiagnosticCounts {
+        let mut counts = DiagnosticCounts::default();
         if roots.is_empty() && active.is_none() {
-            return 0;
+            return counts;
         }
-        let mut count: usize = 0;
-        let mut active_count = None;
+        let mut active_counts = None;
         for entry in self.workspace_diagnostics.values() {
             let cached = entry.path.as_deref();
             let in_roots = cached
@@ -963,26 +975,34 @@ impl LspClient {
                 .zip(active)
                 .is_some_and(|(cached, active)| paths_match(cached, active));
             if in_roots && !is_active {
-                count = count.saturating_add(entry.items.len());
+                counts.add_all(&entry.items);
             }
-            if is_active && active_count.is_none() {
-                active_count = Some(entry.items.len());
+            if is_active && active_counts.is_none() {
+                let mut entry_counts = DiagnosticCounts::default();
+                entry_counts.add_all(&entry.items);
+                active_counts = Some(entry_counts);
             }
         }
         let Some(active) = active else {
-            return count;
+            return counts;
         };
-        if active_count.is_none() {
+        if let Some(active_counts) = active_counts {
+            counts.add_counts(active_counts);
+        } else {
             let uri = path_to_uri_lexical(active);
             let active_matches = self
                 .uri
                 .as_deref()
                 .is_some_and(|active_uri| uri_matches_fast(active_uri, &uri));
             if active_matches {
-                active_count = Some(self.diagnostics.len());
+                counts.add_all(&self.diagnostics);
             }
         }
-        count.saturating_add(active_count.unwrap_or(0))
+        counts
+    }
+
+    pub fn status_diagnostic_count(&self, roots: &[PathBuf], active: Option<&Path>) -> usize {
+        self.status_diagnostic_counts(roots, active).total()
     }
 
     pub fn workspace_diagnostics(&self, root: &Path) -> Vec<(PathBuf, Diagnostic)> {

@@ -1227,10 +1227,16 @@ impl EditorApp {
                     .error
                     .as_deref()
                     .unwrap_or("Checking Git status");
-                if ui
-                    .add(egui::Button::new(label).sense(egui::Sense::CLICK))
-                    .on_hover_text(tip)
-                    .clicked()
+                if status_bar_button(
+                    ui,
+                    label,
+                    StatusBarIcon::Dot(self.palette.muted),
+                    None,
+                    true,
+                    &self.palette,
+                )
+                .on_hover_text(tip)
+                .clicked()
                 {
                     self.open_git_panel(ctx);
                 }
@@ -1270,10 +1276,16 @@ impl EditorApp {
         } else {
             "Push the current commit to its configured upstream"
         };
-        if ui
-            .add_enabled(enabled, egui::Button::new("↑ Push").sense(egui::Sense::CLICK))
-            .on_hover_text(push_tip)
-            .clicked()
+        if status_bar_button(
+            ui,
+            "↑ Push",
+            StatusBarIcon::None,
+            None,
+            enabled,
+            &self.palette,
+        )
+        .on_hover_text(push_tip)
+        .clicked()
         {
             let Some(workspace) = self.git_overview.workspace.clone() else {
                 return;
@@ -1290,40 +1302,21 @@ impl EditorApp {
                     .map(PushResult::Prepared)
             });
         }
-        let response = ui
-            .add(
-                egui::Button::new(format!(
-                    "    {branch}{counts}{}",
-                    if outgoing_error.is_some() { " !" } else { "" }
-                ))
-                .sense(egui::Sense::CLICK),
-            )
-            .on_hover_text(format!(
-                "Upstream: {upstream}\nCounts reflect the last fetch. Click for Git status.{}",
-                outgoing_error.map_or_else(String::new, |error| format!("\n{error}"))
-            ));
-        let center = response.rect.center().y;
-        let left = response.rect.left() + 8.0;
-        let painter = ui.painter_at(response.rect);
-        let stroke = Stroke::new(1.3, self.palette.text);
-        painter.line_segment(
-            [Pos2::new(left, center - 5.0), Pos2::new(left, center + 5.0)],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                Pos2::new(left, center + 1.0),
-                Pos2::new(left + 6.0, center - 3.0),
-            ],
-            stroke,
-        );
-        for point in [
-            Pos2::new(left, center - 5.0),
-            Pos2::new(left, center + 5.0),
-            Pos2::new(left + 6.0, center - 4.0),
-        ] {
-            painter.circle_filled(point, 1.7, self.palette.text);
-        }
+        let response = status_bar_button(
+            ui,
+            &format!(
+                "{branch}{counts}{}",
+                if outgoing_error.is_some() { " !" } else { "" }
+            ),
+            StatusBarIcon::Branch,
+            None,
+            true,
+            &self.palette,
+        )
+        .on_hover_text(format!(
+            "Upstream: {upstream}\nCounts reflect the last fetch. Click for Git status.{}",
+            outgoing_error.map_or_else(String::new, |error| format!("\n{error}"))
+        ));
         if response.clicked() {
             self.open_git_panel(ctx);
         }
@@ -1334,19 +1327,152 @@ impl EditorApp {
     }
 
     pub(super) fn show_push_dialog(&mut self, ctx: &egui::Context) {
-        if let Some(error) = &self.git_push.error {
+        if let Some(error) = self.git_push.error.clone() {
+            let palette = self.palette;
             let mut close = false;
+            let mut open_git = false;
+            let mut copy_error = false;
+            let mut open = true;
             egui::Window::new("Git push failed")
+                .open(&mut open)
                 .collapsible(false)
-                .resizable(true)
+                .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(580.0)
+                .frame(dialog_frame(&palette))
                 .show(ctx, |ui| {
-                    ui.label(error);
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
+                    ui.set_width(548.0);
+                    ui.horizontal(|ui| {
+                        dialog_icon_badge(
+                            ui,
+                            DialogBadgeIcon::Error,
+                            palette.error,
+                            &palette,
+                        );
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Push failed")
+                                    .strong()
+                                    .size(17.0)
+                                    .color(palette.text),
+                            );
+                            ui.label(
+                                RichText::new("Git could not push the current branch.")
+                                    .size(11.5)
+                                    .color(palette.muted),
+                            );
+                        });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                status_mode_badge(ui, "FAILED", palette.error);
+                            },
+                        );
+                    });
+                    ui.add_space(10.0);
+
+                    egui::Frame::NONE
+                        .fill(topbar_alpha(palette.error, 20))
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            topbar_alpha(palette.error, 90),
+                        ))
+                        .corner_radius(egui::CornerRadius::same(9))
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                dialog_caps(ui, "GIT OUTPUT", palette.error);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if dialog_small_button(
+                                            ui,
+                                            "Copy error",
+                                            DialogButtonKind::Secondary,
+                                            true,
+                                            &palette,
+                                        )
+                                        .clicked()
+                                        {
+                                            copy_error = true;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(5.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("git-push-error-scroll")
+                                .max_height(200.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(error.as_str())
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(palette.text),
+                                        )
+                                        .selectable(true)
+                                        .wrap(),
+                                    );
+                                });
+                        });
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Check your remote, upstream branch, credentials, and network connection, then try the push again.",
+                            )
+                            .size(11.5)
+                            .color(palette.muted),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(10.0);
+                    dialog_divider(ui, &palette);
+                    ui.add_space(8.0);
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if dialog_button(
+                                ui,
+                                "Open Git panel",
+                                DialogButtonKind::Primary,
+                                true,
+                                &palette,
+                            )
+                            .clicked()
+                            {
+                                open_git = true;
+                            }
+                            if dialog_button(
+                                ui,
+                                "Close",
+                                DialogButtonKind::Secondary,
+                                true,
+                                &palette,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                            }
+                        },
+                    );
                 });
-            if close || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            if copy_error {
+                ctx.copy_text(error);
+                self.status = "Copied Git push error".into();
+            }
+            if open_git {
+                self.git_push.error = None;
+                self.git_push.confirmation = None;
+                self.open_git_panel(ctx);
+            } else if close
+                || !open
+                || ctx.input(|input| input.key_pressed(Key::Escape))
+            {
                 self.git_push.error = None;
             }
             return;
@@ -1359,24 +1485,113 @@ impl EditorApp {
             self.status = "Push cancelled: workspace changed".into();
             return;
         }
+        let palette = self.palette;
+        let short_oid = &target.oid[..target.oid.len().min(12)];
         let mut confirm = false;
         let mut cancel = false;
+        let mut open = true;
         egui::Window::new("Confirm Git push")
+            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width(552.0)
+            .frame(dialog_frame(&palette))
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "Push branch {} at {} to {} / {}?",
-                    target.branch,
-                    &target.oid[..target.oid.len().min(12)],
-                    target.remote,
-                    target.remote_ref
-                ));
-                ui.label("Only committed changes are pushed. This will not stage or commit files.");
+                ui.set_width(520.0);
                 ui.horizontal(|ui| {
-                    confirm = ui.button("Push").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    dialog_icon_badge(ui, DialogBadgeIcon::Push, palette.accent, &palette);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Push to remote")
+                                .strong()
+                                .size(17.0)
+                                .color(palette.text),
+                        );
+                        ui.label(
+                            RichText::new("Review the target before Nova uploads this commit.")
+                                .size(11.5)
+                                .color(palette.muted),
+                        );
+                    });
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            status_mode_badge(ui, "READY", palette.accent);
+                        },
+                    );
+                });
+                ui.add_space(10.0);
+
+                dialog_card_frame(&palette).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    dialog_caps(ui, "PUSH TARGET", palette.muted);
+                    ui.add_space(6.0);
+                    dialog_detail_row(ui, "Branch", &target.branch, &palette);
+                    dialog_detail_row(ui, "Commit", short_oid, &palette);
+                    dialog_detail_row(ui, "Remote", &target.remote, &palette);
+                    dialog_detail_row(ui, "Remote branch", &target.remote_ref, &palette);
+                });
+                ui.add_space(8.0);
+                egui::Frame::NONE
+                    .fill(topbar_alpha(palette.accent, 18))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        topbar_alpha(palette.accent, 80),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(9))
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(12.0, 18.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().circle_filled(
+                                Pos2::new(rect.center().x, rect.center().y),
+                                2.4,
+                                palette.accent,
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Only committed changes are pushed. This will not stage or commit files.",
+                                    )
+                                    .size(12.0)
+                                    .color(palette.text),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+                ui.add_space(10.0);
+                dialog_divider(ui, &palette);
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if dialog_button(
+                        ui,
+                        "Push",
+                        DialogButtonKind::Primary,
+                        true,
+                        &palette,
+                    )
+                    .clicked()
+                    {
+                        confirm = true;
+                    }
+                    if dialog_button(
+                        ui,
+                        "Cancel",
+                        DialogButtonKind::Secondary,
+                        true,
+                        &palette,
+                    )
+                    .clicked()
+                    {
+                        cancel = true;
+                    }
                 });
             });
         if confirm {
@@ -1389,7 +1604,10 @@ impl EditorApp {
                     workspace: target.workspace,
                 })
             });
-        } else if cancel || ctx.input(|input| input.key_pressed(Key::Escape)) {
+        } else if cancel
+            || !open
+            || ctx.input(|input| input.key_pressed(Key::Escape))
+        {
             self.git_push.confirmation = None;
         }
     }
@@ -1606,6 +1824,7 @@ impl EditorApp {
     pub(super) fn show_git_panel(&mut self, ctx: &egui::Context) {
         let mut visible = self.git_panel.open;
         let mut action: Option<GitPanelAction> = None;
+        let palette = self.palette;
         let busy = self.git_panel.receiver.is_some();
         let staged_count = self
             .git_panel
@@ -1619,254 +1838,690 @@ impl EditorApp {
             .iter()
             .filter(|entry| entry.is_conflicted())
             .count();
+        let mut copied_error: Option<String> = None;
         egui::Window::new("Git")
             .open(&mut visible)
-            .default_size([860.0, 620.0])
+            .default_size([920.0, 680.0])
+            .min_width(760.0)
+            .frame(dialog_frame(&palette))
             .show(ctx, |ui| {
                 let panel = &mut self.git_panel;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Branch:");
-                    let branch_label = match panel.branch.as_str() {
-                        "" => "(unknown)",
-                        "(detached)" => "detached HEAD",
-                        branch => branch,
-                    };
-                    ui.add_enabled_ui(!busy, |ui| {
-                        egui::ComboBox::from_id_salt("git-branch-select")
-                            .selected_text(branch_label)
-                            .show_ui(ui, |ui| {
-                                for branch in &panel.branches {
-                                    if ui
-                                        .selectable_label(*branch == panel.branch, branch)
-                                        .clicked()
-                                        && *branch != panel.branch
-                                    {
-                                        action = Some(GitPanelAction::SwitchBranch(branch.clone()));
-                                    }
-                                }
-                            });
-                    });
-                    ui.separator();
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Refresh"))
-                        .clicked()
-                    {
-                        action = Some(GitPanelAction::Refresh);
-                    }
-                    if busy {
-                        ui.label("Running Git...");
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("New branch:");
-                    let new_branch_response = ui.add_enabled(
-                        !busy,
-                        egui::TextEdit::singleline(&mut panel.new_branch)
-                            .hint_text("feature/name")
-                            .desired_width(150.0),
+                let branch_label = match panel.branch.as_str() {
+                    "" => "(unknown)",
+                    "(detached)" => "detached HEAD",
+                    branch => branch,
+                };
+                let (status_label, status_color) = if busy {
+                    ("GIT RUNNING", palette.warning)
+                } else if panel.merging {
+                    ("MERGING", palette.warning)
+                } else if conflict_count > 0 {
+                    ("CONFLICTS", palette.warning)
+                } else if panel.entries.is_empty() {
+                    ("CLEAN", palette.insert)
+                } else {
+                    ("CHANGES", palette.accent)
+                };
+                ui.horizontal(|ui| {
+                    dialog_icon_badge(
+                        ui,
+                        DialogBadgeIcon::Branch,
+                        palette.accent,
+                        &palette,
                     );
-                    add_text_edit_context_menu(
-                        &new_branch_response,
-                        ui.ctx(),
-                        &panel.new_branch,
-                    );
-                    let create = !busy
-                        && !panel.new_branch.trim().is_empty()
-                        && (ui.button("Create & switch").clicked()
-                            || (new_branch_response.lost_focus()
-                                && ui.input(|input| input.key_pressed(Key::Enter))));
-                    if create {
-                        action = Some(GitPanelAction::CreateBranch(
-                            panel.new_branch.trim().to_owned(),
-                        ));
-                    }
-                });
-                let merge_targets: Vec<String> = panel
-                    .branches
-                    .iter()
-                    .filter(|branch| **branch != panel.branch)
-                    .cloned()
-                    .collect();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Merge branch:");
-                    ui.add_enabled_ui(!busy && !merge_targets.is_empty() && !panel.merging, |ui| {
-                        egui::ComboBox::from_id_salt("git-merge-select")
-                            .selected_text(if panel.merge_target.is_empty() {
-                                "Select branch"
-                            } else {
-                                panel.merge_target.as_str()
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Git")
+                                .strong()
+                                .size(17.0)
+                                .color(palette.text),
+                        );
+                        let subtitle = panel
+                            .repository
+                            .as_ref()
+                            .and_then(|path| path.file_name())
+                            .map(|name| {
+                                format!("Repository · {}", name.to_string_lossy())
                             })
-                            .show_ui(ui, |ui| {
-                                for branch in &merge_targets {
-                                    if ui
-                                        .selectable_label(*branch == panel.merge_target, branch)
-                                        .clicked()
-                                    {
-                                        panel.merge_target = branch.clone();
-                                    }
-                                }
+                            .unwrap_or_else(|| {
+                                "Branch, commit, and working tree controls".to_owned()
                             });
+                        let subtitle = ui.label(
+                            RichText::new(subtitle).size(11.5).color(palette.muted),
+                        );
+                        if let Some(repository) = panel.repository.as_ref() {
+                            subtitle.on_hover_text(repository.display().to_string());
+                        }
                     });
-                    let can_merge = !busy
-                        && !panel.merging
-                        && !panel.merge_target.is_empty()
-                        && merge_targets.contains(&panel.merge_target);
-                    if ui
-                        .add_enabled(can_merge, egui::Button::new("Merge into current"))
-                        .on_hover_text("Merge the selected local branch into the current branch")
-                        .clicked()
-                    {
-                        action = Some(GitPanelAction::Merge(panel.merge_target.clone()));
-                    }
-                    if panel.merging
-                        && ui
-                            .add_enabled(!busy, egui::Button::new("Abort merge"))
-                            .clicked()
-                    {
-                        action = Some(GitPanelAction::AbortMerge);
-                    }
-                });
-                if panel.merging {
-                    let detail = if conflict_count > 0 {
-                        format!(" — {conflict_count} conflicted file(s)")
-                    } else {
-                        String::new()
-                    };
-                    ui.colored_label(
-                        Color32::from_rgb(240, 185, 80),
-                        format!(
-                            "Merge in progress{detail}. Resolve conflicts, stage the resolutions and commit, or abort."
-                        ),
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            status_mode_badge(ui, status_label, status_color);
+                        },
                     );
-                }
-                ui.separator();
-                ui.label(format!(
-                    "Commit staged changes ({staged_count} staged, {conflict_count} conflict(s))"
-                ));
-                let commit_response = ui.add(
-                    egui::TextEdit::multiline(&mut panel.commit_message)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Commit message (commits staged changes only)"),
-                );
-                add_text_edit_context_menu(
-                    &commit_response,
-                    ui.ctx(),
-                    &panel.commit_message,
-                );
-                ui.horizontal_wrapped(|ui| {
-                    let can_commit = !busy
-                        && !panel.commit_message.trim().is_empty()
-                        && staged_count > 0
-                        && conflict_count == 0;
-                    if ui
-                        .add_enabled(can_commit, egui::Button::new("Commit staged"))
-                        .on_hover_text("Commit only the staged changes")
-                        .clicked()
-                    {
-                        action = Some(GitPanelAction::Commit);
-                    }
-                    if ui
-                        .add_enabled(
-                            !busy && !panel.entries.is_empty(),
-                            egui::Button::new("Stage all"),
-                        )
-                        .on_hover_text("Stage all repository changes, including untracked files")
-                        .clicked()
-                    {
-                        action = Some(GitPanelAction::StageAll);
-                    }
                 });
-                if let Some(error) = &panel.error {
-                    ui.colored_label(Color32::LIGHT_RED, error);
-                }
-                ui.separator();
+                ui.add_space(8.0);
+                dialog_divider(ui, &palette);
+                ui.add_space(10.0);
+
+                let body_height = (ui.available_height() - 2.0).max(220.0);
                 egui::ScrollArea::vertical()
-                    .id_salt("git-files")
-                    .max_height(240.0)
+                    .id_salt("git-panel-body")
+                    .max_height(body_height)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if panel.entries.is_empty() {
-                            ui.label("No changes.");
-                        }
-                        for entry in &panel.entries {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!("{} {}", entry.status, entry.path));
-                                if let Some(original) = &entry.original {
-                                    ui.label(format!("(from {original})"));
-                                }
-                                ui.add_enabled_ui(!busy, |ui| {
-                                    if entry.is_conflicted() {
-                                        if ui.button("Open").clicked()
-                                            && let Some(repository) = panel.repository.as_ref()
-                                        {
-                                            action = Some(GitPanelAction::Open(
-                                                repository.join(&entry.path),
-                                            ));
+                        dialog_card_frame(&palette).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                dialog_caps(ui, "BRANCH & MERGE", palette.muted);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if busy {
+                                            ui.label(
+                                                RichText::new("Running Git...")
+                                                    .size(11.0)
+                                                    .color(palette.accent),
+                                            );
                                         }
-                                        if ui
-                                            .button("Use ours")
-                                            .on_hover_text(
-                                                "Take the current branch version and stage it",
-                                            )
-                                            .clicked()
-                                        {
-                                            action = Some(GitPanelAction::Resolve {
-                                                path: entry.path.clone(),
-                                                choice: ConflictChoice::Ours,
-                                            });
-                                        }
-                                        if ui
-                                            .button("Use theirs")
-                                            .on_hover_text(
-                                                "Take the merged branch version and stage it",
-                                            )
-                                            .clicked()
-                                        {
-                                            action = Some(GitPanelAction::Resolve {
-                                                path: entry.path.clone(),
-                                                choice: ConflictChoice::Theirs,
-                                            });
-                                        }
-                                        if ui
-                                            .button("Mark resolved")
-                                            .on_hover_text("Stage the file as manually resolved")
-                                            .clicked()
-                                        {
-                                            action = Some(GitPanelAction::Resolve {
-                                                path: entry.path.clone(),
-                                                choice: ConflictChoice::MarkResolved,
-                                            });
-                                        }
-                                    } else {
-                                        if ui.button("Unstaged diff").clicked() {
-                                            action = Some(GitPanelAction::Diff {
-                                                entry: entry.clone(),
-                                                staged: false,
-                                            });
-                                        }
-                                        if ui.button("Staged diff").clicked() {
-                                            action = Some(GitPanelAction::Diff {
-                                                entry: entry.clone(),
-                                                staged: true,
-                                            });
-                                        }
-                                        if ui.button("Stage").clicked() {
-                                            action = Some(GitPanelAction::Stage(entry.clone()));
-                                        }
-                                        if entry.is_staged() && ui.button("Unstage").clicked() {
-                                            action = Some(GitPanelAction::Unstage(entry.clone()));
-                                        }
-                                    }
-                                });
+                                    },
+                                );
                             });
-                        }
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("Current").size(11.0).color(palette.muted),
+                                );
+                                ui.add_enabled_ui(!busy, |ui| {
+                                    egui::ComboBox::from_id_salt("git-branch-select")
+                                        .selected_text(branch_label)
+                                        .show_ui(ui, |ui| {
+                                            for branch in &panel.branches {
+                                                if ui
+                                                    .selectable_label(
+                                                        *branch == panel.branch,
+                                                        branch,
+                                                    )
+                                                    .clicked()
+                                                    && *branch != panel.branch
+                                                {
+                                                    action = Some(
+                                                        GitPanelAction::SwitchBranch(
+                                                            branch.clone(),
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                });
+                                if dialog_small_button(
+                                    ui,
+                                    "Refresh",
+                                    DialogButtonKind::Secondary,
+                                    !busy,
+                                    &palette,
+                                )
+                                .clicked()
+                                {
+                                    action = Some(GitPanelAction::Refresh);
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("New branch")
+                                        .size(11.0)
+                                        .color(palette.muted),
+                                );
+                                let new_branch_response = dialog_input_frame(&palette)
+                                    .show(ui, |ui| {
+                                        ui.add_enabled(
+                                            !busy,
+                                            egui::TextEdit::singleline(
+                                                &mut panel.new_branch,
+                                            )
+                                            .frame(egui::Frame::NONE)
+                                            .hint_text("feature/name")
+                                            .desired_width(170.0),
+                                        )
+                                    })
+                                    .inner;
+                                add_text_edit_context_menu(
+                                    &new_branch_response,
+                                    ui.ctx(),
+                                    &panel.new_branch,
+                                );
+                                let can_create =
+                                    !busy && !panel.new_branch.trim().is_empty();
+                                let create_clicked = dialog_small_button(
+                                    ui,
+                                    "Create & switch",
+                                    DialogButtonKind::Secondary,
+                                    can_create,
+                                    &palette,
+                                )
+                                .clicked();
+                                let create = can_create
+                                    && (create_clicked
+                                        || (new_branch_response.lost_focus()
+                                            && ui.input(|input| {
+                                                input.key_pressed(Key::Enter)
+                                            })));
+                                if create {
+                                    action = Some(GitPanelAction::CreateBranch(
+                                        panel.new_branch.trim().to_owned(),
+                                    ));
+                                }
+                            });
+                            let merge_targets: Vec<String> = panel
+                                .branches
+                                .iter()
+                                .filter(|branch| **branch != panel.branch)
+                                .cloned()
+                                .collect();
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("Merge").size(11.0).color(palette.muted),
+                                );
+                                ui.add_enabled_ui(
+                                    !busy && !merge_targets.is_empty() && !panel.merging,
+                                    |ui| {
+                                        egui::ComboBox::from_id_salt("git-merge-select")
+                                            .selected_text(if panel.merge_target.is_empty() {
+                                                "Select branch"
+                                            } else {
+                                                panel.merge_target.as_str()
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                for branch in &merge_targets {
+                                                    if ui
+                                                        .selectable_label(
+                                                            *branch == panel.merge_target,
+                                                            branch,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        panel.merge_target =
+                                                            branch.clone();
+                                                    }
+                                                }
+                                            });
+                                    },
+                                );
+                                let can_merge = !busy
+                                    && !panel.merging
+                                    && !panel.merge_target.is_empty()
+                                    && merge_targets.contains(&panel.merge_target);
+                                if dialog_small_button(
+                                    ui,
+                                    "Merge into current",
+                                    DialogButtonKind::Secondary,
+                                    can_merge,
+                                    &palette,
+                                )
+                                .on_hover_text(
+                                    "Merge the selected local branch into the current branch",
+                                )
+                                .clicked()
+                                {
+                                    action = Some(GitPanelAction::Merge(
+                                        panel.merge_target.clone(),
+                                    ));
+                                }
+                                if panel.merging
+                                    && dialog_small_button(
+                                        ui,
+                                        "Abort merge",
+                                        DialogButtonKind::Danger,
+                                        !busy,
+                                        &palette,
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(GitPanelAction::AbortMerge);
+                                }
+                            });
+                            if panel.merging {
+                                let detail = if conflict_count > 0 {
+                                    format!(" — {conflict_count} conflicted file(s)")
+                                } else {
+                                    String::new()
+                                };
+                                ui.add_space(6.0);
+                                egui::Frame::NONE
+                                    .fill(topbar_alpha(palette.warning, 18))
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        topbar_alpha(palette.warning, 85),
+                                    ))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "Merge in progress{detail}. Resolve conflicts, stage the resolutions and commit, or abort."
+                                                ))
+                                                .size(11.5)
+                                                .color(palette.text),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                            }
+                        });
+                        ui.add_space(8.0);
+
+                        dialog_card_frame(&palette).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                dialog_caps(ui, "COMMIT", palette.muted);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if conflict_count > 0 {
+                                            status_mode_badge(
+                                                ui,
+                                                &format!("{conflict_count} CONFLICTS"),
+                                                palette.warning,
+                                            );
+                                        }
+                                        status_mode_badge(
+                                            ui,
+                                            &format!("{staged_count} STAGED"),
+                                            if staged_count > 0 {
+                                                palette.accent
+                                            } else {
+                                                palette.muted
+                                            },
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(6.0);
+                            let commit_response = dialog_input_frame(&palette)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.add(
+                                        egui::TextEdit::multiline(
+                                            &mut panel.commit_message,
+                                        )
+                                        .frame(egui::Frame::NONE)
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text(
+                                            "Commit message (commits staged changes only)",
+                                        ),
+                                    )
+                                })
+                                .inner;
+                            add_text_edit_context_menu(
+                                &commit_response,
+                                ui.ctx(),
+                                &panel.commit_message,
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                let can_commit = !busy
+                                    && !panel.commit_message.trim().is_empty()
+                                    && staged_count > 0
+                                    && conflict_count == 0;
+                                if dialog_small_button(
+                                    ui,
+                                    "Commit staged",
+                                    DialogButtonKind::Primary,
+                                    can_commit,
+                                    &palette,
+                                )
+                                .on_hover_text("Commit only the staged changes")
+                                .clicked()
+                                {
+                                    action = Some(GitPanelAction::Commit);
+                                }
+                                if dialog_small_button(
+                                    ui,
+                                    "Stage all",
+                                    DialogButtonKind::Secondary,
+                                    !busy && !panel.entries.is_empty(),
+                                    &palette,
+                                )
+                                .on_hover_text(
+                                    "Stage all repository changes, including untracked files",
+                                )
+                                .clicked()
+                                {
+                                    action = Some(GitPanelAction::StageAll);
+                                }
+                            });
+                            if let Some(error) = panel.error.as_deref() {
+                                ui.add_space(8.0);
+                                egui::Frame::NONE
+                                    .fill(topbar_alpha(palette.error, 18))
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        topbar_alpha(palette.error, 85),
+                                    ))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            dialog_caps(ui, "GIT ERROR", palette.error);
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(
+                                                    egui::Align::Center,
+                                                ),
+                                                |ui| {
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Copy",
+                                                        DialogButtonKind::Secondary,
+                                                        true,
+                                                        &palette,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        copied_error =
+                                                            Some(error.to_owned());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(error)
+                                                    .monospace()
+                                                    .size(11.0)
+                                                    .color(palette.text),
+                                            )
+                                            .selectable(true)
+                                            .wrap(),
+                                        );
+                                    });
+                            }
+                        });
+                        ui.add_space(8.0);
+
+                        ui.horizontal(|ui| {
+                            dialog_caps(ui, "CHANGES", palette.muted);
+                            if !panel.entries.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} file{}",
+                                        panel.entries.len(),
+                                        if panel.entries.len() == 1 { "" } else { "s" }
+                                    ))
+                                    .size(11.0)
+                                    .color(palette.muted),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("git-files")
+                            .max_height(220.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                if panel.entries.is_empty() {
+                                    dialog_card_frame(&palette)
+                                        .fill(palette.bg)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(
+                                                RichText::new("No changes.")
+                                                    .size(12.0)
+                                                    .color(palette.muted),
+                                            );
+                                        });
+                                }
+                                for entry in &panel.entries {
+                                    let status_color = if entry.is_conflicted() {
+                                        palette.error
+                                    } else if entry.status == "??" {
+                                        palette.warning
+                                    } else if entry.is_staged() {
+                                        palette.insert
+                                    } else {
+                                        palette.accent
+                                    };
+                                    egui::Frame::NONE
+                                        .fill(palette.surface)
+                                        .stroke(egui::Stroke::new(
+                                            1.0,
+                                            topbar_alpha(palette.border, 150),
+                                        ))
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .inner_margin(egui::Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal_wrapped(|ui| {
+                                                let code = entry.status.trim();
+                                                dialog_tag(
+                                                    ui,
+                                                    if code.is_empty() { "?" } else { code },
+                                                    status_color,
+                                                );
+                                                ui.label(
+                                                    RichText::new(&entry.path)
+                                                        .strong()
+                                                        .size(12.0)
+                                                        .color(palette.text),
+                                                );
+                                                if let Some(original) = &entry.original {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "from {original}"
+                                                        ))
+                                                        .size(11.0)
+                                                        .color(palette.muted),
+                                                    );
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                let enabled = !busy;
+                                                if entry.is_conflicted() {
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Open",
+                                                        DialogButtonKind::Secondary,
+                                                        enabled,
+                                                        &palette,
+                                                    )
+                                                    .clicked()
+                                                        && let Some(repository) =
+                                                            panel.repository.as_ref()
+                                                    {
+                                                        action = Some(GitPanelAction::Open(
+                                                            repository.join(&entry.path),
+                                                        ));
+                                                    }
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Use ours",
+                                                        DialogButtonKind::Secondary,
+                                                        enabled,
+                                                        &palette,
+                                                    )
+                                                    .on_hover_text(
+                                                        "Take the current branch version and stage it",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        action =
+                                                            Some(GitPanelAction::Resolve {
+                                                                path: entry.path.clone(),
+                                                                choice: ConflictChoice::Ours,
+                                                            });
+                                                    }
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Use theirs",
+                                                        DialogButtonKind::Secondary,
+                                                        enabled,
+                                                        &palette,
+                                                    )
+                                                    .on_hover_text(
+                                                        "Take the merged branch version and stage it",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        action =
+                                                            Some(GitPanelAction::Resolve {
+                                                                path: entry.path.clone(),
+                                                                choice: ConflictChoice::Theirs,
+                                                            });
+                                                    }
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Mark resolved",
+                                                        DialogButtonKind::Secondary,
+                                                        enabled,
+                                                        &palette,
+                                                    )
+                                                    .on_hover_text(
+                                                        "Stage the file as manually resolved",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        action =
+                                                            Some(GitPanelAction::Resolve {
+                                                                path: entry.path.clone(),
+                                                                choice: ConflictChoice::MarkResolved,
+                                                            });
+                                                    }
+                                                } else {
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Unstaged diff",
+                                                        DialogButtonKind::Secondary,
+                                                        enabled,
+                                                        &palette,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        action =
+                                                            Some(GitPanelAction::Diff {
+                                                                entry: entry.clone(),
+                                                                staged: false,
+                                                            });
+                                                    }
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Staged diff",
+                                                        DialogButtonKind::Secondary,
+                                                        enabled,
+                                                        &palette,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        action =
+                                                            Some(GitPanelAction::Diff {
+                                                                entry: entry.clone(),
+                                                                staged: true,
+                                                            });
+                                                    }
+                                                    if dialog_small_button(
+                                                        ui,
+                                                        "Stage",
+                                                        DialogButtonKind::Secondary,
+                                                        enabled,
+                                                        &palette,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        action = Some(
+                                                            GitPanelAction::Stage(
+                                                                entry.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                    if entry.is_staged()
+                                                        && dialog_small_button(
+                                                            ui,
+                                                            "Unstage",
+                                                            DialogButtonKind::Secondary,
+                                                            enabled,
+                                                            &palette,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        action = Some(
+                                                            GitPanelAction::Unstage(
+                                                                entry.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        });
+                                    ui.add_space(6.0);
+                                }
+                            });
+
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            dialog_caps(ui, "DIFF", palette.muted);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if !panel.diff.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} lines",
+                                                panel.diff.lines().count()
+                                            ))
+                                            .size(11.0)
+                                            .color(palette.muted),
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(6.0);
+                        dialog_card_frame(&palette)
+                            .fill(palette.bg)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::ScrollArea::both()
+                                    .id_salt("git-diff")
+                                    .max_height(180.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        if panel.diff.is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(
+                                                        "Select a file diff to preview changes here.",
+                                                    )
+                                                    .size(11.5)
+                                                    .color(palette.muted),
+                                                ),
+                                            );
+                                        } else {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(panel.diff.as_str())
+                                                        .monospace()
+                                                        .size(11.5)
+                                                        .color(palette.text),
+                                                )
+                                                .selectable(true),
+                                            );
+                                        }
+                                    });
+                            });
                     });
-                ui.separator();
-                egui::ScrollArea::both().id_salt("git-diff").show(ui, |ui| {
-                    ui.monospace(&panel.diff);
-                });
             });
         self.git_panel.open = visible;
+        if let Some(error) = copied_error {
+            ctx.copy_text(error);
+            self.status = "Copied Git error".into();
+        }
         if let Some(action) = action {
             self.apply_git_panel_action(ctx, action);
         }

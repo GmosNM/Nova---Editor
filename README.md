@@ -4,7 +4,7 @@ Nova is a fast, local-first text editor for Windows, written in Rust.
 
 It combines a modern code editor, language-server intelligence, Git tools, an integrated terminal, and optional AI assistance in one lightweight app.
 
-**Status:** early development (`0.1.0`). See [ROADMAP.md](ROADMAP.md) for the plan to 1.0.
+**Status:** active development (0.3 development line). See [ROADMAP.md](ROADMAP.md) for the plan to 1.0.
 
 ## Quick start
 
@@ -35,18 +35,24 @@ cargo build --release
 
 ### Edit code comfortably
 
-- Tabs, split view, multi-cursor editing, undo/redo, line operations, code folding, and word wrap
+- Tabs with pinning, preview tabs, groups, reordering, close/reopen actions, and sticky path labels
+- Horizontal and vertical split views with minimize/maximize controls and layout presets
+- Multi-cursor editing, undo/redo, line operations, code folding, and word wrap
 - Syntax highlighting powered by Tree-sitter
-- Find and replace, go to line, Quick Open, and a searchable command palette
+- Breadcrumbs, outline sidebar, bookmarks and temporary landmarks
+- Find and replace, search editor with multiline regex and capture replacement, go to line, Quick Open (`:` line, `@` symbols, `#` workspace symbols), and a searchable command palette
 - Markdown preview with tables, task lists, fenced code, footnotes, and reference links
 - Built-in welcome guide and configurable shortcuts
 
 ### Work with projects
 
-- Open a folder as a workspace and browse it in the Explorer
+- Multi-root workspaces, saved `.nova-workspace` files, workspace trust, and per-workspace settings overrides
+- Workspace switcher, recent workspaces with pinning, project templates, and a workspace health check
+- Browse projects in the Explorer with hidden-file toggles, include/exclude filters, nesting rules, custom icons, multi-select, drag-and-drop move/copy, duplicate, and reveal active file
 - Create, rename, and delete files and folders from the Explorer right-click menu
-- Search across files with case, whole-word, and regex options
-- Preview and apply replacements across a workspace
+- Search across files with case, whole-word, regex, multiline, selection, open-editor, and include/exclude glob options
+- Preview, conflict-check, apply, and undo replacements across files with a persistent search editor
+- Incremental workspace indexing for fast Quick Open and symbol search
 - Run and test projects in the integrated terminal
 
 ### Get language help
@@ -101,9 +107,13 @@ AI can answer questions, propose complete-file edits, create or update workspace
 | Quick Open | `Ctrl+P` |
 | Find and replace | `Ctrl+F` |
 | Find in Files | `Ctrl+Shift+F` |
+| Search editor | `Ctrl+Shift+H` |
 | Go to line | `Ctrl+G` |
 | Save As | `Ctrl+Shift+S` |
 | Close tab | `Ctrl+W` |
+| Reopen closed tab | `Ctrl+Shift+U` |
+| Toggle bookmark | `F9` |
+| Next/previous bookmark | `F10` / `Shift+F10` |
 | Toggle terminal | ``Ctrl+` `` |
 | Toggle split view | `Ctrl+\` |
 | Toggle word wrap | `Alt+Z` |

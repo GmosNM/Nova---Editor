@@ -99,7 +99,21 @@ Automated reference: `session_restores_split_cursors_scroll_and_terminal_metadat
 1. Open multiple tabs, split the editor, scroll tabs to different rows, place cursors, and open terminal sessions with different working directories. Close Nova normally and reopen. Expected: tabs, split layout, cursors, scroll positions, terminal shell/cwd metadata, and workspace restore.
 2. Switch tabs and split panes while editing. Expected: syntax/large-mode state stays isolated per document and cursor scroll stays correct.
 
-## 11. Performance smoke check
+## 11. Workspace maturity
+
+Automated reference: `workspace_file_roundtrip_multi_root_and_layered_settings`, `workspace_trust_prompt_gating_and_session_persistence`, `workspace_tabs_cycle_pin_recent_and_switcher`, `bookmarks_landmarks_jump_and_session_conversion`, `tab_pin_preview_group_reorder_sticky_and_reopen`, `outline_fallback_lsp_override_breadcrumbs_and_path_crumbs`, `search_editor_regex_replacement_decorations_apply_undo_and_stale_guard`, `quick_open_file_line_symbol_preview_and_split_picker_modes`, `split_presets_orientation_minimize_maximize_and_drop_tab`, `workspace_index_async_rebuild_incremental_symbols_and_root_reset`, `workspace_health_dialogs_and_project_templates`, `full_session_persistence_roundtrips_workspace_tabs_bookmarks_and_split`, and the Explorer/workspace model tests.
+
+1. Open a folder and add a second folder. Save a `.nova-workspace`, reopen it, and confirm both roots and per-workspace overrides restore. Reopen an untrusted workspace and confirm the trust prompt blocks tasks and AI commands until approved.
+2. Use the workspace switcher, recent workspaces, and pinning. Run **Workspace: Rebuild symbol index** and the workspace health check; create a project from each template.
+3. Click breadcrumb path and symbol items to navigate. Open the outline, filter symbols, toggle follow-cursor and alphabetical sorting, and confirm LSP document symbols replace the fallback parser when available.
+4. In Quick Open test fuzzy file matching, recent-file ranking, `:line`, `@` document symbols, `#` workspace symbols, preview on arrow navigation, and split picker mode.
+5. Add, jump between, clear temporary landmarks, and remove bookmarks. Reopen them from the bookmarks panel and verify they restore with the session.
+6. Create side-by-side and stacked splits, drop tabs between panes, minimize/maximize panes, and apply each layout preset. Pin and preview tabs, assign groups, reorder, close others/right/saved, and reopen a closed tab; editing a preview tab should promote it.
+7. In the Explorer test hidden-file toggling, include/exclude filters, nesting rules, custom icons, multi-select, drag move/copy (including Ctrl-drag copy), duplicate, copy path/relative path, open in terminal, and reveal active file.
+8. Run the search editor with multiline regex, capture-group replacement, selection/open-editor scopes, and include/exclude globs. Preview decorations, apply to tabs, undo the workspace replace, and confirm a stale disk edit blocks applying with a clear conflict message.
+9. Verify `Ctrl+Shift+H` opens the search editor, `F9` toggles a bookmark, `F10`/`Shift+F10` jump bookmarks, and all 0.3 commands are searchable in the command palette.
+
+## 12. Performance smoke check
 
 Run the ignored release benchmarks:
 

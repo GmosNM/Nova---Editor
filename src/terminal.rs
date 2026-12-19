@@ -36,6 +36,13 @@ fn normalize_terminal_path(path: PathBuf) -> PathBuf {
     }
 }
 
+fn terminal_paths_equal(left: &Path, right: &Path) -> bool {
+    left == right
+        || left
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalOpenRequest {
     File {
@@ -66,6 +73,428 @@ impl TerminalSelection {
             (self.focus, self.anchor)
         }
     }
+}
+
+fn terminal_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+fn terminal_mix(from: Color32, to: Color32, amount: f32) -> Color32 {
+    let t = amount.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        mix(from.r(), to.r()),
+        mix(from.g(), to.g()),
+        mix(from.b(), to.b()),
+        mix(from.a(), to.a()),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum TerminalGlyph {
+    Plus,
+    Close,
+    Split,
+    Find,
+    Restart,
+    Clear,
+    Copy,
+    Folder,
+    ArrowUp,
+    ArrowDown,
+    Terminal,
+}
+
+fn paint_terminal_glyph(
+    painter: &egui::Painter,
+    glyph: TerminalGlyph,
+    center: Pos2,
+    color: Color32,
+    scale: f32,
+) {
+    let stroke = Stroke::new(1.35, color);
+    let p = |x: f32, y: f32| Pos2::new(center.x + x * scale, center.y + y * scale);
+    match glyph {
+        TerminalGlyph::Plus => {
+            painter.line_segment([p(-4.8, 0.0), p(4.8, 0.0)], stroke);
+            painter.line_segment([p(0.0, -4.8), p(0.0, 4.8)], stroke);
+        }
+        TerminalGlyph::Close => {
+            painter.line_segment([p(-3.8, -3.8), p(3.8, 3.8)], stroke);
+            painter.line_segment([p(3.8, -3.8), p(-3.8, 3.8)], stroke);
+        }
+        TerminalGlyph::Split => {
+            let left = Rect::from_min_size(p(-6.6, -4.6), egui::Vec2::new(5.4 * scale, 9.2 * scale));
+            let right = Rect::from_min_size(p(1.2, -4.6), egui::Vec2::new(5.4 * scale, 9.2 * scale));
+            painter.rect_stroke(left, egui::CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            painter.rect_stroke(right, egui::CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+        }
+        TerminalGlyph::Find => {
+            let circle = p(-1.2, -1.2);
+            painter.circle_stroke(circle, 4.0 * scale, stroke);
+            painter.line_segment([p(1.8, 1.8), p(5.4, 5.4)], Stroke::new(1.5, color));
+        }
+        TerminalGlyph::Restart => {
+            let radius = 4.8 * scale;
+            let start = -0.8_f32;
+            let end = 4.2_f32;
+            let mut points = Vec::new();
+            for index in 0..=20 {
+                let angle = start + (end - start) * index as f32 / 20.0;
+                points.push(Pos2::new(
+                    center.x + angle.cos() * radius,
+                    center.y + angle.sin() * radius,
+                ));
+            }
+            painter.add(egui::Shape::line(points, stroke));
+            let tip = Pos2::new(center.x + end.cos() * radius, center.y + end.sin() * radius);
+            let tangent = egui::Vec2::new(-end.sin(), end.cos());
+            let normal = egui::Vec2::new(end.cos(), end.sin());
+            let back = tip - tangent * (3.2 * scale);
+            painter.line_segment([tip, back + normal * (2.2 * scale)], stroke);
+            painter.line_segment([tip, back - normal * (2.2 * scale)], stroke);
+        }
+        TerminalGlyph::Clear => {
+            painter.line_segment([p(-6.0, -3.4), p(6.0, -3.4)], stroke);
+            painter.line_segment([p(-2.2, -3.4), p(-1.3, -5.6)], stroke);
+            painter.line_segment([p(2.2, -3.4), p(1.3, -5.6)], stroke);
+            painter.line_segment([p(-1.3, -5.6), p(1.3, -5.6)], stroke);
+            let body = Rect::from_min_max(p(-4.4, -2.6), p(4.4, 5.6));
+            painter.rect_stroke(body, egui::CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            painter.line_segment([p(-1.5, -0.4), p(-1.5, 3.6)], Stroke::new(1.0, color));
+            painter.line_segment([p(1.5, -0.4), p(1.5, 3.6)], Stroke::new(1.0, color));
+        }
+        TerminalGlyph::Copy => {
+            let back = Rect::from_min_size(p(-6.0, -5.6), egui::Vec2::new(8.4 * scale, 10.0 * scale));
+            let front = Rect::from_min_size(p(-1.8, -2.0), egui::Vec2::new(8.4 * scale, 10.0 * scale));
+            painter.rect_stroke(back, egui::CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            painter.rect_stroke(front, egui::CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+        }
+        TerminalGlyph::Folder => {
+            let body = Rect::from_center_size(p(0.0, 1.1), egui::Vec2::new(13.0 * scale, 8.2 * scale));
+            painter.rect_stroke(body, egui::CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            painter.add(egui::Shape::line(
+                vec![p(-6.5, -3.2), p(-2.0, -3.2), p(-0.6, -1.8), p(6.5, -1.8)],
+                stroke,
+            ));
+        }
+        TerminalGlyph::ArrowUp => {
+            let stroke = Stroke::new(1.5, color);
+            painter.add(egui::Shape::line(
+                vec![p(-3.8, 1.3), p(0.0, -2.6), p(3.8, 1.3)],
+                stroke,
+            ));
+        }
+        TerminalGlyph::ArrowDown => {
+            let stroke = Stroke::new(1.5, color);
+            painter.add(egui::Shape::line(
+                vec![p(-3.8, -1.3), p(0.0, 2.6), p(3.8, -1.3)],
+                stroke,
+            ));
+        }
+        TerminalGlyph::Terminal => {
+            let stroke = Stroke::new(1.6, color);
+            painter.add(egui::Shape::line(
+                vec![p(-4.6, -2.8), p(-1.4, 0.0), p(-4.6, 2.8)],
+                stroke,
+            ));
+            painter.line_segment([p(0.2, 3.2), p(4.8, 3.2)], Stroke::new(1.6, color));
+        }
+    }
+}
+
+fn terminal_icon_button(
+    ui: &mut egui::Ui,
+    glyph: TerminalGlyph,
+    size: f32,
+    danger_hover: bool,
+    palette: &Palette,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
+    let hovered = response.hovered();
+    let danger = Color32::from_rgb(248, 113, 113);
+    let bg = if response.is_pointer_button_down_on() {
+        terminal_alpha(palette.accent, 42)
+    } else if hovered {
+        if danger_hover {
+            terminal_alpha(danger, 30)
+        } else {
+            palette.surface
+        }
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, egui::CornerRadius::same(7), bg);
+    }
+    let color = if danger_hover && hovered {
+        danger
+    } else if hovered {
+        palette.text
+    } else {
+        terminal_mix(palette.muted, palette.text, 0.35)
+    };
+    paint_terminal_glyph(ui.painter(), glyph, rect.center(), color, size / 26.0);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn terminal_labeled_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    glyph: TerminalGlyph,
+    active: bool,
+    palette: &Palette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(11.5);
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+    let width = 8.0 + 14.0 + 5.0 + measured.size().x + 9.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::new(width, 26.0), egui::Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let bg = if active {
+        terminal_alpha(palette.accent, 30)
+    } else if pressed || hovered {
+        palette.surface
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, egui::CornerRadius::same(7), bg);
+    }
+    if active {
+        ui.painter().rect_stroke(
+            rect.shrink(0.5),
+            egui::CornerRadius::same(7),
+            Stroke::new(1.0, terminal_alpha(palette.accent, 90)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if active {
+        palette.accent
+    } else if hovered {
+        palette.text
+    } else {
+        terminal_mix(palette.muted, palette.text, 0.42)
+    };
+    paint_terminal_glyph(
+        ui.painter(),
+        glyph,
+        Pos2::new(rect.left() + 8.0 + 7.0, rect.center().y),
+        color,
+        0.9,
+    );
+    let galley = if color == Color32::WHITE {
+        measured
+    } else {
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font, color)
+    };
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + 8.0 + 14.0 + 5.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn terminal_search_toggle(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    palette: &Palette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(10.5);
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+    let width = (measured.size().x + 16.0).max(26.0);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::new(width, 24.0), egui::Sense::click());
+    let hovered = response.hovered();
+    let bg = if active {
+        terminal_alpha(palette.accent, 34)
+    } else if hovered {
+        terminal_alpha(palette.bg, 180)
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, egui::CornerRadius::same(6), bg);
+    }
+    if active {
+        ui.painter().rect_stroke(
+            rect.shrink(0.5),
+            egui::CornerRadius::same(6),
+            Stroke::new(1.0, terminal_alpha(palette.accent, 90)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if active {
+        palette.accent
+    } else if hovered {
+        palette.text
+    } else {
+        palette.muted
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, color);
+    ui.painter().galley(
+        Pos2::new(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn terminal_status_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    running: bool,
+    palette: &Palette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(10.5);
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+    let width = 20.0 + measured.size().x + 9.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::new(width, 22.0), egui::Sense::hover());
+    let bg = if running {
+        terminal_alpha(palette.insert, 24)
+    } else {
+        terminal_alpha(palette.surface, 220)
+    };
+    let border = if running {
+        terminal_alpha(palette.insert, 90)
+    } else {
+        terminal_alpha(palette.border, 170)
+    };
+    ui.painter().rect_filled(rect, egui::CornerRadius::same(11), bg);
+    ui.painter().rect_stroke(
+        rect.shrink(0.5),
+        egui::CornerRadius::same(11),
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    let dot = Pos2::new(rect.left() + 11.5, rect.center().y);
+    let color = if running {
+        palette.insert
+    } else {
+        palette.muted
+    };
+    if running {
+        ui.painter()
+            .circle_filled(dot, 4.6, terminal_alpha(palette.insert, 38));
+        ui.painter().circle_filled(dot, 2.6, palette.insert);
+    } else {
+        ui.painter()
+            .circle_stroke(dot, 2.6, Stroke::new(1.2, palette.muted));
+    }
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    response
+}
+
+fn terminal_text_width(painter: &egui::Painter, text: &str, font: &egui::FontId) -> f32 {
+    painter
+        .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+        .size()
+        .x
+}
+
+fn terminal_truncate_end(
+    painter: &egui::Painter,
+    text: &str,
+    font: &egui::FontId,
+    max_width: f32,
+) -> String {
+    if terminal_text_width(painter, text, font) <= max_width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let candidate = format!("{out}{ch}…");
+        if terminal_text_width(painter, &candidate, font) > max_width {
+            break;
+        }
+        out.push(ch);
+    }
+    format!("{out}…")
+}
+
+fn terminal_truncate_start(
+    painter: &egui::Painter,
+    text: &str,
+    font: &egui::FontId,
+    max_width: f32,
+) -> String {
+    if terminal_text_width(painter, text, font) <= max_width {
+        return text.to_owned();
+    }
+    let mut tail: Vec<char> = Vec::new();
+    for ch in text.chars().rev() {
+        let mut candidate = String::from("…");
+        candidate.push(ch);
+        candidate.extend(tail.iter().rev());
+        if terminal_text_width(painter, &candidate, font) > max_width {
+            break;
+        }
+        tail.push(ch);
+    }
+    let mut out = String::from("…");
+    out.extend(tail.iter().rev());
+    out
+}
+
+fn terminal_path_chip(
+    ui: &mut egui::Ui,
+    path: &str,
+    palette: &Palette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(11.0);
+    let available = ui.available_width();
+    let max_text = (available - 38.0).clamp(0.0, 300.0);
+    let display = terminal_truncate_start(ui.painter(), path, &font, max_text);
+    let measured = ui
+        .painter()
+        .layout_no_wrap(display, font.clone(), palette.muted);
+    let width = 8.0 + 13.0 + 5.0 + measured.size().x + 8.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::new(width, 22.0), egui::Sense::hover());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), palette.surface);
+    }
+    paint_terminal_glyph(
+        ui.painter(),
+        TerminalGlyph::Folder,
+        Pos2::new(rect.left() + 8.0 + 6.5, rect.center().y),
+        palette.muted,
+        0.82,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + 8.0 + 13.0 + 5.0,
+            rect.center().y - measured.size().y / 2.0,
+        ),
+        measured,
+        palette.muted,
+    );
+    response
 }
 
 #[derive(Clone, Debug)]
@@ -504,12 +933,19 @@ impl PtySession {
 
     fn change_directory(&mut self, path: &Path) {
         let path = normalize_terminal_path(path.to_path_buf());
-        self.working_directory = Some(path.clone());
-        self.reset_input_line();
-        self.selection = None;
+        if self
+            .working_directory
+            .as_deref()
+            .is_some_and(|current| terminal_paths_equal(current, &path))
+        {
+            return;
+        }
+        self.working_directory = Some(path);
         if self.alive {
-            let command = change_directory_command(self.shell, &self.custom_shell, &path);
-            self.send_input(command.as_bytes());
+            self.restart();
+        } else {
+            self.reset_input_line();
+            self.selection = None;
         }
     }
 
@@ -859,109 +1295,158 @@ impl Terminal {
     }
 
     fn show_search_bar(&mut self, ui: &mut egui::Ui, palette: &Palette) {
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Find").small().color(palette.muted));
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.search_query)
-                    .id_salt("terminal_search_query")
-                    .hint_text("Search terminal output")
-                    .desired_width(220.0)
-                    .return_key(None)
-                    .event_filter(egui::EventFilter {
-                        horizontal_arrows: true,
-                        vertical_arrows: true,
-                        tab: false,
-                        escape: true,
-                    })
-                    .font(egui::TextStyle::Monospace),
-            );
-            if self.search_focus_requested {
-                response.request_focus();
-                self.search_focus_requested = false;
-            }
-            self.search_focused = response.has_focus();
-            let edit_focused = self.search_focused;
-            let (enter, escape, shift) = if edit_focused {
-                ui.input(|input| {
-                    (
-                        input.key_pressed(Key::Enter),
-                        input.key_pressed(Key::Escape),
-                        input.modifiers.shift,
-                    )
-                })
-            } else {
-                (false, false, false)
-            };
-            if ui
-                .add(
-                    egui::Button::selectable(self.search_case_sensitive, "Aa")
-                        .small()
-                        .sense(egui::Sense::CLICK),
-                )
-                .on_hover_text("Match case")
-                .clicked()
-            {
-                self.search_case_sensitive = !self.search_case_sensitive;
-            }
-            self.sync_search_matches();
-            let total = self.search_total;
-            let mut move_next = false;
-            let mut move_prev = false;
-            if total > 0 {
-                if ui
-                    .add(egui::Button::new("↑").small().sense(egui::Sense::CLICK))
-                    .on_hover_text("Previous match (Shift+Enter)")
-                    .clicked()
-                {
-                    move_prev = true;
-                }
-                if ui
-                    .add(egui::Button::new("↓").small().sense(egui::Sense::CLICK))
-                    .on_hover_text("Next match (Enter)")
-                    .clicked()
-                {
-                    move_next = true;
-                }
-                ui.label(
-                    RichText::new(format!("{}/{}", self.search_index + 1, total))
-                        .small()
-                        .color(palette.muted),
-                );
-            } else {
-                ui.label(RichText::new("0/0").small().color(palette.muted));
-            }
-            if ui
-                .add(egui::Button::new("×").small().sense(egui::Sense::CLICK))
-                .on_hover_text("Close search (Esc)")
-                .clicked()
-            {
-                self.close_search();
-                return;
-            }
-            if escape {
-                self.close_search();
-                return;
-            }
-            if total > 0 {
-                if enter {
-                    if shift {
-                        move_prev = true;
-                    } else {
-                        move_next = true;
+        egui::Frame::NONE
+            .outer_margin(egui::Margin::symmetric(10, 4))
+            .fill(palette.surface)
+            .stroke(Stroke::new(1.0, terminal_alpha(palette.border, 150)))
+            .corner_radius(egui::CornerRadius::same(9))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
+                    let (icon_rect, _) = ui.allocate_exact_size(
+                        egui::Vec2::new(15.0, 18.0),
+                        egui::Sense::hover(),
+                    );
+                    paint_terminal_glyph(
+                        ui.painter(),
+                        TerminalGlyph::Find,
+                        Pos2::new(icon_rect.left() + 7.0, icon_rect.center().y),
+                        palette.muted,
+                        0.72,
+                    );
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .id_salt("terminal_search_query")
+                            .hint_text("Search terminal output")
+                            .desired_width(220.0)
+                            .return_key(None)
+                            .event_filter(egui::EventFilter {
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                tab: false,
+                                escape: true,
+                            })
+                            .font(egui::TextStyle::Monospace)
+                            .frame(
+                                egui::Frame::NONE
+                                    .fill(palette.bg)
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        terminal_alpha(palette.border, 150),
+                                    ))
+                                    .corner_radius(egui::CornerRadius::same(7))
+                                    .inner_margin(egui::Margin::symmetric(9, 3)),
+                            ),
+                    );
+                    if self.search_focus_requested {
+                        response.request_focus();
+                        self.search_focus_requested = false;
                     }
-                }
-                if move_next {
-                    self.search_index = (self.search_index + 1) % total;
-                    self.search_needs_scroll = true;
-                }
-                if move_prev {
-                    self.search_index = (self.search_index + total - 1) % total;
-                    self.search_needs_scroll = true;
-                }
-            }
-            self.assign_search_current();
-        });
+                    self.search_focused = response.has_focus();
+                    let edit_focused = self.search_focused;
+                    let (enter, escape, shift) = if edit_focused {
+                        ui.input(|input| {
+                            (
+                                input.key_pressed(Key::Enter),
+                                input.key_pressed(Key::Escape),
+                                input.modifiers.shift,
+                            )
+                        })
+                    } else {
+                        (false, false, false)
+                    };
+                    if terminal_search_toggle(
+                        ui,
+                        "Aa",
+                        self.search_case_sensitive,
+                        palette,
+                    )
+                    .on_hover_text("Match case")
+                    .clicked()
+                    {
+                        self.search_case_sensitive = !self.search_case_sensitive;
+                    }
+                    self.sync_search_matches();
+                    let total = self.search_total;
+                    let mut move_next = false;
+                    let mut move_prev = false;
+                    if total > 0 {
+                        if terminal_icon_button(ui, TerminalGlyph::ArrowUp, 24.0, false, palette)
+                            .on_hover_text("Previous match (Shift+Enter)")
+                            .clicked()
+                        {
+                            move_prev = true;
+                        }
+                        if terminal_icon_button(
+                            ui,
+                            TerminalGlyph::ArrowDown,
+                            24.0,
+                            false,
+                            palette,
+                        )
+                        .on_hover_text("Next match (Enter)")
+                        .clicked()
+                        {
+                            move_next = true;
+                        }
+                        ui.label(
+                            RichText::new(format!("{}/{}", self.search_index + 1, total))
+                                .size(10.5)
+                                .color(palette.text),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("0/0")
+                                .size(10.5)
+                                .color(palette.muted),
+                        );
+                    }
+                    let mut close_search = false;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(2.0);
+                        let close_clicked = terminal_icon_button(
+                            ui,
+                            TerminalGlyph::Close,
+                            24.0,
+                            false,
+                            palette,
+                        )
+                        .on_hover_text("Close search (Esc)")
+                        .clicked();
+                        if close_clicked {
+                            close_search = true;
+                        }
+                    });
+                    if close_search {
+                        self.close_search();
+                        return;
+                    }
+                    if escape {
+                        self.close_search();
+                        return;
+                    }
+                    if total > 0 {
+                        if enter {
+                            if shift {
+                                move_prev = true;
+                            } else {
+                                move_next = true;
+                            }
+                        }
+                        if move_next {
+                            self.search_index = (self.search_index + 1) % total;
+                            self.search_needs_scroll = true;
+                        }
+                        if move_prev {
+                            self.search_index = (self.search_index + total - 1) % total;
+                            self.search_needs_scroll = true;
+                        }
+                    }
+                    self.assign_search_current();
+                });
+            });
     }
     pub fn show_panel(
         &mut self,
@@ -973,11 +1458,7 @@ impl Terminal {
             .default_size(self.preferred_height)
             .min_size(150.0)
             .resizable(true)
-            .frame(
-                egui::Frame::NONE
-                    .fill(palette.panel)
-                    .stroke(egui::Stroke::new(1.0, palette.border)),
-            )
+            .frame(egui::Frame::NONE.fill(palette.panel))
             .show(ui, |ui| {
                 self.show(ui, ctx, palette);
             })
@@ -1057,111 +1538,275 @@ impl Terminal {
         let mut focus_pending = self.focus_pending;
         let mut input_focused = false;
         let mut consumed_focus = false;
+        let panel_rect = ui.max_rect();
         ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                ui.label(RichText::new("TERMINAL").strong().size(11.0).color(palette.muted))
-                    .on_hover_text("Drag the panel's top edge to resize. Shell sessions run in ConPTY.");
-                ui.separator();
-                let tab_width = (ui.available_width() - 190.0).max(0.0);
-                egui::ScrollArea::horizontal()
-                    .id_salt("terminal_tabs")
-                    .max_width(tab_width)
-                    .max_height(28.0)
-                    .auto_shrink([true, false])
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for (id, title, running) in &tab_info {
-                                let active = self.active_session == Some(*id);
-                                let tab_width = 150.0_f32.clamp(130.0, (tab_width / tab_info.len().clamp(1, 8) as f32).max(130.0));
-                                let (rect, tab_response) = ui.allocate_exact_size(
-                                    egui::Vec2::new(tab_width, 30.0),
-                                    egui::Sense::CLICK,
-                                );
-                                let bg = if active {
-                                    palette.surface.gamma_multiply(1.08)
-                                } else if tab_response.hovered() {
-                                    palette.surface
-                                } else {
-                                    palette.panel
-                                };
-                                ui.painter().rect_filled(rect, egui::CornerRadius::same(6), bg);
-                                ui.painter().text(
-                                    rect.left_top() + egui::Vec2::new(9.0, 7.0),
-                                    egui::Align2::LEFT_TOP,
-                                    format!("{} {}", if *running { "●" } else { "›" }, title),
-                                    egui::FontId::proportional(12.0),
-                                    if active { palette.text } else { palette.muted },
-                                );
-                                if tab_response.clicked() {
-                                        selected_session = Some(*id);
+            egui::Frame::NONE
+                .fill(palette.panel)
+                .inner_margin(egui::Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
+                        let (badge_rect, badge_response) = ui.allocate_exact_size(
+                            egui::Vec2::new(26.0, 26.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(
+                            badge_rect,
+                            egui::CornerRadius::same(7),
+                            terminal_alpha(palette.accent, 28),
+                        );
+                        ui.painter().rect_stroke(
+                            badge_rect.shrink(0.5),
+                            egui::CornerRadius::same(7),
+                            Stroke::new(1.0, terminal_alpha(palette.accent, 78)),
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_terminal_glyph(
+                            ui.painter(),
+                            TerminalGlyph::Terminal,
+                            badge_rect.center(),
+                            palette.accent,
+                            0.9,
+                        );
+                        let _ = badge_response.on_hover_text(
+                            "Drag the panel's top edge to resize. Shell sessions run in ConPTY.",
+                        );
+                        let _ = ui
+                            .label(
+                                RichText::new("TERMINAL")
+                                    .strong()
+                                    .size(10.5)
+                                    .color(terminal_mix(
+                                        palette.muted,
+                                        palette.text,
+                                        0.38,
+                                    )),
+                            )
+                            .on_hover_text(
+                                "Drag the panel's top edge to resize. Shell sessions run in ConPTY.",
+                            );
+                        ui.add_space(2.0);
+                        let (divider, _) = ui.allocate_exact_size(
+                            egui::Vec2::new(1.0, 18.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(divider.center().x, divider.top() + 1.0),
+                                Pos2::new(divider.center().x, divider.bottom() - 1.0),
+                            ],
+                            Stroke::new(1.0, terminal_alpha(palette.border, 210)),
+                        );
+                        ui.add_space(2.0);
+                        let controls_reserve = 206.0;
+                        let tab_area_width = (ui.available_width() - controls_reserve).max(0.0);
+                        egui::ScrollArea::horizontal()
+                            .id_salt("terminal_tabs")
+                            .max_width(tab_area_width)
+                            .max_height(28.0)
+                            .auto_shrink([true, false])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::Vec2::new(4.0, 0.0);
+                                    for (id, title, running) in &tab_info {
+                                        let active = self.active_session == Some(*id);
+                                        let tab_width = (tab_area_width
+                                            / tab_info.len().clamp(1, 4) as f32)
+                                            .clamp(118.0, 168.0);
+                                        let (rect, tab_response) = ui.allocate_exact_size(
+                                            egui::Vec2::new(tab_width, 28.0),
+                                            egui::Sense::click(),
+                                        );
+                                        let hovered = tab_response.hovered();
+                                        let radius = egui::CornerRadius::same(8);
+                                        let painter = ui.painter();
+                                        if active {
+                                            painter.rect_filled(rect, radius, palette.surface);
+                                            painter.rect_stroke(
+                                                rect.shrink(0.5),
+                                                radius,
+                                                Stroke::new(
+                                                    1.0,
+                                                    terminal_alpha(palette.border, 230),
+                                                ),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            let underline = Rect::from_min_size(
+                                                Pos2::new(
+                                                    rect.left() + 12.0,
+                                                    rect.bottom() - 2.6,
+                                                ),
+                                                egui::Vec2::new(
+                                                    (rect.width() - 24.0).max(0.0),
+                                                    2.0,
+                                                ),
+                                            );
+                                            painter.rect_filled(
+                                                underline,
+                                                egui::CornerRadius::same(1),
+                                                palette.accent,
+                                            );
+                                        } else if hovered {
+                                            painter.rect_filled(
+                                                rect,
+                                                radius,
+                                                terminal_alpha(palette.surface, 155),
+                                            );
+                                        }
+                                        let dot = Pos2::new(rect.left() + 13.0, rect.center().y);
+                                        if *running {
+                                            painter.circle_filled(
+                                                dot,
+                                                3.5,
+                                                terminal_alpha(palette.insert, 36),
+                                            );
+                                            painter.circle_filled(dot, 2.2, palette.insert);
+                                        } else {
+                                            painter.circle_stroke(
+                                                dot,
+                                                2.2,
+                                                Stroke::new(1.1, palette.muted),
+                                            );
+                                        }
+                                        let text_color = if active {
+                                            palette.text
+                                        } else if hovered {
+                                            terminal_mix(palette.muted, palette.text, 0.55)
+                                        } else {
+                                            palette.muted
+                                        };
+                                        let font = egui::FontId::proportional(12.0);
+                                        let max_text = (rect.width() - 49.0).max(0.0);
+                                        let title = terminal_truncate_end(
+                                            painter,
+                                            title,
+                                            &font,
+                                            max_text,
+                                        );
+                                        let galley = painter.layout_no_wrap(
+                                            title,
+                                            font,
+                                            text_color,
+                                        );
+                                        painter.galley(
+                                            Pos2::new(
+                                                rect.left() + 22.0,
+                                                rect.center().y - galley.size().y / 2.0,
+                                            ),
+                                            galley,
+                                            text_color,
+                                        );
+                                        let close_center =
+                                            Pos2::new(rect.right() - 14.0, rect.center().y);
+                                        let close_rect = Rect::from_center_size(
+                                            close_center,
+                                            egui::Vec2::splat(20.0),
+                                        );
+                                        let close_response = ui.interact(
+                                            close_rect,
+                                            egui::Id::unique(("terminal-tab-close", *id)),
+                                            egui::Sense::click(),
+                                        );
+                                        if close_response.hovered() {
+                                            let danger = Color32::from_rgb(248, 113, 113);
+                                            painter.circle_filled(
+                                                close_center,
+                                                9.0,
+                                                terminal_alpha(danger, 28),
+                                            );
+                                            paint_terminal_glyph(
+                                                painter,
+                                                TerminalGlyph::Close,
+                                                close_center,
+                                                danger,
+                                                0.68,
+                                            );
+                                        } else {
+                                            paint_terminal_glyph(
+                                                painter,
+                                                TerminalGlyph::Close,
+                                                close_center,
+                                                if active {
+                                                    terminal_mix(
+                                                        palette.muted,
+                                                        palette.text,
+                                                        0.45,
+                                                    )
+                                                } else {
+                                                    palette.muted
+                                                },
+                                                0.68,
+                                            );
+                                        }
+                                        if close_response.clicked() {
+                                            close_session = Some(*id);
+                                        } else if tab_response.clicked() {
+                                            selected_session = Some(*id);
+                                        }
                                     }
-                                let close_rect = egui::Rect::from_min_size(
-                                    rect.right_top() - egui::Vec2::new(24.0, -5.0),
-                                    egui::Vec2::splat(20.0),
-                                );
-                                let close_response = ui.interact(
-                                    close_rect,
-                                    egui::Id::unique(("terminal-tab-close", *id)),
-                                    egui::Sense::CLICK,
-                                );
-                                ui.painter().text(
-                                    close_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "×",
-                                    egui::FontId::proportional(14.0),
-                                    if close_response.hovered() { palette.text } else { palette.muted },
-                                );
-                                if close_response.clicked() {
-                                        close_session = Some(*id);
-                                    }
-                            }
-                        });
-                    });
-                if ui
-                    .add(egui::Button::new("+").small().sense(egui::Sense::CLICK))
-                    .on_hover_text("New terminal")
-                    .clicked()
-                {
-                    add_session = true;
-                }
-                if ui
-                    .add(
-                        egui::Button::selectable(self.split, "Split")
-                            .sense(egui::Sense::CLICK),
-                    )
-                    .on_hover_text("Show two terminal sessions side by side")
-                    .clicked()
-                {
-                    toggle_split = true;
-                }
-                if ui
-                    .add(
-                        egui::Button::selectable(self.search_open, "Find")
-                            .sense(egui::Sense::CLICK),
-                    )
-                    .on_hover_text("Search terminal output across visible panes")
-                    .clicked()
-                {
-                    self.toggle_search();
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_sized(
-                            [28.0, 28.0],
-                            egui::Button::new("×").sense(egui::Sense::CLICK),
+                                });
+                            });
+                        if terminal_icon_button(ui, TerminalGlyph::Plus, 26.0, false, palette)
+                            .on_hover_text("New terminal")
+                            .clicked()
+                        {
+                            add_session = true;
+                        }
+                        if terminal_labeled_button(
+                            ui,
+                            "Split",
+                            TerminalGlyph::Split,
+                            self.split,
+                            palette,
                         )
-                        .on_hover_text("Hide terminal panel")
+                        .on_hover_text("Show two terminal sessions side by side")
                         .clicked()
-                    {
-                        close_panel = true;
-                    }
+                        {
+                            toggle_split = true;
+                        }
+                        if terminal_labeled_button(
+                            ui,
+                            "Find",
+                            TerminalGlyph::Find,
+                            self.search_open,
+                            palette,
+                        )
+                        .on_hover_text("Search terminal output across visible panes")
+                        .clicked()
+                        {
+                            self.toggle_search();
+                        }
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.add_space(2.0);
+                                if terminal_icon_button(
+                                    ui,
+                                    TerminalGlyph::Close,
+                                    26.0,
+                                    true,
+                                    palette,
+                                )
+                                .on_hover_text("Hide terminal panel")
+                                .clicked()
+                                {
+                                    close_panel = true;
+                                }
+                            },
+                        );
+                    });
                 });
-            });
-            ui.separator();
+            let (header_rule, _) = ui.allocate_exact_size(
+                egui::Vec2::new(ui.available_width(), 1.0),
+                egui::Sense::hover(),
+            );
+            ui.painter().rect_filled(
+                header_rule,
+                0,
+                terminal_alpha(palette.border, 195),
+            );
             if self.search_open {
                 self.show_search_bar(ui, palette);
-                ui.separator();
             } else {
                 self.search_focused = false;
                 self.sync_search_matches();
@@ -1244,14 +1889,61 @@ impl Terminal {
                     &mut consumed_focus,
                 );
             } else {
-                ui.centered_and_justified(|ui| {
+                ui.add_space(14.0);
+                ui.vertical_centered(|ui| {
+                    let (badge, _) = ui.allocate_exact_size(
+                        egui::Vec2::splat(34.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        badge,
+                        egui::CornerRadius::same(9),
+                        terminal_alpha(palette.accent, 24),
+                    );
+                    ui.painter().rect_stroke(
+                        badge.shrink(0.5),
+                        egui::CornerRadius::same(9),
+                        Stroke::new(1.0, terminal_alpha(palette.accent, 75)),
+                        egui::StrokeKind::Inside,
+                    );
+                    paint_terminal_glyph(
+                        ui.painter(),
+                        TerminalGlyph::Terminal,
+                        badge.center(),
+                        palette.accent,
+                        1.15,
+                    );
+                    ui.add_space(6.0);
                     ui.label(
-                        RichText::new("No terminal open. Press + to start a shell.")
+                        RichText::new("No active terminal")
+                            .strong()
+                            .size(13.0)
+                            .color(palette.text),
+                    );
+                    ui.label(
+                        RichText::new("Press + to start a shell.")
+                            .size(11.5)
                             .color(palette.muted),
                     );
                 });
             }
         });
+        let top_y = panel_rect.top() + 0.5;
+        ui.painter().line_segment(
+            [
+                Pos2::new(panel_rect.left(), top_y),
+                Pos2::new(panel_rect.right(), top_y),
+            ],
+            Stroke::new(1.0, terminal_alpha(palette.border, 230)),
+        );
+        let glint_end = (panel_rect.left() + 88.0).min(panel_rect.right());
+        ui.painter().line_segment(
+            [
+                Pos2::new(panel_rect.left() + 10.0, top_y),
+                Pos2::new(glint_end, top_y),
+            ],
+            Stroke::new(1.0, terminal_alpha(palette.accent, 170)),
+        );
 
         self.input_focused = input_focused;
         if consumed_focus {
@@ -1658,41 +2350,6 @@ fn shell_display_name(shell: TerminalShell, custom: &str) -> String {
     }
 }
 
-fn effective_shell(shell: TerminalShell, custom: &str) -> TerminalShell {
-    match shell {
-        TerminalShell::Custom => {
-            let lower = custom.to_ascii_lowercase();
-            if lower.contains("pwsh") {
-                TerminalShell::Pwsh
-            } else if lower.contains("powershell") {
-                TerminalShell::PowerShell
-            } else if lower.contains("cmd") {
-                TerminalShell::Cmd
-            } else if lower.contains("wsl") {
-                TerminalShell::Wsl
-            } else if lower.contains("bash") || lower.contains("sh") {
-                TerminalShell::Bash
-            } else {
-                TerminalShell::PowerShell
-            }
-        }
-        other => other,
-    }
-}
-
-fn change_directory_command(shell: TerminalShell, custom: &str, path: &Path) -> String {
-    let display = path.to_string_lossy();
-    match effective_shell(shell, custom) {
-        TerminalShell::Cmd => format!("cd /d \"{}\"\r", display.replace('"', "\"\"")),
-        TerminalShell::Bash => format!("cd -- '{}'\r", display.replace('\'', "'\\''")),
-        TerminalShell::Wsl => format!("cd \"$(wslpath '{}')\"\r", display.replace('\'', "'\\''")),
-        TerminalShell::PowerShell | TerminalShell::Pwsh | TerminalShell::Custom => format!(
-            "Set-Location -LiteralPath '{}'\r",
-            display.replace('\'', "''")
-        ),
-    }
-}
-
 fn is_link_delimiter(ch: char) -> bool {
     ch.is_whitespace()
         || matches!(
@@ -1846,24 +2503,50 @@ fn show_pty_session(
     let mut pane_activated = false;
     let shell_title = session.emulator.title().to_owned();
     let shell_label = session.shell_label.clone();
+    let directory_text = session.working_directory.as_deref().map(|directory| {
+        normalize_terminal_path(directory.to_path_buf())
+            .display()
+            .to_string()
+    });
+    ui.add_space(3.0);
     ui.horizontal(|ui| {
-        let status = if session.alive {
-            ui.label(RichText::new("● Running").small().color(palette.accent))
+        ui.spacing_mut().item_spacing = egui::Vec2::new(4.0, 2.0);
+        ui.add_space(10.0);
+        let status_label = if session.alive {
+            "Running"
         } else {
-            ui.label(RichText::new(shell_label.as_str()).small().color(palette.muted))
+            shell_label.as_str()
         };
+        let status = terminal_status_chip(ui, status_label, session.alive, palette);
         if !shell_title.is_empty() {
-            status.on_hover_text(format!("Shell title: {shell_title}"));
+            let _ = status.on_hover_text(format!("Shell title: {shell_title}"));
         }
-        if ui
-            .add(egui::Button::new("Restart").small().sense(egui::Sense::CLICK))
-            .on_hover_text(format!("Kill this shell and start a new {shell_label} in the terminal directory"))
-            .clicked()
+        let (separator, _) = ui.allocate_exact_size(
+            egui::Vec2::new(1.0, 14.0),
+            egui::Sense::hover(),
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(separator.center().x, separator.top() + 1.0),
+                Pos2::new(separator.center().x, separator.bottom() - 1.0),
+            ],
+            Stroke::new(1.0, terminal_alpha(palette.border, 180)),
+        );
+        if terminal_labeled_button(
+            ui,
+            "Restart",
+            TerminalGlyph::Restart,
+            false,
+            palette,
+        )
+        .on_hover_text(format!(
+            "Kill this shell and start a new {shell_label} in the terminal directory"
+        ))
+        .clicked()
         {
             restart = true;
         }
-        if ui
-            .add(egui::Button::new("Clear").small().sense(egui::Sense::CLICK))
+        if terminal_labeled_button(ui, "Clear", TerminalGlyph::Clear, false, palette)
             .on_hover_text("Clear the terminal screen and scrollback")
             .clicked()
         {
@@ -1873,13 +2556,20 @@ fn show_pty_session(
             session.invalidate_search();
             toolbar_action = true;
         }
-        if ui
-            .add(egui::Button::new("Copy").small().sense(egui::Sense::CLICK))
+        if terminal_labeled_button(ui, "Copy", TerminalGlyph::Copy, false, palette)
             .on_hover_text("Copy selected text, or all terminal text without color codes")
             .clicked()
         {
             copy_all = true;
             toolbar_action = true;
+        }
+        if let Some(path) = directory_text.as_deref()
+            && ui.available_width() > 100.0
+        {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(10.0);
+                let _ = terminal_path_chip(ui, path, palette).on_hover_text(path);
+            });
         }
     });
     if restart {
@@ -1898,11 +2588,18 @@ fn show_pty_session(
         pane_activated = true;
     }
 
-    egui::Frame::new()
+    let mut terminal_focused = false;
+    let frame_output = egui::Frame::NONE
         .fill(palette.bg)
-        .stroke(Stroke::new(1.0, palette.border))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .corner_radius(egui::CornerRadius::same(8))
+        .stroke(Stroke::new(1.0, terminal_alpha(palette.border, 210)))
+        .outer_margin(egui::Margin {
+            left: 10,
+            right: 10,
+            top: 4,
+            bottom: 10,
+        })
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .corner_radius(egui::CornerRadius::same(10))
         .show(ui, |ui| {
             let font = egui::FontId::monospace(13.0);
             let m_galley =
@@ -2583,6 +3280,7 @@ fn show_pty_session(
 
             if focused_now {
                 *input_focused = true;
+                terminal_focused = true;
             }
             if consumed {
                 *consumed_focus = true;
@@ -2594,6 +3292,19 @@ fn show_pty_session(
                     >= scroll_output.content_size.y - row_height;
             session.follow = at_bottom;
         });
+    if terminal_focused {
+        let outer = frame_output.response.rect;
+        let card_rect = Rect::from_min_max(
+            Pos2::new(outer.left() + 11.0, outer.top() + 5.0),
+            Pos2::new(outer.right() - 11.0, outer.bottom() - 11.0),
+        );
+        ui.painter().rect_stroke(
+            card_rect,
+            egui::CornerRadius::same(10),
+            Stroke::new(1.0, terminal_alpha(palette.accent, 115)),
+            egui::StrokeKind::Inside,
+        );
+    }
     pane_activated
 }
 
@@ -3067,8 +3778,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_profiles_choose_command_lines_and_directory_commands() {
-        let root = Path::new(r"C:\work\it's");
+    fn shell_profiles_choose_command_lines() {
         assert_eq!(
             TerminalConfig::default().command_line(),
             "powershell.exe -NoLogo"
@@ -3083,18 +3793,6 @@ mod tests {
             custom_command: String::new(),
         };
         assert_eq!(cmd.command_line(), "cmd.exe");
-        assert_eq!(
-            change_directory_command(TerminalShell::Cmd, "", root),
-            "cd /d \"C:\\work\\it's\"\r"
-        );
-        assert_eq!(
-            change_directory_command(TerminalShell::Bash, "", root),
-            "cd -- 'C:\\work\\it'\\''s'\r"
-        );
-        assert!(
-            change_directory_command(TerminalShell::PowerShell, "", root)
-                .starts_with("Set-Location -LiteralPath 'C:\\work\\it''s'")
-        );
         let custom = TerminalConfig {
             shell: TerminalShell::Custom,
             custom_command: "nu.exe --login".to_owned(),
@@ -3104,10 +3802,10 @@ mod tests {
             shell_display_name(TerminalShell::Custom, &custom.custom_command),
             "nu"
         );
-        assert_eq!(
-            effective_shell(TerminalShell::Custom, "C:\\Program Files\\Git\\bin\\bash.exe"),
-            TerminalShell::Bash
-        );
+        assert!(terminal_paths_equal(
+            Path::new(r"C:\Work\Project"),
+            Path::new(r"c:\work\project")
+        ));
     }
 
     fn test_session(id: u64) -> PtySession {

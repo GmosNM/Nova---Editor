@@ -34,6 +34,9 @@ mod feature_tests;
 
 #[cfg(test)]
 mod v02_tests;
+#[cfg(test)]
+mod v03_tests;
+mod v03;
 
 use self::editing::clamp_document_cursor;
 use self::editing_tools::{ActiveSnippet, SelectionSnapshot};
@@ -514,6 +517,7 @@ struct EditorApp {
     surround_focus_pending: bool,
     ai_chat: ai::AiChatState,
     lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge,
+    v03: v03::V03State,
 }
 
 impl Deref for EditorApp {
@@ -712,6 +716,7 @@ impl EditorApp {
             surround_focus_pending: false,
             ai_chat: ai::AiChatState::default(),
             lsp_diagnostics: lsp_diagnostics::LspDiagnosticBridge::default(),
+            v03: v03::V03State::default(),
         }
     }
 
@@ -810,6 +815,7 @@ impl EditorApp {
     }
 
     fn changed(&mut self) {
+        self.promote_active_preview_tab();
         self.sync_active_snippet();
         self.modified = true;
         let active_id = self.tabs.active().recovery_name.clone();
@@ -945,16 +951,17 @@ impl EditorApp {
     }
 
     pub(super) fn reload_workspace_settings(&mut self) {
-        self.workspace_settings = settings::WorkspaceSettings::default();
+        let mut layered = self.v03.workspace_file_settings.clone();
         if let Some(root) = self.workspace.root() {
             match settings::load_workspace_settings(root) {
-                Ok(Some(loaded)) => self.workspace_settings = loaded,
+                Ok(Some(loaded)) => layered.overlay(&loaded),
                 Ok(None) => {}
                 Err(error) => {
                     self.status = format!("Could not load workspace settings: {error}");
                 }
             }
         }
+        self.workspace_settings = layered;
         self.apply_effective_config();
     }
 
@@ -1309,7 +1316,7 @@ pub(crate) fn run() -> eframe::Result {
         Err(error) => (None, EditorConfig::default(), Some(error.to_string())),
     };
     let (file, content, status, workspace_path) = match startup_path {
-        Some(path) if path.is_dir() => (
+        Some(path) if path.is_dir() || workspace::is_workspace_file(&path) => (
             None,
             String::new(),
             format!("Workspace: {}", path.display()),
@@ -1428,21 +1435,40 @@ pub(crate) fn run() -> eframe::Result {
             app.lsp
                 .set_repaint_context(creation_context.egui_ctx.clone());
             if let Some(path) = workspace_path {
-                match app.workspace.open(&path) {
-                    Ok(()) => {
-                        app.tabs.hide_active_pristine_untitled();
-                        if let Err(error) = app.terminal.set_working_directory(&path) {
-                            app.status =
-                                format!("Workspace opened, but terminal directory failed: {error}");
+                if workspace::is_workspace_file(&path) {
+                    app.open_workspace_file(path);
+                } else {
+                    match app.workspace.open(&path) {
+                        Ok(()) => {
+                            app.tabs.hide_active_pristine_untitled();
+                            app.reload_workspace_settings();
+                            app.v03.sync_workspace_tab(app.workspace.roots());
+                            if let Err(error) = app.terminal.set_working_directory(&path) {
+                                app.status = format!(
+                                    "Workspace opened, but terminal directory failed: {error}"
+                                );
+                            }
+                            if !app.workspace_trusted() {
+                                app.v03.trust_prompt_root = Some(path.clone());
+                                app.v03.trust_prompt_open = true;
+                            }
                         }
-                    }
-                    Err(error) => {
-                        app.status = format!("Could not open workspace: {error}");
+                        Err(error) => {
+                            app.status = format!("Could not open workspace: {error}");
+                        }
                     }
                 }
             } else if restore_on_startup {
-                app.restore_session();
+            app.restore_session();
                 app.detect_crash_recovery();
+            }
+            if app.workspace.root().is_some()
+                && !app.workspace_trusted()
+                && !app.v03.trust_prompt_open
+                && app.recovery_prompt_open == false
+            {
+                app.v03.trust_prompt_root = app.workspace.root().map(Path::to_path_buf);
+                app.v03.trust_prompt_open = true;
             }
             app.sync_terminal_working_directory();
             app.sync_lsp_document();

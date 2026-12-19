@@ -114,6 +114,7 @@ mod tests {
         let path = fs::canonicalize(path).unwrap();
         let mut editor = EditorApp::new(Some(path.clone()), "value = 1".into(), String::new());
         editor.workspace.open(&root).unwrap();
+        editor.approve_workspace_trust();
         editor.config.ai.command = root
             .join("nonexistent-ai.exe")
             .to_string_lossy()
@@ -868,49 +869,172 @@ impl EditorApp {
         }
     }
 
+    pub(super) fn show_ai_automation(&mut self, ui: &mut egui::Ui) {
+        let palette = self.palette;
+        egui::Frame::NONE
+            .fill(topbar_alpha(palette.surface, 150))
+            .stroke(Stroke::new(1.0, topbar_alpha(palette.border, 170)))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(egui::Margin::symmetric(9, 7))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 3.0;
+                dialog_caps(ui, "AUTOMATION · THIS SESSION", palette.muted);
+                let automatic_changed = modern_toggle(
+                    ui,
+                    &mut self.ai_chat.validation.automatic,
+                    "Auto-approve build checks",
+                    &palette,
+                )
+                .on_hover_text(
+                    "Run the detected build check automatically after accepted changes and send failures to AI.",
+                )
+                .changed();
+                modern_toggle(
+                    ui,
+                    &mut self.lsp_diagnostics.auto_fix_enabled,
+                    "Auto-fix LSP errors with AI",
+                    &palette,
+                )
+                .on_hover_text(
+                    "Off by default. When enabled, Nova asks AI to fix LSP errors automatically in this chat.",
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Builds can run project code or download dependencies. Failed output is sent to AI for a proposed fix.",
+                        )
+                        .size(10.5)
+                        .color(palette.muted),
+                    )
+                    .wrap(),
+                );
+                if automatic_changed
+                    && self.ai_chat.validation.automatic
+                    && self.ai_chat.validation.plan.is_some()
+                {
+                    self.start_ai_validation();
+                }
+            });
+    }
+
     pub(super) fn show_ai_validation(&mut self, ui: &mut egui::Ui) {
-        let changed = ui
-            .checkbox(
-                &mut self.ai_chat.validation.automatic,
-                "Auto-approve build checks and send failures to AI (this session)",
-            )
-            .changed();
-        ui.checkbox(
-            &mut self.lsp_diagnostics.auto_fix_enabled,
-            "Auto-fix LSP errors with AI in chat (this session)",
-        );
-        ui.label(RichText::new("Builds can run project code or download dependencies. Failed output is sent to the AI for a proposed fix.").small().color(self.palette.muted));
+        let palette = self.palette;
         if !self.ai_chat.validation.message.is_empty() {
-            ui.label(&self.ai_chat.validation.message);
+            ui.label(
+                RichText::new(&self.ai_chat.validation.message)
+                    .size(11.5)
+                    .color(palette.muted),
+            );
         }
         if self.ai_chat.validation.prepare_needed {
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new("Save and prepare check").sense(egui::Sense::CLICK)).clicked() {
-                    self.prepare_ai_validation();
-                }
-                if ui.add(egui::Button::new("Skip check").sense(egui::Sense::CLICK)).clicked() {
-                    self.ai_chat.validation.prepare_needed = false;
-                    self.ai_validation_message("Build check skipped.");
-                }
+            egui::Frame::NONE
+                .fill(topbar_alpha(palette.surface, 170))
+                .stroke(Stroke::new(1.0, topbar_alpha(palette.accent, 60)))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(egui::Margin::symmetric(9, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    dialog_caps(ui, "BUILD CHECK", palette.accent);
+                    ui.label(
+                        RichText::new(
+                            "Prepare the detected build check to validate the accepted changes.",
+                        )
+                        .size(11.0)
+                        .color(palette.muted),
+                    );
+                    let mut prepare = false;
+                    let mut skip = false;
+                    ui.horizontal_wrapped(|ui| {
+                        prepare = dialog_small_button(
+                            ui,
+                            "Save and prepare check",
+                            DialogButtonKind::Primary,
+                            true,
+                            &palette,
+                        )
+                        .clicked();
+                        skip = dialog_small_button(
+                            ui,
+                            "Skip check",
+                            DialogButtonKind::Ghost,
+                            true,
+                            &palette,
+                        )
+                        .clicked();
+                    });
+                    if prepare {
+                        self.prepare_ai_validation();
+                    } else if skip {
+                        self.ai_chat.validation.prepare_needed = false;
+                        self.ai_validation_message("Build check skipped.");
+                    }
+                });
+        }
+        if self.ai_chat.validation.deferred_failure.is_some() {
+            let mut skip = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Build failed; preparing an AI analysis.")
+                        .size(11.0)
+                        .color(palette.muted),
+                );
+                skip = dialog_small_button(
+                    ui,
+                    "Skip error analysis",
+                    DialogButtonKind::Ghost,
+                    true,
+                    &palette,
+                )
+                .clicked();
             });
+            if skip {
+                self.ai_chat.validation.deferred_failure = None;
+                self.ai_chat.validation.snapshot = None;
+                self.ai_validation_message("Build error analysis skipped.");
+            }
         }
-        if self.ai_chat.validation.deferred_failure.is_some()
-            && ui.add(egui::Button::new("Skip error analysis").sense(egui::Sense::CLICK)).clicked()
-        {
-            self.ai_chat.validation.deferred_failure = None;
-            self.ai_chat.validation.snapshot = None;
-            self.ai_validation_message("Build error analysis skipped.");
-        }
-        if let Some(plan) = &self.ai_chat.validation.plan {
-            ui.label(format!("Directory: {}", plan.directory.display()));
-            ui.label(format!("Command: {}", plan.display));
+        if let Some((directory, command)) = self.ai_chat.validation.plan.as_ref().map(|plan| {
+            (
+                plan.directory.display().to_string(),
+                plan.display.clone(),
+            )
+        }) {
             let mut approve = false;
             let mut skip = false;
-            ui.horizontal(|ui| {
-                approve = ui.add(egui::Button::new("Approve build").sense(egui::Sense::CLICK)).clicked();
-                skip = ui.add(egui::Button::new("Skip build").sense(egui::Sense::CLICK)).clicked();
-            });
-            if approve || (changed && self.ai_chat.validation.automatic) {
+            egui::Frame::NONE
+                .fill(topbar_alpha(palette.surface, 170))
+                .stroke(Stroke::new(1.0, topbar_alpha(palette.border, 190)))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(egui::Margin::symmetric(9, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    dialog_caps(ui, "BUILD APPROVAL", palette.accent);
+                    dialog_detail_row(ui, "Directory", &directory, &palette);
+                    dialog_detail_row(ui, "Command", &command, &palette);
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        approve = dialog_small_button(
+                            ui,
+                            "Approve build",
+                            DialogButtonKind::Primary,
+                            true,
+                            &palette,
+                        )
+                        .clicked();
+                        skip = dialog_small_button(
+                            ui,
+                            "Skip build",
+                            DialogButtonKind::Secondary,
+                            true,
+                            &palette,
+                        )
+                        .clicked();
+                    });
+                });
+            if approve {
                 self.start_ai_validation();
             } else if skip {
                 self.ai_chat.validation.plan = None;
@@ -918,28 +1042,68 @@ impl EditorApp {
                 self.ai_validation_message("Build check skipped.");
             }
         }
-        if self.ai_chat.validation.result.is_some() && ui.add(egui::Button::new("Cancel build").sense(egui::Sense::CLICK)).clicked() {
-            if let Some(cancel) = &self.ai_chat.validation.cancel {
-                if let Err(error) = cancel.send(()) {
-                    self.ai_validation_message(format!("Could not cancel build: {error}"));
-                }
+        if self.ai_chat.validation.result.is_some() {
+            let mut cancel_requested = false;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Build check running…")
+                        .size(11.5)
+                        .color(palette.muted),
+                );
+                cancel_requested = dialog_small_button(
+                    ui,
+                    "Cancel build",
+                    DialogButtonKind::Danger,
+                    true,
+                    &palette,
+                )
+                .clicked();
+            });
+            if cancel_requested
+                && let Some(cancel) = &self.ai_chat.validation.cancel
+                && let Err(error) = cancel.send(())
+            {
+                self.ai_validation_message(format!("Could not cancel build: {error}"));
             }
         }
         if !self.ai_chat.validation.output.is_empty() {
-            ui.collapsing("Build output", |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(120.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&self.ai_chat.validation.output)
-                                    .monospace()
-                                    .small(),
-                            )
-                            .selectable(true),
-                        );
+            egui::Frame::NONE
+                .fill(topbar_alpha(palette.surface, 140))
+                .stroke(Stroke::new(1.0, topbar_alpha(palette.border, 170)))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(egui::Margin::symmetric(9, 6))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.collapsing("Build output", |ui| {
+                        egui::Frame::NONE
+                            .fill(palette.bg)
+                            .stroke(Stroke::new(
+                                1.0,
+                                topbar_alpha(palette.border, 180),
+                            ))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                egui::ScrollArea::vertical()
+                                    .id_salt("ai-build-output")
+                                    .max_height(120.0)
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    &self.ai_chat.validation.output,
+                                                )
+                                                .monospace()
+                                                .size(10.5)
+                                                .color(palette.text),
+                                            )
+                                            .selectable(true),
+                                        );
+                                    });
+                            });
                     });
-            });
+                });
         }
     }
 }
@@ -1088,18 +1252,53 @@ impl EditorApp {
     }
 
     pub(super) fn show_ai_run(&mut self, ui: &mut egui::Ui) {
+        let palette = self.palette;
         if !self.ai_chat.run.message.is_empty() {
-            ui.label(&self.ai_chat.run.message);
+            ui.label(
+                RichText::new(&self.ai_chat.run.message)
+                    .size(11.5)
+                    .color(palette.muted),
+            );
         }
-        if let Some(plan) = &self.ai_chat.run.plan {
-            ui.label(format!("Directory: {}", plan.directory.display()));
-            ui.label(format!("Command: {}", plan.display));
+        if let Some((directory, command)) = self.ai_chat.run.plan.as_ref().map(|plan| {
+            (
+                plan.directory.display().to_string(),
+                plan.display.clone(),
+            )
+        }) {
             let mut approve = false;
             let mut skip = false;
-            ui.horizontal(|ui| {
-                approve = ui.add(egui::Button::new("Approve run").sense(egui::Sense::CLICK)).clicked();
-                skip = ui.add(egui::Button::new("Skip run").sense(egui::Sense::CLICK)).clicked();
-            });
+            egui::Frame::NONE
+                .fill(topbar_alpha(palette.surface, 170))
+                .stroke(Stroke::new(1.0, topbar_alpha(palette.border, 190)))
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(egui::Margin::symmetric(9, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    dialog_caps(ui, "RUN APPROVAL", palette.accent);
+                    dialog_detail_row(ui, "Directory", &directory, &palette);
+                    dialog_detail_row(ui, "Command", &command, &palette);
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        approve = dialog_small_button(
+                            ui,
+                            "Approve run",
+                            DialogButtonKind::Primary,
+                            true,
+                            &palette,
+                        )
+                        .clicked();
+                        skip = dialog_small_button(
+                            ui,
+                            "Skip run",
+                            DialogButtonKind::Secondary,
+                            true,
+                            &palette,
+                        )
+                        .clicked();
+                    });
+                });
             if approve {
                 self.start_ai_run();
             } else if skip {
@@ -1108,11 +1307,28 @@ impl EditorApp {
                 self.ai_run_message("Run skipped.");
             }
         }
-        if self.ai_chat.run.result.is_some() && ui.add(egui::Button::new("Cancel run").sense(egui::Sense::CLICK)).clicked() {
-            if let Some(cancel) = &self.ai_chat.run.cancel {
-                if let Err(error) = cancel.send(()) {
-                    self.ai_run_message(format!("Could not cancel run: {error}"));
-                }
+        if self.ai_chat.run.result.is_some() {
+            let mut cancel_requested = false;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Run in progress…")
+                        .size(11.5)
+                        .color(palette.muted),
+                );
+                cancel_requested = dialog_small_button(
+                    ui,
+                    "Cancel run",
+                    DialogButtonKind::Danger,
+                    true,
+                    &palette,
+                )
+                .clicked();
+            });
+            if cancel_requested
+                && let Some(cancel) = &self.ai_chat.run.cancel
+                && let Err(error) = cancel.send(())
+            {
+                self.ai_run_message(format!("Could not cancel run: {error}"));
             }
         }
     }

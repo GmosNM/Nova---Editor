@@ -588,6 +588,20 @@ pub struct EditorConfig {
     #[serde(default)]
     pub rulers: String,
     #[serde(default)]
+    pub explorer_show_hidden: bool,
+    #[serde(default)]
+    pub explorer_include: String,
+    #[serde(default)]
+    pub explorer_exclude: String,
+    #[serde(default = "default_file_nesting")]
+    pub file_nesting: String,
+    #[serde(default)]
+    pub custom_icons: String,
+    #[serde(default)]
+    pub search_include: String,
+    #[serde(default)]
+    pub search_exclude: String,
+    #[serde(default)]
     pub rainbow_brackets: bool,
     #[serde(default)]
     pub highlight_current_scope: bool,
@@ -632,6 +646,10 @@ fn default_line_height() -> f32 {
 
 fn default_font_fallbacks() -> String {
     "Cascadia Mono, Consolas, Segoe UI".to_owned()
+}
+
+fn default_file_nesting() -> String {
+    "package.json -> package-lock.json, yarn.lock, pnpm-lock.yaml\n*.ts -> *.test.ts, *.spec.ts, *.d.ts\n*.tsx -> *.test.tsx, *.spec.tsx\n*.js -> *.test.js, *.spec.js\n*.py -> test_*.py, *_test.py".to_owned()
 }
 
 fn default_large_file_mode_mb() -> u64 {
@@ -720,6 +738,13 @@ impl Default for EditorConfig {
             render_whitespace: RenderWhitespace::None,
             render_line_endings: false,
             rulers: String::new(),
+            explorer_show_hidden: false,
+            explorer_include: String::new(),
+            explorer_exclude: String::new(),
+            file_nesting: default_file_nesting(),
+            custom_icons: String::new(),
+            search_include: String::new(),
+            search_exclude: String::new(),
             rainbow_brackets: false,
             highlight_current_scope: false,
             line_height: default_line_height(),
@@ -757,6 +782,30 @@ pub struct WorkspaceSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inlay_hints: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ThemeChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breadcrumbs: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indent_guides: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sticky_scroll: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explorer_show_hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explorer_include: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explorer_exclude: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_include: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_exclude: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_nesting: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_icons: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lsp_type_checking_mode: Option<TypeCheckingMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lsp_extra_paths: Option<String>,
@@ -782,6 +831,58 @@ impl WorkspaceSettings {
         *self == Self::default()
     }
 
+    /// Layers `higher` over `self`; unset fields inherit from the lower layer.
+    pub fn overlay(&mut self, higher: &WorkspaceSettings) {
+        macro_rules! take {
+            ($($field:ident),* $(,)?) => {
+                $(if higher.$field.is_some() {
+                    self.$field = higher.$field.clone();
+                })*
+            };
+        }
+        take!(
+            font_size,
+            word_wrap,
+            indent_size,
+            format_on_save,
+            inlay_hints,
+            theme,
+            breadcrumbs,
+            indent_guides,
+            minimap,
+            sticky_scroll,
+            explorer_show_hidden,
+            explorer_include,
+            explorer_exclude,
+            search_include,
+            search_exclude,
+            file_nesting,
+            custom_icons,
+            lsp_type_checking_mode,
+            lsp_extra_paths
+        );
+        if let Some(overlay) = higher.lsp_server_settings.as_deref() {
+            let merged = match (self.lsp_server_settings.as_deref(), overlay.trim()) {
+                (_, "") => self.lsp_server_settings.clone(),
+                (lower, upper) => {
+                    let mut merged = lower
+                        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                        .and_then(|value| value.as_object().cloned())
+                        .unwrap_or_default();
+                    if let Ok(serde_json::Value::Object(upper)) =
+                        serde_json::from_str::<serde_json::Value>(upper)
+                    {
+                        merge_json_objects(&mut merged, &upper);
+                        serde_json::to_string(&merged).ok()
+                    } else {
+                        Some(upper.to_owned())
+                    }
+                }
+            };
+            self.lsp_server_settings = merged;
+        }
+    }
+
     pub fn apply_to(&self, base: &EditorConfig) -> EditorConfig {
         let mut config = base.clone();
         if let Some(font_size) = self.font_size {
@@ -798,6 +899,42 @@ impl WorkspaceSettings {
         }
         if let Some(inlay_hints) = self.inlay_hints {
             config.inlay_hints = inlay_hints;
+        }
+        if let Some(theme) = self.theme {
+            config.theme = theme;
+        }
+        if let Some(value) = self.breadcrumbs {
+            config.breadcrumbs = value;
+        }
+        if let Some(value) = self.indent_guides {
+            config.indent_guides = value;
+        }
+        if let Some(value) = self.minimap {
+            config.minimap = value;
+        }
+        if let Some(value) = self.sticky_scroll {
+            config.sticky_scroll = value;
+        }
+        if let Some(value) = self.explorer_show_hidden {
+            config.explorer_show_hidden = value;
+        }
+        if let Some(value) = &self.explorer_include {
+            config.explorer_include = value.clone();
+        }
+        if let Some(value) = &self.explorer_exclude {
+            config.explorer_exclude = value.clone();
+        }
+        if let Some(value) = &self.search_include {
+            config.search_include = value.clone();
+        }
+        if let Some(value) = &self.search_exclude {
+            config.search_exclude = value.clone();
+        }
+        if let Some(value) = &self.file_nesting {
+            config.file_nesting = value.clone();
+        }
+        if let Some(value) = &self.custom_icons {
+            config.custom_icons = value.clone();
         }
         if let Some(mode) = self.lsp_type_checking_mode {
             config.lsp.type_checking_mode = mode;
@@ -929,6 +1066,32 @@ pub struct SessionState {
     pub terminal_shell: Option<TerminalShell>,
     #[serde(default)]
     pub terminal_height: Option<f32>,
+    #[serde(default)]
+    pub workspace_file: Option<PathBuf>,
+    #[serde(default)]
+    pub workspace_tabs: Vec<Vec<PathBuf>>,
+    #[serde(default)]
+    pub active_workspace_tab: usize,
+    #[serde(default)]
+    pub pinned_workspaces: Vec<PathBuf>,
+    #[serde(default)]
+    pub trusted_workspaces: Vec<PathBuf>,
+    #[serde(default)]
+    pub bookmarks: Vec<SessionBookmark>,
+    #[serde(default)]
+    pub search_queries: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct SessionBookmark {
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    pub row: usize,
+    pub col: usize,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub temporary: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -939,6 +1102,20 @@ pub struct SessionSplit {
     pub right_document: Option<usize>,
     #[serde(default)]
     pub active_left: bool,
+    #[serde(default)]
+    pub vertical: bool,
+    #[serde(default)]
+    pub minimized: Option<bool>,
+    #[serde(default)]
+    pub maximized: Option<bool>,
+    #[serde(default)]
+    pub minimized_left: Option<bool>,
+    #[serde(default)]
+    pub minimized_right: Option<bool>,
+    #[serde(default)]
+    pub maximized_left: Option<bool>,
+    #[serde(default)]
+    pub maximized_right: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -949,6 +1126,12 @@ pub struct SessionDocument {
     pub col: usize,
     pub scroll_row: usize,
     pub scroll_col: usize,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub preview: bool,
+    #[serde(default)]
+    pub group: u8,
 }
 
 #[cfg(test)]

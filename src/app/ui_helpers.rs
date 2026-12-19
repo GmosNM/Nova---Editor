@@ -93,6 +93,971 @@ pub(super) fn toolbar_button(
             .min_size(egui::Vec2::new(0.0, height)),
     )
 }
+
+pub(super) fn modern_toggle(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    label: &str,
+    palette: &Palette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(11.5);
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), palette.text)
+        .size()
+        .x;
+    let track_width = 30.0;
+    let width = (label_width + 9.0 + track_width + 6.0).min(ui.available_width().max(1.0));
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *checked, label)
+    });
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let painter = ui.painter();
+    if pressed {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            topbar_alpha(palette.border, 165),
+        );
+    } else if hovered {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            topbar_alpha(palette.surface, 190),
+        );
+    }
+    let text_color = if *checked {
+        palette.text
+    } else if hovered {
+        mix_rgb(palette.muted, palette.text, 0.72)
+    } else {
+        mix_rgb(palette.muted, palette.text, 0.55)
+    };
+    let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
+    painter.galley(
+        Pos2::new(rect.left() + 2.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_color,
+    );
+    let track = Rect::from_min_size(
+        Pos2::new(rect.right() - track_width - 2.0, rect.center().y - 8.0),
+        Vec2::new(track_width, 16.0),
+    );
+    let track_fill = if *checked {
+        palette.accent
+    } else {
+        topbar_alpha(palette.border, 220)
+    };
+    painter.rect_filled(track, CornerRadius::same(8), track_fill);
+    if !*checked {
+        painter.rect_stroke(
+            track,
+            CornerRadius::same(8),
+            Stroke::new(1.0, topbar_alpha(palette.muted, 90)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let knob_x = if *checked {
+        track.right() - 8.0
+    } else {
+        track.left() + 8.0
+    };
+    let knob_color = if *checked {
+        palette.bg
+    } else {
+        mix_rgb(palette.muted, palette.text, 0.6)
+    };
+    painter.circle_filled(Pos2::new(knob_x, track.center().y), 5.4, knob_color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub(super) fn topbar_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+pub(super) fn mix_rgb(from: Color32, to: Color32, amount: f32) -> Color32 {
+    let blend = |a: u8, b: u8| {
+        (a as f32 + (b as f32 - a as f32) * amount)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(
+        blend(from.r(), to.r()),
+        blend(from.g(), to.g()),
+        blend(from.b(), to.b()),
+    )
+}
+
+pub(super) fn topbar_action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    palette: &Palette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let idle = mix_rgb(palette.muted, palette.text, 0.55);
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), idle);
+    let width = (measured.size().x + 20.0).max(30.0);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::Vec2::new(width, 28.0),
+        egui::Sense::CLICK,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(7),
+            topbar_alpha(palette.accent, 36),
+        );
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(7),
+            egui::Stroke::new(1.0, topbar_alpha(palette.accent, 110)),
+            egui::StrokeKind::Inside,
+        );
+    } else if pressed {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(7),
+            topbar_alpha(palette.border, 165),
+        );
+    } else if hovered {
+        painter.rect_filled(rect, egui::CornerRadius::same(7), palette.surface);
+    }
+    let color = if active {
+        palette.accent
+    } else if hovered {
+        palette.text
+    } else {
+        idle
+    };
+    let galley = painter.layout_no_wrap(label.to_owned(), font, color);
+    let pos = egui::Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(pos, galley, color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub(super) fn topbar_divider(ui: &mut egui::Ui, palette: &Palette, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(5.0, 28.0), egui::Sense::hover());
+    let x = rect.center().x;
+    ui.painter().line_segment(
+        [
+            egui::Pos2::new(x, rect.center().y - height * 0.5),
+            egui::Pos2::new(x, rect.center().y + height * 0.5),
+        ],
+        egui::Stroke::new(1.0, topbar_alpha(palette.border, 220)),
+    );
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum StatusBarIcon {
+    None,
+    Dot(Color32),
+    Branch,
+}
+
+#[derive(Clone, Copy)]
+enum DiagnosticStatusIcon {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
+fn draw_diagnostic_status_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    icon: DiagnosticStatusIcon,
+    color: Color32,
+) {
+    let stroke = Stroke::new(1.35, color);
+    match icon {
+        DiagnosticStatusIcon::Error => {
+            painter.circle_stroke(center, 4.4, stroke);
+            let offset = 1.7;
+            painter.line_segment(
+                [
+                    center + Vec2::new(-offset, -offset),
+                    center + Vec2::new(offset, offset),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    center + Vec2::new(offset, -offset),
+                    center + Vec2::new(-offset, offset),
+                ],
+                stroke,
+            );
+        }
+        DiagnosticStatusIcon::Warning => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    center + Vec2::new(0.0, -4.9),
+                    center + Vec2::new(4.9, 4.1),
+                    center + Vec2::new(-4.9, 4.1),
+                ],
+                stroke,
+            ));
+            painter.line_segment(
+                [
+                    center + Vec2::new(0.0, -2.0),
+                    center + Vec2::new(0.0, 1.0),
+                ],
+                Stroke::new(1.2, color),
+            );
+            painter.circle_filled(center + Vec2::new(0.0, 2.8), 0.85, color);
+        }
+        DiagnosticStatusIcon::Info => {
+            painter.circle_stroke(center, 4.4, stroke);
+            painter.circle_filled(center + Vec2::new(0.0, -2.4), 0.8, color);
+            painter.line_segment(
+                [
+                    center + Vec2::new(0.0, -0.4),
+                    center + Vec2::new(0.0, 2.6),
+                ],
+                stroke,
+            );
+        }
+        DiagnosticStatusIcon::Hint => {
+            painter.circle_stroke(center + Vec2::new(0.0, -1.0), 3.2, stroke);
+            painter.line_segment(
+                [
+                    center + Vec2::new(-1.8, 3.1),
+                    center + Vec2::new(1.8, 3.1),
+                ],
+                Stroke::new(1.2, color),
+            );
+            painter.line_segment(
+                [
+                    center + Vec2::new(-1.2, 4.5),
+                    center + Vec2::new(1.2, 4.5),
+                ],
+                Stroke::new(1.2, color),
+            );
+        }
+    }
+}
+
+pub(super) fn status_diagnostics_button(
+    ui: &mut egui::Ui,
+    counts: lsp::DiagnosticCounts,
+    palette: &Palette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(11.0);
+    let entries = [
+        (
+            counts.errors,
+            Color32::from_rgb(240, 96, 96),
+            DiagnosticStatusIcon::Error,
+        ),
+        (
+            counts.warnings,
+            Color32::from_rgb(232, 180, 88),
+            DiagnosticStatusIcon::Warning,
+        ),
+        (
+            counts.info,
+            Color32::from_rgb(112, 168, 240),
+            DiagnosticStatusIcon::Info,
+        ),
+        (
+            counts.hints,
+            mix_rgb(palette.muted, palette.text, 0.35),
+            DiagnosticStatusIcon::Hint,
+        ),
+    ];
+    let icon_width = 12.0;
+    let icon_gap = 3.0;
+    let item_gap = 6.0;
+    let mut galleys = Vec::with_capacity(entries.len());
+    let mut content_width = 0.0;
+    for (count, _, _) in entries {
+        let galley = ui.painter().layout_no_wrap(
+            count.to_string(),
+            font.clone(),
+            Color32::WHITE,
+        );
+        content_width += icon_width + icon_gap + galley.size().x;
+        galleys.push(galley);
+    }
+    content_width += item_gap * (entries.len().saturating_sub(1)) as f32;
+    let width = content_width + 16.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::CLICK);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            format!(
+                "{} errors, {} warnings, {} info, {} hints",
+                counts.errors, counts.warnings, counts.info, counts.hints
+            ),
+        )
+    });
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let painter = ui.painter();
+    if pressed {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            topbar_alpha(palette.border, 165),
+        );
+    } else if hovered {
+        painter.rect_filled(rect, egui::CornerRadius::same(6), palette.surface);
+    }
+    let muted_count = topbar_alpha(mix_rgb(palette.muted, palette.text, 0.45), 155);
+    let mut x = rect.left() + 8.0;
+    for ((count, color, icon), galley) in entries.into_iter().zip(galleys) {
+        let color = if count > 0 {
+            color
+        } else if hovered {
+            mix_rgb(palette.muted, palette.text, 0.68)
+        } else {
+            muted_count
+        };
+        draw_diagnostic_status_icon(
+            painter,
+            Pos2::new(x + 5.0, rect.center().y),
+            icon,
+            color,
+        );
+        x += icon_width + icon_gap;
+        let text_y = rect.center().y - galley.size().y * 0.5;
+        let text_width = galley.size().x;
+        painter.galley(Pos2::new(x, text_y), galley, color);
+        x += text_width + item_gap;
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub(super) fn status_bar_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: StatusBarIcon,
+    label_color: Option<Color32>,
+    enabled: bool,
+    palette: &Palette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(11.0);
+    let idle = mix_rgb(palette.muted, palette.text, 0.58);
+    let base_color = label_color.unwrap_or(idle);
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), base_color);
+    let icon_width = match icon {
+        StatusBarIcon::None => 0.0,
+        StatusBarIcon::Dot(_) | StatusBarIcon::Branch => 15.0,
+    };
+    let width = measured.size().x + icon_width + 16.0;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::Vec2::new(width, 22.0),
+        if enabled {
+            egui::Sense::CLICK
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            enabled && ui.is_enabled(),
+            label,
+        )
+    });
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let painter = ui.painter();
+    if pressed {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            topbar_alpha(palette.border, 165),
+        );
+    } else if hovered {
+        painter.rect_filled(rect, egui::CornerRadius::same(6), palette.surface);
+    }
+    let text_color = if !enabled {
+        topbar_alpha(base_color, 115)
+    } else if hovered {
+        label_color.unwrap_or(palette.text)
+    } else {
+        base_color
+    };
+    let mut x = rect.left() + 8.0;
+    match icon {
+        StatusBarIcon::None => {}
+        StatusBarIcon::Dot(dot) => {
+            let dot_color = if enabled {
+                dot
+            } else {
+                topbar_alpha(dot, 110)
+            };
+            painter.circle_filled(
+                egui::Pos2::new(x + 3.0, rect.center().y),
+                3.0,
+                dot_color,
+            );
+            x += 15.0;
+        }
+        StatusBarIcon::Branch => {
+            let center_y = rect.center().y;
+            let stroke = egui::Stroke::new(1.2, text_color);
+            painter.line_segment(
+                [
+                    egui::Pos2::new(x + 1.0, center_y - 4.5),
+                    egui::Pos2::new(x + 1.0, center_y + 4.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::Pos2::new(x + 1.0, center_y + 1.5),
+                    egui::Pos2::new(x + 5.5, center_y - 2.0),
+                ],
+                stroke,
+            );
+            for point in [
+                egui::Pos2::new(x + 1.0, center_y - 4.5),
+                egui::Pos2::new(x + 1.0, center_y + 4.5),
+                egui::Pos2::new(x + 5.5, center_y - 3.0),
+            ] {
+                painter.circle_filled(point, 1.4, text_color);
+            }
+            x += 15.0;
+        }
+    }
+    let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
+    let pos = egui::Pos2::new(x, rect.center().y - galley.size().y * 0.5);
+    painter.galley(pos, galley, text_color);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub(super) fn status_mode_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
+    let font = egui::FontId::proportional(10.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), color);
+    let width = galley.size().x + 24.0;
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(width, 20.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(6),
+        topbar_alpha(color, 28),
+    );
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(6),
+        egui::Stroke::new(1.0, topbar_alpha(color, 80)),
+        egui::StrokeKind::Inside,
+    );
+    painter.circle_filled(egui::Pos2::new(rect.left() + 9.0, rect.center().y), 2.4, color);
+    painter.galley(
+        egui::Pos2::new(
+            rect.left() + 16.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+}
+
+pub(super) fn settings_nav_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    palette: &Palette,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::Vec2::new(ui.available_width(), 32.0),
+        egui::Sense::CLICK,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(7),
+            topbar_alpha(palette.accent, 36),
+        );
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(7),
+            egui::Stroke::new(1.0, topbar_alpha(palette.accent, 100)),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                egui::Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
+                egui::Vec2::new(2.5, rect.height() - 14.0),
+            ),
+            egui::CornerRadius::same(2),
+            palette.accent,
+        );
+    } else if hovered {
+        painter.rect_filled(rect, egui::CornerRadius::same(7), palette.surface);
+    }
+    let color = if active {
+        palette.accent
+    } else if hovered {
+        palette.text
+    } else {
+        mix_rgb(palette.muted, palette.text, 0.55)
+    };
+    painter.text(
+        egui::Pos2::new(rect.left() + 13.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        color,
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DialogButtonKind {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DialogBadgeIcon {
+    Code,
+    Branch,
+    Push,
+    Error,
+    Check,
+    Info,
+}
+
+pub(super) fn dialog_frame(palette: &Palette) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(palette.panel)
+        .stroke(egui::Stroke::new(
+            1.0,
+            topbar_alpha(palette.border, 220),
+        ))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(16))
+}
+
+pub(super) fn dialog_card_frame(palette: &Palette) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(palette.surface)
+        .stroke(egui::Stroke::new(
+            1.0,
+            topbar_alpha(palette.border, 160),
+        ))
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+}
+
+pub(super) fn dialog_input_frame(palette: &Palette) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(palette.bg)
+        .stroke(egui::Stroke::new(
+            1.0,
+            topbar_alpha(palette.border, 225),
+        ))
+        .corner_radius(egui::CornerRadius::same(7))
+        .inner_margin(egui::Margin::symmetric(9, 7))
+}
+
+pub(super) fn dialog_divider(ui: &mut egui::Ui, palette: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::Vec2::new(ui.available_width(), 1.0),
+        egui::Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, 0, topbar_alpha(palette.border, 190));
+}
+
+pub(super) fn dialog_caps(ui: &mut egui::Ui, text: &str, color: Color32) {
+    ui.label(RichText::new(text).strong().size(10.0).color(color));
+}
+
+fn dialog_button_impl(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: DialogButtonKind,
+    enabled: bool,
+    palette: &Palette,
+    height: f32,
+    min_width: f32,
+    font_size: f32,
+    padding: f32,
+) -> egui::Response {
+    let font = egui::FontId::proportional(font_size);
+    let measure_color = match kind {
+        DialogButtonKind::Primary => palette.bg,
+        DialogButtonKind::Danger => Color32::WHITE,
+        DialogButtonKind::Secondary | DialogButtonKind::Ghost => palette.text,
+    };
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), measure_color);
+    let width = (measured.size().x + padding * 2.0).max(min_width);
+    let interactive = enabled && ui.is_enabled();
+    let (rect, response) = ui.allocate_exact_size(
+        egui::Vec2::new(width, height),
+        if interactive {
+            egui::Sense::CLICK
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, interactive, label)
+    });
+    let hovered = interactive && response.hovered();
+    let pressed = interactive && response.is_pointer_button_down_on();
+    let radius = if height < 28.0 { 6 } else { 7 };
+    let (fill, stroke, text_color) = match kind {
+        DialogButtonKind::Primary => {
+            if interactive {
+                let fill = if pressed {
+                    mix_rgb(palette.accent, Color32::BLACK, 0.14)
+                } else if hovered {
+                    mix_rgb(palette.accent, Color32::WHITE, 0.10)
+                } else {
+                    palette.accent
+                };
+                (fill, fill, palette.bg)
+            } else {
+                (
+                    mix_rgb(palette.surface, palette.accent, 0.24),
+                    topbar_alpha(palette.accent, 50),
+                    topbar_alpha(palette.bg, 145),
+                )
+            }
+        }
+        DialogButtonKind::Danger => {
+            if interactive {
+                let base = palette.error;
+                let fill = if pressed {
+                    mix_rgb(base, Color32::BLACK, 0.14)
+                } else if hovered {
+                    mix_rgb(base, Color32::WHITE, 0.10)
+                } else {
+                    base
+                };
+                (fill, fill, Color32::WHITE)
+            } else {
+                (
+                    mix_rgb(palette.surface, palette.error, 0.22),
+                    topbar_alpha(palette.error, 55),
+                    topbar_alpha(palette.muted, 150),
+                )
+            }
+        }
+        DialogButtonKind::Secondary => {
+            if interactive {
+                let fill = if pressed {
+                    mix_rgb(palette.surface, palette.border, 0.55)
+                } else if hovered {
+                    mix_rgb(palette.surface, palette.border, 0.35)
+                } else {
+                    palette.surface
+                };
+                let stroke = if hovered {
+                    topbar_alpha(palette.accent, 130)
+                } else {
+                    topbar_alpha(palette.border, 220)
+                };
+                let text = if hovered {
+                    palette.text
+                } else {
+                    mix_rgb(palette.muted, palette.text, 0.72)
+                };
+                (fill, stroke, text)
+            } else {
+                (
+                    palette.surface,
+                    topbar_alpha(palette.border, 145),
+                    topbar_alpha(palette.muted, 150),
+                )
+            }
+        }
+        DialogButtonKind::Ghost => {
+            if interactive {
+                let fill = if pressed {
+                    topbar_alpha(palette.border, 150)
+                } else if hovered {
+                    palette.surface
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let text = if hovered {
+                    palette.text
+                } else {
+                    mix_rgb(palette.muted, palette.text, 0.55)
+                };
+                (fill, Color32::TRANSPARENT, text)
+            } else {
+                (
+                    Color32::TRANSPARENT,
+                    Color32::TRANSPARENT,
+                    topbar_alpha(palette.muted, 140),
+                )
+            }
+        }
+    };
+    let painter = ui.painter();
+    if fill != Color32::TRANSPARENT {
+        painter.rect_filled(rect, egui::CornerRadius::same(radius), fill);
+    }
+    if stroke != Color32::TRANSPARENT {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(radius),
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
+    painter.galley(
+        egui::Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_color,
+    );
+    if interactive {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub(super) fn dialog_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: DialogButtonKind,
+    enabled: bool,
+    palette: &Palette,
+) -> egui::Response {
+    dialog_button_impl(ui, label, kind, enabled, palette, 30.0, 78.0, 12.5, 20.0)
+}
+
+pub(super) fn dialog_small_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: DialogButtonKind,
+    enabled: bool,
+    palette: &Palette,
+) -> egui::Response {
+    dialog_button_impl(ui, label, kind, enabled, palette, 26.0, 44.0, 11.5, 16.0)
+}
+
+pub(super) fn dialog_icon_badge(
+    ui: &mut egui::Ui,
+    icon: DialogBadgeIcon,
+    color: Color32,
+    _palette: &Palette,
+) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(9), topbar_alpha(color, 26));
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(9),
+        egui::Stroke::new(1.0, topbar_alpha(color, 95)),
+        egui::StrokeKind::Inside,
+    );
+    let center = rect.center();
+    let stroke = egui::Stroke::new(1.7, color);
+    match icon {
+        DialogBadgeIcon::Code => {
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::Pos2::new(center.x - 6.0, center.y - 3.5),
+                    egui::Pos2::new(center.x - 9.5, center.y),
+                    egui::Pos2::new(center.x - 6.0, center.y + 3.5),
+                ],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::Pos2::new(center.x + 6.0, center.y - 3.5),
+                    egui::Pos2::new(center.x + 9.5, center.y),
+                    egui::Pos2::new(center.x + 6.0, center.y + 3.5),
+                ],
+                stroke,
+            ));
+            painter.line_segment(
+                [
+                    egui::Pos2::new(center.x + 2.2, center.y - 4.5),
+                    egui::Pos2::new(center.x - 2.2, center.y + 4.5),
+                ],
+                stroke,
+            );
+        }
+        DialogBadgeIcon::Branch => {
+            painter.line_segment(
+                [
+                    egui::Pos2::new(center.x - 4.5, center.y - 5.5),
+                    egui::Pos2::new(center.x - 4.5, center.y + 5.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::Pos2::new(center.x - 4.5, center.y + 1.0),
+                    egui::Pos2::new(center.x + 4.0, center.y - 2.5),
+                ],
+                stroke,
+            );
+            for point in [
+                egui::Pos2::new(center.x - 4.5, center.y - 5.5),
+                egui::Pos2::new(center.x - 4.5, center.y + 5.5),
+                egui::Pos2::new(center.x + 4.5, center.y - 3.0),
+            ] {
+                painter.circle_filled(point, 1.7, color);
+            }
+        }
+        DialogBadgeIcon::Push => {
+            painter.line_segment(
+                [
+                    egui::Pos2::new(center.x, center.y + 5.5),
+                    egui::Pos2::new(center.x, center.y - 4.5),
+                ],
+                stroke,
+            );
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::Pos2::new(center.x - 4.0, center.y - 0.5),
+                    egui::Pos2::new(center.x, center.y - 4.5),
+                    egui::Pos2::new(center.x + 4.0, center.y - 0.5),
+                ],
+                stroke,
+            ));
+            painter.line_segment(
+                [
+                    egui::Pos2::new(center.x - 5.5, center.y + 5.5),
+                    egui::Pos2::new(center.x + 5.5, center.y + 5.5),
+                ],
+                stroke,
+            );
+        }
+        DialogBadgeIcon::Error => {
+            painter.circle_stroke(center, 7.5, egui::Stroke::new(1.5, color));
+            painter.line_segment(
+                [
+                    egui::Pos2::new(center.x, center.y - 3.5),
+                    egui::Pos2::new(center.x, center.y + 1.0),
+                ],
+                stroke,
+            );
+            painter.circle_filled(egui::Pos2::new(center.x, center.y + 3.8), 1.2, color);
+        }
+        DialogBadgeIcon::Check => {
+            painter.circle_stroke(center, 7.5, egui::Stroke::new(1.5, color));
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::Pos2::new(center.x - 3.8, center.y + 0.2),
+                    egui::Pos2::new(center.x - 1.0, center.y + 3.0),
+                    egui::Pos2::new(center.x + 4.2, center.y - 3.0),
+                ],
+                stroke,
+            ));
+        }
+        DialogBadgeIcon::Info => {
+            painter.circle_stroke(center, 7.5, egui::Stroke::new(1.5, color));
+            painter.circle_filled(egui::Pos2::new(center.x, center.y - 3.5), 1.2, color);
+            painter.line_segment(
+                [
+                    egui::Pos2::new(center.x, center.y - 0.5),
+                    egui::Pos2::new(center.x, center.y + 4.0),
+                ],
+                stroke,
+            );
+        }
+    }
+}
+
+pub(super) fn dialog_detail_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &str,
+    palette: &Palette,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(86.0, 18.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(86.0);
+                ui.set_max_width(86.0);
+                ui.add(
+                    egui::Label::new(RichText::new(label).size(11.0).color(palette.muted)),
+                );
+            },
+        );
+        ui.add(
+            egui::Label::new(RichText::new(value).size(12.0).color(palette.text)).wrap(),
+        );
+    });
+}
+
+pub(super) fn dialog_tag(ui: &mut egui::Ui, label: &str, color: Color32) {
+    let font = egui::FontId::proportional(10.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, color);
+    let width = (galley.size().x + 14.0).max(26.0);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::Vec2::new(width, 18.0),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(5), topbar_alpha(color, 30));
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(5),
+        egui::Stroke::new(1.0, topbar_alpha(color, 90)),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        egui::Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+}
+
 pub(super) fn configure_windows_fonts(
     ctx: &egui::Context,
     fallbacks: &str,

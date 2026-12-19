@@ -269,6 +269,11 @@ fn pyproj_multi_tab_and_split_scroll_profile() {
         left: left_id.clone(),
         right: right_id.clone(),
         active_left: true,
+        vertical: false,
+        minimized_left: false,
+        minimized_right: false,
+        maximized_left: false,
+        maximized_right: false,
     });
     for _ in 0..5 {
         run(&mut editor, true, Pos2::new(250.0, 350.0), None, &ctx);

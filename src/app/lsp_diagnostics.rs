@@ -23,7 +23,7 @@ impl Default for LspDiagnosticBridge {
         Self {
             reported: HashMap::new(),
             auto_fix: HashMap::new(),
-            auto_fix_enabled: true,
+            auto_fix_enabled: false,
             auto_fix_cooldown_until: None,
             synced_key: None,
             synced_revision: u64::MAX,

@@ -11,7 +11,7 @@ pub(super) struct SearchJob<T> {
 }
 
 impl<T: Send + 'static> SearchJob<T> {
-    fn spawn(work: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static) -> Self {
+    pub(super) fn spawn(work: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (sender, receiver) = mpsc::channel();
@@ -30,7 +30,7 @@ impl<T: Send + 'static> SearchJob<T> {
         }
     }
 
-    fn poll(&self) -> Option<Result<T, String>> {
+    pub(super) fn poll(&self) -> Option<Result<T, String>> {
         match self.receiver.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
@@ -150,21 +150,189 @@ impl EditorApp {
 
     pub(super) fn show_quick_open(&mut self, ctx: &egui::Context) {
         let roots = self.workspace.roots().to_vec();
-        let mut candidates = self
-            .quick_open_files
-            .iter()
-            .filter_map(|path| {
-                let display = workspace_relative_label(&roots, path);
-                fuzzy_match_score(&self.quick_open_query, &display)
-                    .map(|score| (score, path.clone(), display))
-            })
-            .collect::<Vec<_>>();
-        candidates.sort_by(|left, right| {
-            right
-                .0
-                .cmp(&left.0)
-                .then_with(|| left.2.to_lowercase().cmp(&right.2.to_lowercase()))
-        });
+        let raw = self.quick_open_query.clone();
+        let trimmed = raw.trim_start().to_owned();
+        let (mode, rest) = match trimmed.chars().next() {
+            Some(':') => (':', trimmed[1..].to_owned()),
+            Some('@') => ('@', trimmed[1..].to_owned()),
+            Some('#') => ('#', trimmed[1..].to_owned()),
+            _ => ('f', trimmed.clone()),
+        };
+        if mode == '@' {
+            if self.v03.outline_lsp_symbols.is_empty()
+                && !self.v03.outline_lsp_requested
+                && self.lsp.has_active_document()
+                && self.lsp.request_document_symbols()
+            {
+                self.v03.outline_lsp_requested = true;
+            }
+            self.refresh_outline_items();
+        }
+        if mode == '#' && !rest.trim().is_empty() {
+            let wanted = rest.trim().to_owned();
+            if self.v03.quick_open_symbol_query != wanted {
+                self.v03.quick_open_symbol_query = wanted.clone();
+                self.search_workspace_symbols_async(wanted);
+            }
+        }
+
+        #[derive(Clone)]
+        enum QuickTarget {
+            File(PathBuf),
+            Location(PathBuf, usize, usize),
+            Line(usize),
+        }
+        let mut candidates: Vec<(i64, QuickTarget, String)> = Vec::new();
+        let recent_rank = |path: &Path| -> i64 {
+            self.recent_files
+                .iter()
+                .position(|recent| {
+                    recent == path
+                        || fs::canonicalize(recent).ok() == Some(path.to_path_buf())
+                })
+                .map(|index| 40 - (index as i64).min(35))
+                .unwrap_or(0)
+        };
+        match mode {
+            ':' => {
+                let line_text = rest.trim();
+                let line_number = line_text.parse::<usize>().unwrap_or(1).max(1);
+                let max_line = self.lines.len().max(1);
+                let line = line_number.min(max_line);
+                let query = line_text.to_owned();
+                let label = format!("Go to line {}:", line);
+                if fuzzy_match_score(&query, &line.to_string()).is_some()
+                    || query.is_empty()
+                    || line.to_string().starts_with(&query)
+                    || "go to line".contains(&query.to_lowercase())
+                {
+                    candidates.push((100, QuickTarget::Line(line - 1), label));
+                }
+            }
+            '@' => {
+                let query = rest.trim().to_owned();
+                let path = self.file.clone().unwrap_or_default();
+                for item in &self.v03.outline_items {
+                    let label = format!("{}  :{}", item.name, item.row + 1);
+                    let score = if query.is_empty() {
+                        Some(0)
+                    } else {
+                        fuzzy_match_score(&query, &item.name)
+                            .or_else(|| fuzzy_match_score(&query, &label))
+                    };
+                    if let Some(score) = score {
+                        candidates.push((
+                            score + ((40usize.saturating_sub(item.depth.min(40))) as i64),
+                            QuickTarget::Location(item.path.clone(), item.row, item.col),
+                            label,
+                        ));
+                    }
+                }
+                if candidates.is_empty() && path.as_os_str().is_empty() {
+                    candidates.push((
+                        0,
+                        QuickTarget::Line(0),
+                        "Open a document to search its symbols".to_owned(),
+                    ));
+                }
+            }
+            '#' => {
+                let query = rest.trim().to_owned();
+                if query.is_empty() {
+                    candidates.push((
+                        0,
+                        QuickTarget::Line(0),
+                        "Type to search workspace symbols".to_owned(),
+                    ));
+                } else {
+                    for symbol in &self.v03.symbol_results {
+                        let display = format!(
+                            "{}  {}  :{}",
+                            symbol.name,
+                            workspace_relative_label(&roots, &symbol.path),
+                            symbol.row + 1
+                        );
+                        let score = fuzzy_match_score(&query, &symbol.name)
+                            .map(|score| score + 25)
+                            .or_else(|| fuzzy_match_score(&query, &display));
+                        if let Some(score) = score {
+                            candidates.push((
+                                score,
+                                QuickTarget::Location(
+                                    symbol.path.clone(),
+                                    symbol.row,
+                                    symbol.col,
+                                ),
+                                display,
+                            ));
+                        }
+                    }
+                    if candidates.is_empty() {
+                        candidates.push((
+                            0,
+                            QuickTarget::Line(0),
+                            if self.v03.symbol_job.is_some() {
+                                "Searching workspace symbols...".to_owned()
+                            } else {
+                                "No workspace symbols found".to_owned()
+                            },
+                        ));
+                    }
+                }
+            }
+            _ => {
+                let query = rest.trim().to_owned();
+                let mut seen: std::collections::HashSet<PathBuf> =
+                    std::collections::HashSet::new();
+                for path in self
+                    .quick_open_files
+                    .iter()
+                    .chain(self.recent_files.iter())
+                {
+                    if !seen.insert(path.clone()) {
+                        continue;
+                    }
+                    let display = workspace_relative_label(&roots, path);
+                    let base = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| display.clone());
+                    let score = if query.is_empty() {
+                        Some(0)
+                    } else {
+                        fuzzy_match_score(&query, &display).map(|mut score| {
+                            if !query.contains(['/', '\\'])
+                                && let Some(base_score) = fuzzy_match_score(&query, &base)
+                            {
+                                score = score.max(base_score + 25);
+                            }
+                            score
+                        })
+                    };
+                    if let Some(score) = score {
+                        candidates.push((
+                            score + recent_rank(path),
+                            QuickTarget::File(path.clone()),
+                            display,
+                        ));
+                    }
+                }
+                candidates.sort_by(|left, right| {
+                    right
+                        .0
+                        .cmp(&left.0)
+                        .then_with(|| left.2.to_lowercase().cmp(&right.2.to_lowercase()))
+                });
+            }
+        }
+        if mode != 'f' {
+            candidates.sort_by(|left, right| {
+                right
+                    .0
+                    .cmp(&left.0)
+                    .then_with(|| left.2.to_lowercase().cmp(&right.2.to_lowercase()))
+            });
+        }
         candidates.truncate(100);
         if !candidates.is_empty() {
             self.quick_open_index %= candidates.len();
@@ -172,20 +340,22 @@ impl EditorApp {
             self.quick_open_index = 0;
         }
         let mut visible = self.quick_open_open;
-        let mut selected_path = None;
+        let mut selected_target: Option<QuickTarget> = None;
+        let mut preview_target: Option<QuickTarget> = None;
+        let palette = self.palette;
         egui::Window::new("Quick Open")
             .open(&mut visible)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                if self.quick_open_job.is_some() {
+                if self.quick_open_job.is_some() && mode == 'f' {
                     ui.label("Scanning files...");
                 }
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.quick_open_query)
                         .id(egui::Id::unique("quick-open-input"))
-                        .hint_text("Type to fuzzy search files")
+                        .hint_text("Type to fuzzy search files · : line · @ symbols · # workspace symbols")
                         .desired_width(460.0),
                 );
                 add_text_edit_context_menu(&response, ctx, &self.quick_open_query);
@@ -193,39 +363,91 @@ impl EditorApp {
                     response.request_focus();
                     self.quick_open_focus_pending = false;
                 }
+                if mode != 'f' {
+                    ui.label(
+                        RichText::new(match mode {
+                            ':' => "Go to line mode",
+                            '@' => "Document symbols",
+                            '#' => "Workspace symbols",
+                            _ => "",
+                        })
+                        .small()
+                        .color(palette.muted),
+                    );
+                }
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .show(ui, |ui| {
-                        for (index, (_, path, label)) in candidates.iter().enumerate() {
+                        for (index, (_, target, label)) in candidates.iter().enumerate() {
                             if ui
                                 .selectable_label(index == self.quick_open_index, label)
                                 .clicked()
                             {
-                                selected_path = Some(path.clone());
+                                selected_target = Some(target.clone());
                             }
                         }
                     });
             });
+        let mut arrow_moved = false;
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
             visible = false;
         } else if ctx.input(|input| input.key_pressed(Key::ArrowDown)) && !candidates.is_empty() {
             self.quick_open_index = (self.quick_open_index + 1) % candidates.len();
+            arrow_moved = true;
         } else if ctx.input(|input| input.key_pressed(Key::ArrowUp)) && !candidates.is_empty() {
             self.quick_open_index =
                 (self.quick_open_index + candidates.len() - 1) % candidates.len();
+            arrow_moved = true;
         } else if ctx.input(|input| input.key_pressed(Key::Enter)) {
-            selected_path = candidates
+            selected_target = candidates
                 .get(self.quick_open_index)
-                .map(|(_, path, _)| path.clone());
+                .map(|(_, target, _)| target.clone());
         }
-        if let Some(path) = selected_path {
+        if arrow_moved && !self.split_picker_pending {
+            preview_target = candidates
+                .get(self.quick_open_index)
+                .map(|(_, target, _)| target.clone());
+        }
+        if let Some(QuickTarget::File(path) | QuickTarget::Location(path, _, _)) = preview_target {
+            if self.file.as_ref() != Some(&path) && path != PathBuf::new() {
+                self.open_path_with_preview(path, true);
+            }
+        }
+        if let Some(target) = selected_target {
             self.quick_open_open = false;
-            if self.split_picker_pending {
-                self.split_picker_pending = false;
-                self.open_path(path);
-                self.set_split_right_to_active_tab();
-            } else {
-                self.open_path(path);
+            match target {
+                QuickTarget::File(path) => {
+                    if self.split_picker_pending {
+                        self.split_picker_pending = false;
+                        self.open_path(path);
+                        self.set_split_right_to_active_tab();
+                    } else {
+                        self.open_path(path);
+                    }
+                }
+                QuickTarget::Location(path, row, col) => {
+                    if !path.as_os_str().is_empty() && path.exists() {
+                        if self.split_picker_pending {
+                            self.split_picker_pending = false;
+                            self.open_path(path);
+                            self.set_split_right_to_active_tab();
+                        } else {
+                            self.open_path(path);
+                        }
+                    }
+                    self.row = row.min(self.lines.len().saturating_sub(1));
+                    self.col = col.min(self.line_len(self.row));
+                    self.clamp_cursor();
+                    self.cursor_follow_pending = true;
+                    self.editor_focus_pending = true;
+                }
+                QuickTarget::Line(row) => {
+                    self.row = row.min(self.lines.len().saturating_sub(1));
+                    self.col = 0;
+                    self.clamp_cursor();
+                    self.cursor_follow_pending = true;
+                    self.editor_focus_pending = true;
+                }
             }
         } else {
             self.quick_open_open = visible;

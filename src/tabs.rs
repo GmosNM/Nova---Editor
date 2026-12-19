@@ -286,6 +286,9 @@ pub struct Document {
     pub redo: Vec<Snapshot>,
     pub history_bytes: usize,
     pub undo_group_active: bool,
+    pub pinned: bool,
+    pub preview: bool,
+    pub group: u8,
 }
 
 impl Document {
@@ -335,6 +338,9 @@ impl Document {
             redo: Vec::new(),
             history_bytes: 0,
             undo_group_active: false,
+            pinned: false,
+            preview: false,
+            group: 0,
         }
     }
 
@@ -492,6 +498,14 @@ impl TabManager {
     }
 
     pub fn open_path(&mut self, path: PathBuf) -> io::Result<usize> {
+        self.open_path_with_preview(path, false)
+    }
+
+    pub fn open_path_with_preview(
+        &mut self,
+        path: PathBuf,
+        preview: bool,
+    ) -> io::Result<usize> {
         let path = fs::canonicalize(path)?;
         if let Some((index, _)) = self
             .documents
@@ -500,6 +514,9 @@ impl TabManager {
             .find(|(_, document)| document.file.as_ref() == Some(&path))
         {
             self.active = index;
+            if !preview && self.documents[index].preview {
+                self.documents[index].preview = false;
+            }
             return Ok(index);
         }
 
@@ -511,14 +528,134 @@ impl TabManager {
             format!("Opened {}", path.display()),
         );
         document.encoding = encoding;
+        document.preview = preview;
         document.refresh_disk_stamp();
         if self.active().is_pristine_untitled() {
+            if preview {
+                document.group = self.documents[self.active].group;
+            }
             self.documents[self.active] = document;
+        } else if preview
+            && let Some((index, active)) = self
+                .documents
+                .iter()
+                .enumerate()
+                .find(|(_, document)| {
+                    document.preview
+                        && !document.pinned
+                        && !document.modified
+                        && document.file.is_some()
+                })
+        {
+            document.group = active.group;
+            self.documents[index] = document;
+            self.active = index;
         } else {
             self.documents.push(document);
             self.active = self.documents.len() - 1;
         }
         Ok(self.active)
+    }
+
+    pub fn set_pinned(&mut self, index: usize, pinned: bool) -> bool {
+        let Some(document) = self.documents.get_mut(index) else {
+            return false;
+        };
+        document.pinned = pinned;
+        if pinned {
+            document.preview = false;
+        }
+        true
+    }
+
+    pub fn set_preview(&mut self, index: usize, preview: bool) -> bool {
+        let Some(document) = self.documents.get_mut(index) else {
+            return false;
+        };
+        if document.pinned && preview {
+            return false;
+        }
+        document.preview = preview;
+        true
+    }
+
+    pub fn promote_preview(&mut self, index: usize) {
+        if let Some(document) = self.documents.get_mut(index) {
+            document.preview = false;
+        }
+    }
+
+    pub fn set_group(&mut self, index: usize, group: u8) -> bool {
+        let Some(document) = self.documents.get_mut(index) else {
+            return false;
+        };
+        document.group = group;
+        true
+    }
+
+    pub fn reorder(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.documents.len() || to >= self.documents.len() || from == to {
+            return false;
+        }
+        let active_id = self.documents[self.active].recovery_name.clone();
+        let document = self.documents.remove(from);
+        self.documents.insert(to, document);
+        if let Some(index) = self
+            .documents
+            .iter()
+            .position(|document| document.recovery_name == active_id)
+        {
+            self.active = index;
+        }
+        true
+    }
+
+    /// Closes the given indexes; returns the removed documents paired with their old indexes.
+    pub fn close_indices(&mut self, mut indices: Vec<usize>) -> Vec<(usize, Document)> {
+        indices.sort_unstable();
+        indices.dedup();
+        indices.retain(|index| *index < self.documents.len());
+        if indices.is_empty() {
+            return Vec::new();
+        }
+        if indices.len() == self.documents.len() {
+            let mut removed: Vec<(usize, Document)> = indices
+                .into_iter()
+                .map(|index| {
+                    (
+                        index,
+                        std::mem::replace(
+                            &mut self.documents[index],
+                            Document::new(None, String::new(), "New buffer".to_owned()),
+                        ),
+                    )
+                })
+                .collect();
+            removed.sort_by_key(|(index, _)| *index);
+            self.documents.clear();
+            self.documents
+                .push(Document::new(None, String::new(), "New buffer".to_owned()));
+            self.active = 0;
+            return removed;
+        }
+        let active_id = self.documents[self.active].recovery_name.clone();
+        let mut removed = Vec::new();
+        for index in indices.into_iter().rev() {
+            let old_index = index;
+            let document = self.documents.remove(index);
+            removed.push((old_index, document));
+        }
+        removed.reverse();
+        if let Some(index) = self
+            .documents
+            .iter()
+            .position(|document| document.recovery_name == active_id)
+        {
+            self.active = index;
+        } else {
+            self.active = self.active.min(self.documents.len().saturating_sub(1));
+        }
+        removed
     }
 
     pub fn close(&mut self, index: usize) -> Option<Document> {

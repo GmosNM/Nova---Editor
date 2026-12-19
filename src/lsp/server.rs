@@ -1,6 +1,26 @@
 use super::protocol::*;
 use super::*;
 
+pub(super) fn install_command(language: &str) -> Option<&'static str> {
+    match language {
+        "bash" => Some("npm install -g bash-language-server"),
+        "c" | "cpp" => Some("winget install LLVM.LLVM"),
+        "csharp" => Some("dotnet tool install --global csharp-ls"),
+        "css" | "html" | "json" => Some("npm install -g vscode-langservers-extracted"),
+        "go" => Some("go install golang.org/x/tools/gopls@latest"),
+        "javascript" | "typescript" | "tsx" => {
+            Some("npm install -g typescript typescript-language-server")
+        }
+        "php" => Some("npm install -g intelephense"),
+        "python" => Some("npm install -g pyright"),
+        "ruby" => Some("gem install solargraph"),
+        "rust" => Some("rustup component add rust-analyzer"),
+        "toml" => Some("cargo install taplo-cli --locked"),
+        "yaml" => Some("npm install -g yaml-language-server"),
+        _ => None,
+    }
+}
+
 pub(super) fn server_spec(
     language: &str,
 ) -> Option<(&'static str, &'static [ServerCommand], &'static str)> {

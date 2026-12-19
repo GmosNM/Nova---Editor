@@ -1,5 +1,6 @@
 use super::*;
 use crate::terminal::TerminalOpenRequest;
+use crate::workspace::WorkspaceIndex;
 use similar::{ChangeTag, TextDiff};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,8 +155,16 @@ impl EditorApp {
     }
 
     pub(super) fn open_path(&mut self, path: PathBuf) {
+        self.open_path_inner(path, false);
+    }
+
+    pub(super) fn open_path_with_preview(&mut self, path: PathBuf, preview: bool) {
+        self.open_path_inner(path, preview);
+    }
+
+    fn open_path_inner(&mut self, path: PathBuf, preview: bool) {
         self.store_active_syntax_state();
-        let open_result = self.tabs.open_path(path);
+        let open_result = self.tabs.open_path_with_preview(path, preview);
         self.load_active_syntax_state();
         match open_result {
             Ok(_) => {
@@ -165,7 +174,9 @@ impl EditorApp {
                 self.lsp_document_sync_needed = true;
                 if let Some(path) = self.file.clone() {
                     self.status = format!("Opened {}", path.display());
-                    remember_recent(&mut self.recent_files, path);
+                    if !preview {
+                        remember_recent(&mut self.recent_files, path);
+                    }
                     if self.workspace.root().is_none() {
                         self.sync_terminal_working_directory();
                     }
@@ -196,11 +207,23 @@ impl EditorApp {
     }
 
     pub(super) fn open_workspace_path(&mut self, path: PathBuf) {
+        if workspace::is_workspace_file(&path) {
+            self.open_workspace_file(path);
+            return;
+        }
         match self.workspace.open(&path) {
             Ok(()) => {
+                self.v03.workspace_file = None;
+                self.v03.workspace_file_settings = settings::WorkspaceSettings::default();
+                self.v03.workspace_name.clear();
                 self.on_workspace_roots_changed();
                 let root = self.workspace.root().map(Path::to_path_buf).unwrap_or(path);
                 remember_recent(&mut self.recent_workspaces, root.clone());
+                self.v03.sync_workspace_tab(self.workspace.roots());
+                if !self.workspace_trusted() {
+                    self.v03.trust_prompt_root = Some(root.clone());
+                    self.v03.trust_prompt_open = true;
+                }
                 self.tabs.hide_active_pristine_untitled();
                 match self.terminal.set_working_directory(&root) {
                     Ok(()) => self.status = format!("Workspace: {}", root.display()),
@@ -239,12 +262,17 @@ impl EditorApp {
                 self.quick_open_job = None;
                 self.find_files_job = None;
                 self.replace_files_job = None;
+                self.v03.index = WorkspaceIndex::default();
+                self.v03.index_job = None;
+                self.v03.symbol_job = None;
+                self.v03.symbol_results.clear();
                 self.quick_open_files.clear();
                 self.find_file_results.clear();
                 self.replace_files.preview = None;
                 if !was_empty {
                     self.lsp_document_sync_needed = true;
                 }
+                self.sync_workspace_tabs_from_roots();
                 self.status = format!("Added workspace folder: {}", path.display());
             }
             Ok(false) => self.status = format!("Folder is already in the workspace: {}", path.display()),
@@ -262,6 +290,10 @@ impl EditorApp {
         self.quick_open_job = None;
         self.find_files_job = None;
         self.replace_files_job = None;
+        self.v03.index = WorkspaceIndex::default();
+        self.v03.index_job = None;
+        self.v03.symbol_job = None;
+        self.v03.symbol_results.clear();
         self.quick_open_files.clear();
         self.find_file_results.clear();
         self.replace_files.preview = None;
@@ -277,16 +309,21 @@ impl EditorApp {
         }
         if !roots.is_empty() {
             self.close_unmodified_tabs_outside(&roots);
+            self.sync_workspace_tabs_from_roots();
         } else {
             self.lsp_document_sync_needed = true;
         }
         self.status = format!("Removed workspace folder: {}", path.display());
     }
 
-    fn on_workspace_roots_changed(&mut self) {
+    pub(super) fn on_workspace_roots_changed(&mut self) {
         self.quick_open_job = None;
         self.find_files_job = None;
         self.replace_files_job = None;
+        self.v03.index = WorkspaceIndex::default();
+        self.v03.index_job = None;
+        self.v03.symbol_job = None;
+        self.v03.symbol_results.clear();
         self.quick_open_files.clear();
         self.find_file_results.clear();
         self.replace_files.preview = None;
@@ -412,6 +449,12 @@ impl EditorApp {
             }
             self.switch_active_tab(previous_active);
         }
+        let still_modified = self
+            .tabs
+            .iter()
+            .find(|(candidate, _)| *candidate == index)
+            .is_some_and(|(_, document)| document.modified);
+        self.capture_closed_tab(index, still_modified && choice != CloseChoice::Save);
         self.store_active_syntax_state();
         self.tabs.close(index);
         if let Some(id) = closing_id {
@@ -707,6 +750,9 @@ impl EditorApp {
                 col: document.col,
                 scroll_row: document.scroll_row,
                 scroll_col: document.scroll_col,
+                pinned: document.pinned,
+                preview: document.preview,
+                group: document.group,
             })
             .collect();
         let tab_ids: Vec<String> = self
@@ -732,11 +778,25 @@ impl EditorApp {
                 left_document: tab_ids.iter().position(|id| id == &split.left),
                 right_document: tab_ids.iter().position(|id| id == &split.right),
                 active_left: split.active_left,
+                vertical: split.vertical,
+                minimized: Some(split.minimized_left || split.minimized_right),
+                maximized: Some(split.maximized_left || split.maximized_right),
+                minimized_left: Some(split.minimized_left),
+                minimized_right: Some(split.minimized_right),
+                maximized_left: Some(split.maximized_left),
+                maximized_right: Some(split.maximized_right),
             }),
             terminal_open: self.terminal.open,
             terminal_cwd: self.terminal.working_directory(),
             terminal_shell: Some(self.config.terminal.shell),
             terminal_height: self.terminal.panel_height(),
+            workspace_file: self.v03.workspace_file.clone(),
+            workspace_tabs: self.v03.workspace_tabs.clone(),
+            active_workspace_tab: self.v03.active_workspace_tab,
+            pinned_workspaces: self.v03.pinned_workspaces.clone(),
+            trusted_workspaces: self.v03.trusted_workspaces.clone(),
+            bookmarks: self.bookmarks_to_session(),
+            search_queries: self.v03.search_editor.queries.clone(),
         };
         let contents = serde_json::to_vec_pretty(&session)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -773,6 +833,16 @@ impl EditorApp {
         let saved_terminal_shell = session.terminal_shell;
         let saved_terminal_height = session.terminal_height;
         let saved_active_index = session.active_index;
+        let saved_workspace_file = session.workspace_file.clone();
+        let saved_workspace_tabs = session.workspace_tabs.clone();
+        let saved_active_workspace_tab = session.active_workspace_tab;
+        let saved_bookmarks = session.bookmarks.clone();
+        let saved_search_queries = session.search_queries.clone();
+        self.v03.trusted_workspaces = session.trusted_workspaces.clone();
+        self.v03.pinned_workspaces = session.pinned_workspaces.clone();
+        self.v03.workspace_tabs = saved_workspace_tabs.clone();
+        self.v03.active_workspace_tab = saved_active_workspace_tab;
+        self.v03.search_editor.queries = saved_search_queries;
         self.recent_files = session.recent_files;
         self.recent_workspaces = session.recent_workspaces;
         self.ai_chat.messages = session.chat_history;
@@ -785,9 +855,25 @@ impl EditorApp {
         {
             self.status = format!("Could not restore workspace: {error}");
         }
+        if let Some(workspace_file) = saved_workspace_file {
+            self.v03.workspace_file = Some(workspace_file.clone());
+            if let Ok(loaded) = workspace::load_workspace_file(&workspace_file) {
+                self.v03.workspace_file_settings = loaded.settings;
+                self.v03.workspace_name = loaded.name;
+                if self.workspace.root().is_none() {
+                    let _ = self.workspace.restore_roots(&loaded.roots);
+                }
+            }
+        }
         if self.workspace.root().is_some() {
             self.reload_workspace_settings();
+            let roots = self.workspace.roots().to_vec();
+            self.v03.sync_workspace_tab(&roots);
         }
+        if self.v03.active_workspace_tab >= self.v03.workspace_tabs.len() {
+            self.v03.active_workspace_tab = self.v03.workspace_tabs.len().saturating_sub(1);
+        }
+        self.load_bookmarks_from_session(saved_bookmarks);
         let mut restored_indices = Vec::new();
         for saved in session.documents {
             let document = if let Some(path) = saved.path.as_ref() {
@@ -829,6 +915,9 @@ impl EditorApp {
                             document.scroll_row = saved.scroll_row;
                             document.display_scroll_row = saved.scroll_row as f32;
                             document.scroll_col = saved.scroll_col;
+                            document.pinned = saved.pinned;
+                            document.preview = saved.preview && !saved.pinned;
+                            document.group = saved.group;
                         }
                         continue;
                     }
@@ -848,6 +937,9 @@ impl EditorApp {
                                     recovered.scroll_row = saved.scroll_row;
                                     recovered.display_scroll_row = saved.scroll_row as f32;
                                     recovered.scroll_col = saved.scroll_col;
+                                    recovered.pinned = saved.pinned;
+                                    recovered.preview = saved.preview && !saved.pinned;
+                                    recovered.group = saved.group;
                                     recovered
                                 }
                                 Err(draft_error) => {
@@ -875,6 +967,9 @@ impl EditorApp {
                         document.scroll_row = saved.scroll_row;
                         document.display_scroll_row = saved.scroll_row as f32;
                         document.scroll_col = saved.scroll_col;
+                        document.pinned = saved.pinned;
+                        document.preview = saved.preview && !saved.pinned;
+                        document.group = saved.group;
                         document
                     }
                     Err(error) => {
@@ -929,6 +1024,13 @@ impl EditorApp {
                     left: left.clone(),
                     right: right.clone(),
                     active_left,
+                    vertical: split.vertical,
+                    minimized_left: split.minimized_left.unwrap_or(false),
+                    minimized_right: split.minimized_right.unwrap_or(false),
+                    maximized_left: split
+                        .maximized_left
+                        .unwrap_or_else(|| split.maximized.unwrap_or(false)),
+                    maximized_right: split.maximized_right.unwrap_or(false),
                 });
                 if active_id != left && active_id != right {
                     let target = if active_left { left } else { right };
@@ -952,6 +1054,12 @@ impl EditorApp {
         if let Some(height) = saved_terminal_height {
             self.terminal.set_panel_height(height);
         }
+        let mut synced_terminal_directory = true;
+        if let Some(cwd) = saved_terminal_cwd.as_deref().filter(|cwd| cwd.is_dir()) {
+            let _ = self.terminal.set_working_directory(cwd);
+        } else {
+            synced_terminal_directory = self.sync_terminal_working_directory();
+        }
         if saved_terminal_open && !self.terminal.open {
             self.toggle_terminal();
         }
@@ -962,12 +1070,6 @@ impl EditorApp {
         self.focus_initialized = false;
         if self.workspace.root().is_none() {
             self.reset_search_for_active_document();
-        }
-        let synced_terminal_directory = self.sync_terminal_working_directory();
-        if let Some(cwd) = saved_terminal_cwd
-            && cwd.is_dir()
-        {
-            let _ = self.terminal.set_working_directory(&cwd);
         }
         if !synced_terminal_directory {
             return;
@@ -1547,7 +1649,7 @@ impl EditorApp {
 
     pub(super) fn handle_dropped_paths(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
-            if path.is_dir() {
+            if path.is_dir() || workspace::is_workspace_file(&path) {
                 self.open_workspace_path(path);
             } else {
                 self.open_path(path);

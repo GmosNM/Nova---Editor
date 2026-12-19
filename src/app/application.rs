@@ -13,6 +13,7 @@ impl eframe::App for EditorApp {
             self.ai_chat.qoder.fetch(&command);
         }
         self.poll_search_jobs(&ctx);
+        self.poll_index_jobs(&ctx);
         let previous_lsp_state = self.lsp.state;
         let previous_lsp_diagnostics = self.lsp.diagnostic_revision();
         self.lsp.poll();
@@ -231,6 +232,7 @@ impl eframe::App for EditorApp {
         if let Some(result) = self.lsp.take_document_symbols() {
             match result {
                 Ok(symbols) => {
+                    self.apply_outline_lsp_symbols(symbols.clone());
                     if !self.symbols_workspace {
                         self.symbols = symbols;
                         self.status = format!("Loaded {} document symbols", self.symbols.len());
@@ -281,7 +283,14 @@ impl eframe::App for EditorApp {
             || self.surround_open
             || self.history_open
             || self.external_prompt.is_some()
-            || self.recovery_prompt_open;
+            || self.recovery_prompt_open
+            || self.v03.trust_prompt_open
+            || self.v03.workspace_file_open
+            || self.v03.workspace_switcher_open
+            || self.v03.health_open
+            || self.v03.templates_open
+            || self.v03.bookmark_panel_open
+            || self.v03.search_editor.open;
         if !modal_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
             if self.explorer.has_keyboard_focus(&ctx) {
                 if let Some(id) = self.editor_widget_id {
@@ -318,59 +327,120 @@ impl eframe::App for EditorApp {
         let mut open_workspace_requested = false;
         let mut open_file_requested = false;
         egui::Panel::top("topbar")
-            .default_size(48.0)
-            .min_size(48.0)
-            .max_size(48.0)
+            .default_size(46.0)
+            .min_size(46.0)
+            .max_size(46.0)
             .resizable(false)
             .frame(egui::Frame::NONE.fill(self.palette.panel))
             .show(root_ui, |ui| {
                 let window_width = ctx.content_rect().width();
                 let compact = window_width < 980.0;
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new("N")
-                            .color(self.palette.accent)
-                            .strong()
-                            .size(20.0),
+                    ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
+                    ui.add_space(10.0);
+                    let (logo_rect, _) = ui.allocate_exact_size(
+                        egui::Vec2::splat(26.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        logo_rect,
+                        egui::CornerRadius::same(7),
+                        topbar_alpha(self.palette.accent, 36),
+                    );
+                    ui.painter().rect_stroke(
+                        logo_rect,
+                        egui::CornerRadius::same(7),
+                        egui::Stroke::new(1.0, topbar_alpha(self.palette.accent, 110)),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        logo_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "N",
+                        egui::FontId::proportional(14.5),
+                        self.palette.accent,
                     );
                     if window_width >= 820.0 {
                         ui.label(
                             RichText::new("NOVA")
                                 .color(self.palette.text)
                                 .strong()
-                                .size(15.0),
+                                .size(13.5),
                         );
                     }
-                    ui.separator();
-                    let labels: Vec<(usize, String, Option<git::GitDecoration>)> = self
+                    topbar_divider(ui, &self.palette, 18.0);
+                    let visible_tabs: Vec<usize> = self
+                        .tabs
+                        .iter()
+                        .filter(|(index, _)| self.tabs.is_tab_visible(*index))
+                        .map(|(index, _)| index)
+                        .collect();
+                    let many_tabs = visible_tabs.len() > 6;
+                    let mut base_counts: HashMap<String, usize> = HashMap::new();
+                    for (_, document) in self.tabs.iter() {
+                        if let Some(name) = document
+                            .file
+                            .as_ref()
+                            .and_then(|path| path.file_name())
+                            .map(|name| name.to_string_lossy().into_owned())
+                        {
+                            *base_counts.entry(name).or_insert(0) += 1;
+                        }
+                    }
+                    let labels: Vec<(usize, String, Option<git::GitDecoration>, bool, bool, u8)> = self
                         .tabs
                         .iter()
                         .filter(|(index, _)| self.tabs.is_tab_visible(*index))
                         .map(|(index, document)| {
+                            let duplicate = document
+                                .file
+                                .as_ref()
+                                .and_then(|path| path.file_name())
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .is_some_and(|name| base_counts.get(&name).copied().unwrap_or(0) > 1);
+                            let mut title = self.sticky_tab_label(index, many_tabs, duplicate);
+                            if !many_tabs && !duplicate {
+                                if document.pinned {
+                                    title = format!("♢ {title}");
+                                }
+                                if document.preview {
+                                    title = format!("◌ {title}");
+                                }
+                            }
                             (
                                 index,
-                                document.title(),
+                                title,
                                 document
                                     .file
                                     .as_deref()
                                     .and_then(|path| self.git_decoration(path))
                                     .cloned(),
+                                document.pinned,
+                                document.preview,
+                                document.group,
                             )
                         })
                         .collect();
                     let mut close_tab = None;
+                    let mut pin_toggle = None;
+                    let mut group_set = None;
+                    let mut tab_reorder = None;
+                    let mut tab_split_drop: Option<(usize, bool)> = None;
+                    let mut tab_menu: Option<(usize, &'static str)> = None;
+                    let mut tab_rects: Vec<(usize, Rect)> = Vec::new();
                     let wide_tools = window_width >= 1400.0;
                     let tabs_width = tab_strip_width(window_width, compact, self.is_markdown());
-                    ui.group(|ui| {
-                        ui.set_min_width(tabs_width);
-                        ui.set_max_width(tabs_width);
-                        ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(tabs_width, 34.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(tabs_width);
+                            ui.set_max_width(tabs_width);
                             let mut visible_labels = labels.as_slice();
                             if labels.len() > 20 {
                                 let active_position = labels
                                     .iter()
-                                    .position(|(index, _, _)| *index == self.tabs.active_index())
+                                    .position(|(index, _, _, _, _, _)| *index == self.tabs.active_index())
                                     .unwrap_or(0);
                                 let start = active_position
                                     .saturating_sub(9)
@@ -379,16 +449,80 @@ impl eframe::App for EditorApp {
                             }
                             let visible_count = visible_labels.len().clamp(1, 20);
                             let gap = if visible_count > 12 { 3.0 } else { 8.0 };
+                            ui.spacing_mut().item_spacing = egui::Vec2::new(gap, 0.0);
                             let available =
                                 tabs_width - gap * (visible_count.saturating_sub(1)) as f32;
                             let tab_width = (available / visible_count as f32).clamp(12.0, 260.0);
-                            for (index, title, decoration) in visible_labels {
+                            for (index, title, decoration, pinned, preview, group) in visible_labels {
                                 let index = *index;
                                 let label = match &decoration {
                                     Some(item) => format!("{title}  {}", item.label),
                                     None => title.to_string(),
                                 };
-                                let max_chars = if tab_width >= 180.0 { 24 } else { 14 };
+                                let active = index == self.tabs.active_index();
+                                let (tab_rect, tab_response) = ui.allocate_exact_size(
+                                    egui::Vec2::new(tab_width, 34.0),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                tab_rects.push((index, tab_rect));
+                                let hovered = tab_response.hovered();
+                                let painter = ui.painter();
+                                if active {
+                                    painter.rect_filled(
+                                        tab_rect,
+                                        egui::CornerRadius::same(8),
+                                        self.palette.surface.gamma_multiply(1.10),
+                                    );
+                                    painter.rect_stroke(
+                                        tab_rect,
+                                        egui::CornerRadius::same(8),
+                                        egui::Stroke::new(
+                                            1.0,
+                                            topbar_alpha(self.palette.border, 230),
+                                        ),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    painter.rect_filled(
+                                        egui::Rect::from_min_size(
+                                            Pos2::new(
+                                                tab_rect.left() + 10.0,
+                                                tab_rect.bottom() - 3.0,
+                                            ),
+                                            egui::Vec2::new(
+                                                (tab_rect.width() - 20.0).max(0.0),
+                                                2.0,
+                                            ),
+                                        ),
+                                        egui::CornerRadius::same(1),
+                                        self.palette.accent,
+                                    );
+                                } else if hovered {
+                                    painter.rect_filled(
+                                        tab_rect,
+                                        egui::CornerRadius::same(8),
+                                        topbar_alpha(self.palette.surface, 150),
+                                    );
+                                }
+                                let show_close = tab_width >= 56.0;
+                                let close_slot = if show_close { 28.0 } else { 0.0 };
+                                let mut text_left = tab_rect.left() + 11.0;
+                                if *group > 0 {
+                                    let group_color = match *group {
+                                        1 => Color32::from_rgb(232, 120, 120),
+                                        2 => Color32::from_rgb(120, 200, 150),
+                                        3 => Color32::from_rgb(150, 150, 235),
+                                        _ => self.palette.muted,
+                                    };
+                                    ui.painter().circle_filled(
+                                        Pos2::new(text_left + 2.5, tab_rect.center().y),
+                                        2.5,
+                                        group_color,
+                                    );
+                                    text_left += 11.0;
+                                }
+                                let text_room =
+                                    (tab_rect.right() - close_slot - 8.0 - text_left).max(0.0);
+                                let max_chars = ((text_room / 7.0).floor() as usize).max(1);
                                 let short_label = if label.chars().count() > max_chars {
                                     format!(
                                         "{}…",
@@ -400,86 +534,230 @@ impl eframe::App for EditorApp {
                                 } else {
                                     label
                                 };
-                                let active = index == self.tabs.active_index();
-                                let (tab_rect, tab_response) = ui.allocate_exact_size(
-                                    egui::Vec2::new(tab_width, 40.0),
-                                    egui::Sense::CLICK,
-                                );
-                                let tab_bg = if active {
-                                    self.palette.surface.gamma_multiply(1.08)
-                                } else if tab_response.hovered() {
-                                    self.palette.surface
+                                let text_color = if active {
+                                    if *preview {
+                                        self.palette.muted
+                                    } else {
+                                        self.palette.text
+                                    }
+                                } else if hovered {
+                                    self.palette.text
                                 } else {
-                                    self.palette.panel
+                                    self.palette.muted
                                 };
-                                ui.painter().rect_filled(
-                                    tab_rect,
-                                    egui::CornerRadius::same(6),
-                                    tab_bg,
+                                let text_clip = egui::Rect::from_min_max(
+                                    tab_rect.min,
+                                    Pos2::new(
+                                        (tab_rect.right() - close_slot - 4.0).max(tab_rect.left()),
+                                        tab_rect.bottom(),
+                                    ),
                                 );
-                                if active {
-                                    ui.painter().rect_filled(
-                                        egui::Rect::from_min_size(
-                                            tab_rect.left_top(),
-                                            egui::Vec2::new(2.0, tab_rect.height()),
-                                        ),
-                                        egui::CornerRadius::same(2),
-                                        self.palette.accent,
+                                ui.painter()
+                                    .with_clip_rect(text_clip)
+                                    .text(
+                                        Pos2::new(text_left, tab_rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        short_label,
+                                        egui::FontId::proportional(12.5),
+                                        text_color,
                                     );
-                                }
-                                ui.painter().text(
-                                    tab_rect.left_top() + egui::Vec2::new(12.0, 9.0),
-                                    egui::Align2::LEFT_TOP,
-                                    short_label,
-                                    egui::FontId::proportional(13.0),
-                                    if active {
-                                        self.palette.text
-                                    } else {
-                                        self.palette.muted
-                                    },
-                                );
-                                let close_size = (tab_width * 0.28).clamp(10.0, 20.0);
-                                let close_rect = egui::Rect::from_min_size(
-                                    tab_rect.right_top() - egui::Vec2::new(24.0, -4.0),
-                                    egui::Vec2::splat(close_size),
-                                );
-                                let close_response = ui.interact(
-                                    close_rect,
-                                    egui::Id::unique(("topbar-close-tab", index)),
-                                    egui::Sense::CLICK,
-                                );
-                                ui.painter().text(
-                                    close_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "×",
-                                    egui::FontId::proportional(14.0),
+                                let close_response = if show_close {
+                                    let close_rect = egui::Rect::from_center_size(
+                                        Pos2::new(tab_rect.right() - 15.0, tab_rect.center().y),
+                                        egui::Vec2::splat(18.0),
+                                    );
+                                    let close_response = ui.interact(
+                                        close_rect,
+                                        egui::Id::unique(("topbar-close-tab", index)),
+                                        egui::Sense::CLICK,
+                                    );
                                     if close_response.hovered() {
+                                        ui.painter().rect_filled(
+                                            close_rect,
+                                            egui::CornerRadius::same(5),
+                                            topbar_alpha(self.palette.text, 30),
+                                        );
+                                    }
+                                    let cross_color = if close_response.hovered() {
                                         self.palette.text
                                     } else {
                                         self.palette.muted
-                                    },
-                                );
+                                    };
+                                    let center = close_rect.center();
+                                    let arm = 3.2;
+                                    let cross_stroke = egui::Stroke::new(1.4, cross_color);
+                                    ui.painter().line_segment(
+                                        [
+                                            Pos2::new(center.x - arm, center.y - arm),
+                                            Pos2::new(center.x + arm, center.y + arm),
+                                        ],
+                                        cross_stroke,
+                                    );
+                                    ui.painter().line_segment(
+                                        [
+                                            Pos2::new(center.x - arm, center.y + arm),
+                                            Pos2::new(center.x + arm, center.y - arm),
+                                        ],
+                                        cross_stroke,
+                                    );
+                                    Some(close_response)
+                                } else {
+                                    None
+                                };
                                 let mut response = tab_response;
                                 if let Some(item) = &decoration {
                                     response = response.on_hover_text(&item.description);
+                                } else {
+                                    response = response.on_hover_text(self.sticky_tab_label(
+                                        index, true, true,
+                                    ));
+                                }
+                                response.context_menu(|ui| {
+                                    if ui
+                                        .button(if *pinned { "Unpin tab" } else { "Pin tab" })
+                                        .clicked()
+                                    {
+                                        pin_toggle = Some((index, !*pinned));
+                                        ui.close();
+                                    }
+                                    if ui.button("Reopen closed tab").clicked() {
+                                        tab_menu = Some((index, "reopen"));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Close").clicked() {
+                                        tab_menu = Some((index, "close"));
+                                        ui.close();
+                                    }
+                                    if ui.button("Close others").clicked() {
+                                        tab_menu = Some((index, "others"));
+                                        ui.close();
+                                    }
+                                    if ui.button("Close to the right").clicked() {
+                                        tab_menu = Some((index, "right"));
+                                        ui.close();
+                                    }
+                                    if ui.button("Close saved tabs").clicked() {
+                                        tab_menu = Some((index, "saved"));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    ui.menu_button("Group", |ui| {
+                                        for (group_value, name) in [
+                                            (0u8, "None"),
+                                            (1, "Group 1 (red)"),
+                                            (2, "Group 2 (green)"),
+                                            (3, "Group 3 (blue)"),
+                                        ] {
+                                            if ui
+                                                .selectable_label(*group == group_value, name)
+                                                .clicked()
+                                            {
+                                                group_set = Some((index, group_value));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                    if ui.button("Move left").clicked() {
+                                        tab_menu = Some((index, "left"));
+                                        ui.close();
+                                    }
+                                    if ui.button("Move right").clicked() {
+                                        tab_menu = Some((index, "right_move"));
+                                        ui.close();
+                                    }
+                                });
+                                if response.drag_started() {
+                                    ctx.data_mut(|data| {
+                                        data.insert_temp(
+                                            egui::Id::unique("nova-tab-drag"),
+                                            index,
+                                        );
+                                    });
+                                }
+                                if response.drag_stopped()
+                                    && let Some(from) = ctx.data_mut(|data| {
+                                        data.remove_temp::<usize>(egui::Id::unique("nova-tab-drag"))
+                                    })
+                                    && let Some(pointer) = ctx.input(|input| input.pointer.interact_pos())
+                                {
+                                    if let Some((to, _)) = tab_rects
+                                        .iter()
+                                        .find(|(_, rect)| rect.contains(pointer))
+                                    {
+                                        tab_reorder = Some((from, *to));
+                                    } else if self.split.is_some() {
+                                        let left_rect = ctx.data(|data| {
+                                            data.get_temp::<Rect>(egui::Id::unique("nova-split-left-rect"))
+                                        });
+                                        let right_rect = ctx.data(|data| {
+                                            data.get_temp::<Rect>(egui::Id::unique("nova-split-right-rect"))
+                                        });
+                                        if left_rect.is_some_and(|rect| rect.contains(pointer)) {
+                                            tab_split_drop = Some((from, true));
+                                        } else if right_rect.is_some_and(|rect| rect.contains(pointer)) {
+                                            tab_split_drop = Some((from, false));
+                                        }
+                                    }
                                 }
                                 if response.clicked() && self.activate_split_tab(index) {
                                     self.adopt_active_tab_in_split();
                                     self.focus_initialized = false;
                                     self.reset_search_for_active_document();
                                 }
-                                if close_response.clicked() {
+                                if close_response.is_some_and(|response| response.clicked()) {
                                     close_tab = Some(index);
                                 }
                             }
                         });
-                    });
                     if let Some(index) = close_tab {
                         self.close_tab(index);
                     }
+                    if let Some((index, pinned)) = pin_toggle {
+                        self.tabs.set_pinned(index, pinned);
+                        if index == self.tabs.active_index() && pinned {
+                            self.tabs.promote_preview(index);
+                        }
+                    }
+                    if let Some((index, group)) = group_set {
+                        self.tabs.set_group(index, group);
+                    }
+                    if let Some((from, to)) = tab_reorder
+                        && from != to
+                    {
+                        self.tabs.reorder(from, to);
+                    }
+                    if let Some((index, is_left)) = tab_split_drop {
+                        self.drop_tab_into_split(index, is_left);
+                    }
+                    if let Some((index, command)) = tab_menu {
+                        match command {
+                            "close" => self.close_tab(index),
+                            "reopen" => self.reopen_closed_tab(),
+                            "others" | "right" | "saved" | "left" | "right_move" => {
+                                if self.tabs.active_index() != index {
+                                    self.switch_active_tab(index);
+                                    self.adopt_active_tab_in_split();
+                                    self.focus_initialized = false;
+                                    self.reset_search_for_active_document();
+                                }
+                                match command {
+                                    "others" => self.close_other_tabs(),
+                                    "right" => self.close_tabs_to_right(),
+                                    "saved" => self.close_saved_tabs(),
+                                    "left" => self.move_active_tab(-1),
+                                    "right_move" => self.move_active_tab(1),
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = egui::Vec2::new(4.0, 4.0);
+                        ui.add_space(10.0);
                         let commands_label = if compact { "..." } else { "Commands" };
-                        if toolbar_button(ui, commands_label, &self.palette)
+                        if topbar_action_button(ui, commands_label, false, &self.palette)
                             .on_hover_text(format!(
                                 "Command palette ({})",
                                 self.config.keys.command_palette
@@ -488,29 +766,23 @@ impl eframe::App for EditorApp {
                         {
                             self.open_command_palette();
                         }
-                        if toolbar_button(ui, "Settings", &self.palette).clicked() {
+                        if topbar_action_button(ui, "Settings", false, &self.palette).clicked() {
                             self.settings_draft = self.base_config.clone();
                             self.workspace_settings_draft = self.workspace_settings.clone();
                             self.settings_open = true;
                         }
-                        if toolbar_button(
-                            ui,
-                            if self.ai_chat.open { "AI ✓" } else { "AI" },
-                            &self.palette,
-                        )
-                        .on_hover_text("Toggle AI chat")
-                        .clicked()
+                        if topbar_action_button(ui, "AI", self.ai_chat.open, &self.palette)
+                            .on_hover_text("Toggle AI chat")
+                            .clicked()
                         {
                             self.toggle_ai_chat();
                         }
-                        if !compact
-                            && toolbar_button(
+                        topbar_divider(ui, &self.palette, 16.0);
+                        if !compact {
+                            if topbar_action_button(
                                 ui,
-                                if self.split.is_some() {
-                                    "Split ✓"
-                                } else {
-                                    "Split"
-                                },
+                                "Split",
+                                self.split.is_some(),
                                 &self.palette,
                             )
                             .on_hover_text(format!(
@@ -518,68 +790,88 @@ impl eframe::App for EditorApp {
                                 self.config.keys.split_editor
                             ))
                             .clicked()
-                        {
-                            self.toggle_split_editor();
+                            {
+                                self.toggle_split_editor();
+                            }
+                            if self.is_markdown()
+                                && topbar_action_button(
+                                    ui,
+                                    "Preview",
+                                    self.markdown_preview,
+                                    &self.palette,
+                                )
+                                .on_hover_text(format!(
+                                    "Markdown preview ({})",
+                                    self.config.keys.markdown_preview
+                                ))
+                                .clicked()
+                            {
+                                self.toggle_markdown_preview();
+                            }
                         }
-                        if !compact
-                            && self.is_markdown()
-                            && toolbar_button(
-                                ui,
-                                if self.markdown_preview {
-                                    "Preview ✓"
-                                } else {
-                                    "Preview"
-                                },
-                                &self.palette,
-                            )
-                            .on_hover_text(format!(
-                                "Markdown preview ({})",
-                                self.config.keys.markdown_preview
-                            ))
-                            .clicked()
-                        {
-                            self.toggle_markdown_preview();
-                        }
-                        if wide_tools
-                            && toolbar_button(ui, "Format", &self.palette)
+                        if wide_tools {
+                            if topbar_action_button(ui, "Format", false, &self.palette)
                                 .on_hover_text("Format document with the language server")
                                 .clicked()
-                        {
-                            self.request_editor_action(true);
-                        }
-                        if wide_tools
-                            && toolbar_button(ui, "Quick fix", &self.palette)
+                            {
+                                self.request_editor_action(true);
+                            }
+                            if topbar_action_button(ui, "Quick fix", false, &self.palette)
                                 .on_hover_text("Find fixes at the cursor")
                                 .clicked()
-                        {
-                            self.request_editor_action(false);
-                        }
-                        if !compact && toolbar_button(ui, "Recent", &self.palette).clicked() {
-                            self.recent_open = true;
-                        }
-                        if !compact
-                            && toolbar_button(
+                            {
+                                self.request_editor_action(false);
+                            }
+                            if topbar_action_button(
                                 ui,
-                                if self.terminal.open {
-                                    "Terminal ✓"
-                                } else {
-                                    "Terminal"
-                                },
+                                "Outline",
+                                self.v03.outline_open,
+                                &self.palette,
+                            )
+                            .on_hover_text("Toggle outline panel")
+                            .clicked()
+                            {
+                                self.toggle_outline();
+                            }
+                        }
+                        if !compact {
+                            topbar_divider(ui, &self.palette, 16.0);
+                            if wide_tools
+                                && topbar_action_button(
+                                    ui,
+                                    "Search Editor",
+                                    false,
+                                    &self.palette,
+                                )
+                                .on_hover_text("Open search editor (Ctrl+Shift+H)")
+                                .clicked()
+                            {
+                                self.open_search_editor();
+                            }
+                            if topbar_action_button(ui, "Recent", false, &self.palette).clicked() {
+                                self.recent_open = true;
+                            }
+                            if topbar_action_button(
+                                ui,
+                                "Terminal",
+                                self.terminal.open,
                                 &self.palette,
                             )
                             .on_hover_text("Toggle terminal (Ctrl+`)")
                             .clicked()
-                        {
-                            self.toggle_terminal();
+                            {
+                                self.toggle_terminal();
+                            }
+                            topbar_divider(ui, &self.palette, 16.0);
                         }
-                        if toolbar_button(ui, if compact { "Open" } else { "Open" }, &self.palette)
+                        if topbar_action_button(ui, "Open", false, &self.palette)
                             .on_hover_text(format!("Open file ({})", self.config.keys.open_file))
                             .clicked()
                         {
                             open_file_requested = true;
                         }
                         if window_width >= 900.0
-                            && toolbar_button(ui, "Workspace", &self.palette)
+                            && topbar_action_button(ui, "Workspace", false, &self.palette)
                                 .on_hover_text(format!(
                                     "Open workspace ({})",
                                     self.config.keys.open_workspace
@@ -588,8 +880,17 @@ impl eframe::App for EditorApp {
                         {
                             open_workspace_requested = true;
                         }
+                        ui.add_space(8.0);
                     });
                 });
+                let topbar_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(topbar_rect.left(), topbar_rect.bottom() - 0.5),
+                        Pos2::new(topbar_rect.right(), topbar_rect.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(1.0, self.palette.border),
+                );
             });
 
         let terminal_was_open = self.terminal.open;
@@ -630,30 +931,27 @@ impl eframe::App for EditorApp {
         if open_file_requested {
             self.open_file();
         }
+        self.show_outline_panel(root_ui, &ctx);
         self.show_ai_chat(root_ui, &ctx);
         egui::Panel::bottom("status")
-            .default_size(30.0)
-            .min_size(30.0)
-            .max_size(30.0)
+            .default_size(28.0)
+            .min_size(28.0)
+            .max_size(28.0)
             .resizable(false)
-            .frame(egui::Frame::NONE.fill(self.palette.surface))
+            .frame(egui::Frame::NONE.fill(self.palette.panel))
             .show(root_ui, |ui| {
                 let status_window_width = ctx.content_rect().width();
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(12.0);
+                    ui.spacing_mut().item_spacing = egui::Vec2::new(5.0, 2.0);
+                    ui.add_space(10.0);
                     let (mode_name, mode_color) = match self.mode {
                         Mode::Normal => ("NORMAL", self.palette.accent),
                         Mode::Insert => ("INSERT", self.palette.insert),
                         Mode::Command => ("COMMAND", Color32::from_rgb(242, 189, 95)),
                         Mode::VisualLine => ("VISUAL LINE", Color32::from_rgb(242, 189, 95)),
                     };
-                    ui.label(
-                        RichText::new(mode_name)
-                            .strong()
-                            .size(10.0)
-                            .color(mode_color),
-                    );
-                    ui.add_space(14.0);
+                    status_mode_badge(ui, mode_name, mode_color);
+                    ui.add_space(4.0);
                     let lsp_color = match self.lsp.state {
                         LspStatus::NoServer => self.palette.muted,
                         LspStatus::Connecting | LspStatus::Indexing | LspStatus::Warning => {
@@ -665,18 +963,21 @@ impl eframe::App for EditorApp {
                     let lsp_label = if status_window_width >= 900.0 {
                         self.lsp.state.label().to_owned()
                     } else {
-                        "●".to_owned()
+                        "LSP".to_owned()
                     };
-                    if toolbar_button(
+                    if status_bar_button(
                         ui,
-                        RichText::new(lsp_label).small().color(lsp_color),
+                        &lsp_label,
+                        StatusBarIcon::Dot(lsp_color),
+                        Some(lsp_color),
+                        true,
                         &self.palette,
                     )
                     .on_hover_text(format!(
-                        "{}{}{}\\n{}: completion\\n{}: hover\\n{}: definition\\n{}: signature help\\n{}: rename symbol\\n{}: find references",
+                        "{}{}{}\n{}: completion\n{}: hover\n{}: definition\n{}: signature help\n{}: rename symbol\n{}: find references",
                         self.lsp.status,
-                        self.lsp.error_detail().map(|error| format!("\\nError: {error}")).unwrap_or_default(),
-                        self.lsp.server_log_tail().map(|log| format!("\\nLast log: {log}")).unwrap_or_default(),
+                        self.lsp.error_detail().map(|error| format!("\nError: {error}")).unwrap_or_default(),
+                        self.lsp.server_log_tail().map(|log| format!("\nLast log: {log}")).unwrap_or_default(),
                         self.config.keys.completion,
                         self.config.keys.hover,
                         self.config.keys.definition,
@@ -688,45 +989,44 @@ impl eframe::App for EditorApp {
                     {
                         self.lsp_setup_open = true;
                     }
-                    ui.add_space(if status_window_width >= 900.0 { 14.0 } else { 6.0 });
-                    if self.lsp.state == LspStatus::Error
-                        && status_window_width >= 900.0
-                    {
+                    if self.lsp.state == LspStatus::Error && status_window_width >= 900.0 {
                         let error_label = self
                             .lsp
                             .error_detail()
                             .unwrap_or(&self.lsp.status);
                         ui.add_sized(
-                            [260.0, 20.0],
+                            [240.0, 20.0],
                             egui::Label::new(
                                 RichText::new(error_label)
-                                    .small()
+                                    .size(11.0)
                                     .color(Color32::LIGHT_RED),
                             )
                             .truncate(),
                         )
                         .on_hover_text(error_label);
-                        ui.add_space(10.0);
+                        ui.add_space(4.0);
                     }
                     if status_window_width >= 720.0 {
                         let state = if self.syntax_stats.in_flight > 0 {
-                            format!(
-                                "TS: parsing {}",
-                                self.syntax_stats.in_flight
-                            )
+                            format!("TS: parsing {}", self.syntax_stats.in_flight)
                         } else if self.large_document_mode {
                             "TS: large-file mode".to_owned()
                         } else {
-                            format!(
-                                "TS: {:.1} ms",
-                                self.syntax_stats.last_parse_ms
-                            )
+                            format!("TS: {:.1} ms", self.syntax_stats.last_parse_ms)
                         };
-                        let response = toolbar_button(
+                        let syntax_color = if self.syntax_stats.in_flight > 0
+                            || self.large_document_mode
+                        {
+                            Color32::from_rgb(240, 185, 80)
+                        } else {
+                            self.palette.muted
+                        };
+                        status_bar_button(
                             ui,
-                            RichText::new(state)
-                                .small()
-                                .color(self.palette.muted),
+                            &state,
+                            StatusBarIcon::Dot(syntax_color),
+                            None,
+                            true,
                             &self.palette,
                         )
                         .on_hover_text(format!(
@@ -736,33 +1036,49 @@ impl eframe::App for EditorApp {
                             self.syntax_stats.skipped_large_documents,
                             self.syntax_stats.last_parse_ms
                         ));
-                        let _ = response;
                     }
                     let reserve = if status_window_width < 900.0 {
-                        150.0
+                        200.0
                     } else if self.workspace.root().is_some() {
-                        355.0
+                        390.0
                     } else {
-                        175.0
+                        215.0
                     };
                     let status_width = (ui.available_width() - reserve).max(0.0);
                     if self.mode == Mode::Command {
-                        ui.add_sized([status_width, 20.0], egui::Label::new(RichText::new(format!(":{}", self.command)).color(self.palette.text)).truncate());
+                        ui.add_sized([status_width, 20.0], egui::Label::new(RichText::new(format!(":{}", self.command)).size(11.5).color(self.palette.text)).truncate());
                     } else {
                         let status_text = display_status(&self.status);
-                        ui.add_sized([status_width, 20.0], egui::Label::new(RichText::new(&status_text).small().color(self.palette.muted)).truncate()).on_hover_text(&status_text);
+                        ui.add_sized([status_width, 20.0], egui::Label::new(RichText::new(&status_text).size(11.0).color(self.palette.muted)).truncate()).on_hover_text(&status_text);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(12.0);
+                        ui.spacing_mut().item_spacing = egui::Vec2::new(5.0, 2.0);
+                        ui.add_space(10.0);
+                        if self.workspace.root().is_some() && !self.workspace_trusted() {
+                            if status_bar_button(
+                                ui,
+                                "RESTRICTED",
+                                StatusBarIcon::Dot(self.palette.warning),
+                                Some(self.palette.warning),
+                                true,
+                                &self.palette,
+                            )
+                            .on_hover_text(
+                                "Workspace is untrusted: project tasks, AI commands, debug adapters and extensions are disabled. Click to review trust.",
+                            )
+                            .clicked()
+                            {
+                                self.open_trust_prompt();
+                            }
+                        }
                         self.show_git_status_buttons(ui, &ctx);
-                        ui.add_space(8.0);
                         if status_window_width >= 720.0 {
                             ui.label(
                                 RichText::new(format!("Ln {}, Col {}", self.row + 1, self.col + 1))
-                                    .small()
+                                    .size(11.0)
                                     .color(self.palette.text),
                             );
-                            ui.add_space(16.0);
+                            ui.add_space(6.0);
                             let mut status_bits = vec![
                                 self.encoding.label().to_owned(),
                                 self.line_ending.label().to_owned(),
@@ -781,7 +1097,7 @@ impl eframe::App for EditorApp {
                             }
                             ui.label(
                                 RichText::new(status_bits.join(" · "))
-                                    .small()
+                                    .size(11.0)
                                     .color(if self.read_only || self.externally_deleted || self.mixed_line_endings {
                                         Color32::from_rgb(240, 185, 80)
                                     } else {
@@ -789,29 +1105,32 @@ impl eframe::App for EditorApp {
                                     }),
                             );
                         }
-                        let diagnostic_count = self.lsp.status_diagnostic_count(
+                        let diagnostic_counts = self.lsp.status_diagnostic_counts(
                             self.workspace.roots(),
                             self.file.as_deref(),
                         );
-                        if diagnostic_count > 0 {
-                            ui.add_space(12.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!("{diagnostic_count} issue(s)"))
-                                            .small()
-                                            .color(Color32::from_rgb(240, 185, 80)),
-                                    )
-                                    .sense(egui::Sense::CLICK),
-                                )
-                                .on_hover_text("Open diagnostics")
-                                .clicked()
-                            {
-                                self.diagnostics_open = true;
-                            }
+                        if status_diagnostics_button(ui, diagnostic_counts, &self.palette)
+                            .on_hover_text(format!(
+                                "Diagnostics\nErrors: {}\nWarnings: {}\nInfo: {}\nHints: {}\nClick to open Problems",
+                                diagnostic_counts.errors,
+                                diagnostic_counts.warnings,
+                                diagnostic_counts.info,
+                                diagnostic_counts.hints
+                            ))
+                            .clicked()
+                        {
+                            self.diagnostics_open = true;
                         }
                     });
                 });
+                let status_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(status_rect.left(), status_rect.top() + 0.5),
+                        Pos2::new(status_rect.right(), status_rect.top() + 0.5),
+                    ],
+                    egui::Stroke::new(1.0, topbar_alpha(self.palette.border, 200)),
+                );
             });
 
         self.flush_lsp_document_sync();
@@ -902,48 +1221,29 @@ impl eframe::App for EditorApp {
         if self.external_prompt.is_some() {
             self.show_external_change_dialog(&ctx);
         }
+        if self.v03.trust_prompt_open {
+            self.show_trust_prompt(&ctx);
+        }
+        if self.v03.workspace_file_open {
+            self.show_workspace_file_dialog(&ctx);
+        }
+        if self.v03.workspace_switcher_open {
+            self.show_workspace_switcher(&ctx);
+        }
+        if self.v03.health_open {
+            self.show_workspace_health(&ctx);
+        }
+        if self.v03.templates_open {
+            self.show_templates_dialog(&ctx);
+        }
+        if self.v03.bookmark_panel_open {
+            self.show_bookmarks_panel(&ctx);
+        }
+        if self.v03.search_editor.open {
+            self.show_search_editor(&ctx);
+        }
         if self.lsp_setup_open {
-            let lsp_status = self.lsp.status.clone();
-            let lsp_error = self.lsp.error_detail().map(str::to_owned);
-            let lsp_log = self.lsp.server_log_tail().map(str::to_owned);
-            let mut retry_lsp = false;
-            egui::Window::new("Language server setup")
-                .open(&mut self.lsp_setup_open)
-                .default_width(500.0)
-                .show(&ctx, |ui| {
-                    ui.label(&lsp_status);
-                    if let Some(error) = lsp_error.as_deref() {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(error)
-                                .color(Color32::LIGHT_RED)
-                                .strong(),
-                        );
-                    }
-                    if let Some(log) = lsp_log.as_deref() {
-                        ui.separator();
-                        ui.label(RichText::new("Server log").strong());
-                        egui::ScrollArea::vertical()
-                            .max_height(180.0)
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(log).monospace().small());
-                            });
-                    }
-                    ui.separator();
-                    ui.label("Install the server named above using its official instructions and make it available on PATH. Restart Nova, then open a supported file and its workspace.");
-                    ui.label("Rust with rustup: run `rustup component add rust-analyzer` in a terminal. For other Rust installations, install rust-analyzer using that distribution's instructions.");
-                    ui.label("Check the LSP status after reopening. Indexing may take time for large projects.");
-                    if ui
-                        .add(egui::Button::new("Retry LSP").sense(egui::Sense::CLICK))
-                        .clicked()
-                    {
-                        retry_lsp = true;
-                    }
-                });
-            if retry_lsp {
-                self.sync_lsp_document();
-                self.status = "Retrying language server".to_owned();
-            }
+            self.show_lsp_setup(&ctx);
         }
     }
 }

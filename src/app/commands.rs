@@ -87,6 +87,45 @@ pub(super) enum Action {
     PasteImage,
     ImportSettings,
     ExportSettings,
+    SearchEditor,
+    SearchInSelection,
+    SearchOpenEditors,
+    ToggleOutline,
+    ToggleBookmarks,
+    ToggleBookmark,
+    NextBookmark,
+    PreviousBookmark,
+    SetLandmark,
+    ClearLandmarks,
+    ReopenClosedTab,
+    PinTab,
+    CloseOtherTabs,
+    CloseTabsRight,
+    CloseSavedTabs,
+    CycleTabGroup,
+    MoveTabLeft,
+    MoveTabRight,
+    OpenWorkspaceFile,
+    SaveWorkspaceFile,
+    WorkspaceSwitcher,
+    NextWorkspaceTab,
+    PreviousWorkspaceTab,
+    WorkspaceHealth,
+    NewProjectTemplate,
+    TrustWorkspace,
+    ToggleWorkspaceTrust,
+    NewWindow,
+    LayoutSingle,
+    LayoutVertical,
+    LayoutHorizontal,
+    ToggleSplitOrientation,
+    ToggleSplitMinimize,
+    ToggleSplitMaximize,
+    RevealActiveInExplorer,
+    ToggleExplorerFollowCursor,
+    ToggleExplorerHiddenFiles,
+    UndoWorkspaceReplace,
+    RebuildIndex,
 }
 
 #[derive(Clone, Copy)]
@@ -178,6 +217,45 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "paste_image", label: "Editor: Paste image from clipboard", default_shortcut: "", scope: Editor, action: Action::PasteImage },
         CommandDef { id: "import_settings", label: "Settings: Import from JSON", default_shortcut: "", scope: Global, action: Action::ImportSettings },
         CommandDef { id: "export_settings", label: "Settings: Export to JSON", default_shortcut: "", scope: Global, action: Action::ExportSettings },
+        CommandDef { id: "search_editor", label: "Search: Open Search Editor", default_shortcut: "Ctrl+Shift+H", scope: Global, action: Action::SearchEditor },
+        CommandDef { id: "search_in_selection", label: "Search: Search Editor in selection", default_shortcut: "", scope: Editor, action: Action::SearchInSelection },
+        CommandDef { id: "search_open_editors", label: "Search: Search Editor in open editors", default_shortcut: "", scope: Global, action: Action::SearchOpenEditors },
+        CommandDef { id: "toggle_outline", label: "View: Toggle Outline", default_shortcut: "", scope: Global, action: Action::ToggleOutline },
+        CommandDef { id: "toggle_bookmarks", label: "View: Toggle Bookmarks panel", default_shortcut: "", scope: Global, action: Action::ToggleBookmarks },
+        CommandDef { id: "toggle_bookmark", label: "Bookmarks: Toggle bookmark at cursor", default_shortcut: "F9", scope: Editor, action: Action::ToggleBookmark },
+        CommandDef { id: "next_bookmark", label: "Bookmarks: Jump to next bookmark", default_shortcut: "F10", scope: Global, action: Action::NextBookmark },
+        CommandDef { id: "previous_bookmark", label: "Bookmarks: Jump to previous bookmark", default_shortcut: "Shift+F10", scope: Global, action: Action::PreviousBookmark },
+        CommandDef { id: "set_landmark", label: "Bookmarks: Set temporary landmark", default_shortcut: "", scope: Editor, action: Action::SetLandmark },
+        CommandDef { id: "clear_landmarks", label: "Bookmarks: Clear temporary landmarks", default_shortcut: "", scope: Global, action: Action::ClearLandmarks },
+        CommandDef { id: "reopen_closed_tab", label: "File: Reopen closed tab", default_shortcut: "Ctrl+Shift+U", scope: Global, action: Action::ReopenClosedTab },
+        CommandDef { id: "pin_tab", label: "View: Pin/unpin active tab", default_shortcut: "", scope: Global, action: Action::PinTab },
+        CommandDef { id: "close_other_tabs", label: "File: Close other tabs", default_shortcut: "", scope: Global, action: Action::CloseOtherTabs },
+        CommandDef { id: "close_tabs_right", label: "File: Close tabs to the right", default_shortcut: "", scope: Global, action: Action::CloseTabsRight },
+        CommandDef { id: "close_saved_tabs", label: "File: Close saved tabs", default_shortcut: "", scope: Global, action: Action::CloseSavedTabs },
+        CommandDef { id: "cycle_tab_group", label: "View: Cycle tab group", default_shortcut: "", scope: Global, action: Action::CycleTabGroup },
+        CommandDef { id: "move_tab_left", label: "View: Move tab left", default_shortcut: "", scope: Global, action: Action::MoveTabLeft },
+        CommandDef { id: "move_tab_right", label: "View: Move tab right", default_shortcut: "", scope: Global, action: Action::MoveTabRight },
+        CommandDef { id: "open_workspace_file", label: "Workspace: Open workspace file", default_shortcut: "", scope: Global, action: Action::OpenWorkspaceFile },
+        CommandDef { id: "save_workspace_file", label: "Workspace: Save workspace file", default_shortcut: "", scope: Global, action: Action::SaveWorkspaceFile },
+        CommandDef { id: "workspace_switcher", label: "Workspace: Show workspace switcher", default_shortcut: "", scope: Global, action: Action::WorkspaceSwitcher },
+        CommandDef { id: "next_workspace_tab", label: "Workspace: Next workspace tab", default_shortcut: "", scope: Global, action: Action::NextWorkspaceTab },
+        CommandDef { id: "previous_workspace_tab", label: "Workspace: Previous workspace tab", default_shortcut: "", scope: Global, action: Action::PreviousWorkspaceTab },
+        CommandDef { id: "workspace_health", label: "Workspace: Run health check", default_shortcut: "", scope: Global, action: Action::WorkspaceHealth },
+        CommandDef { id: "new_project_template", label: "Workspace: New project from template", default_shortcut: "", scope: Global, action: Action::NewProjectTemplate },
+        CommandDef { id: "trust_workspace", label: "Workspace: Manage trust prompt", default_shortcut: "", scope: Global, action: Action::TrustWorkspace },
+        CommandDef { id: "toggle_workspace_trust", label: "Workspace: Revoke trust", default_shortcut: "", scope: Global, action: Action::ToggleWorkspaceTrust },
+        CommandDef { id: "new_window", label: "File: New window", default_shortcut: "", scope: Global, action: Action::NewWindow },
+        CommandDef { id: "layout_single", label: "View: Layout single editor", default_shortcut: "", scope: Global, action: Action::LayoutSingle },
+        CommandDef { id: "layout_vertical", label: "View: Layout side-by-side", default_shortcut: "", scope: Global, action: Action::LayoutVertical },
+        CommandDef { id: "layout_horizontal", label: "View: Layout stacked", default_shortcut: "", scope: Global, action: Action::LayoutHorizontal },
+        CommandDef { id: "toggle_split_orientation", label: "View: Toggle split orientation", default_shortcut: "", scope: Global, action: Action::ToggleSplitOrientation },
+        CommandDef { id: "toggle_split_minimize", label: "View: Minimize/restore active split pane", default_shortcut: "", scope: Global, action: Action::ToggleSplitMinimize },
+        CommandDef { id: "toggle_split_maximize", label: "View: Maximize/restore active split pane", default_shortcut: "", scope: Global, action: Action::ToggleSplitMaximize },
+        CommandDef { id: "reveal_active_in_explorer", label: "Explorer: Reveal active file", default_shortcut: "", scope: Global, action: Action::RevealActiveInExplorer },
+        CommandDef { id: "toggle_explorer_follow_cursor", label: "Explorer: Toggle follow active file", default_shortcut: "", scope: Global, action: Action::ToggleExplorerFollowCursor },
+        CommandDef { id: "toggle_explorer_hidden_files", label: "Explorer: Toggle hidden files", default_shortcut: "", scope: Global, action: Action::ToggleExplorerHiddenFiles },
+        CommandDef { id: "undo_workspace_replace", label: "Search: Undo last workspace replace", default_shortcut: "", scope: Global, action: Action::UndoWorkspaceReplace },
+        CommandDef { id: "rebuild_workspace_index", label: "Workspace: Rebuild symbol index", default_shortcut: "", scope: Global, action: Action::RebuildIndex },
     ];
     for &(label, kind) in CaseTransform::ALL {
         let id = match kind {
@@ -491,6 +569,9 @@ impl EditorApp {
     }
 
     pub(super) fn run_project(&mut self, test: bool) {
+        if !self.ensure_workspace_trusted("project tasks and debug commands") {
+            return;
+        }
         let python_file = (!test)
             .then(|| self.file.clone())
             .flatten()
@@ -705,6 +786,93 @@ impl EditorApp {
                     let _ = self.open_settings_import();
                 }
                 Action::ExportSettings => self.export_settings(),
+                Action::SearchEditor => self.open_search_editor(),
+                Action::SearchInSelection => {
+                    self.v03.search_editor.selection_only = true;
+                    self.v03.search_editor.open_editors_only = false;
+                    self.open_search_editor();
+                }
+                Action::SearchOpenEditors => {
+                    self.v03.search_editor.selection_only = false;
+                    self.v03.search_editor.open_editors_only = true;
+                    self.open_search_editor();
+                }
+                Action::ToggleOutline => self.toggle_outline(),
+                Action::ToggleBookmarks => {
+                    self.v03.bookmark_panel_open = !self.v03.bookmark_panel_open;
+                }
+                Action::ToggleBookmark => self.toggle_bookmark(),
+                Action::NextBookmark => self.jump_bookmark(1),
+                Action::PreviousBookmark => self.jump_bookmark(-1),
+                Action::SetLandmark => self.set_temporary_landmark(),
+                Action::ClearLandmarks => self.clear_temporary_landmarks(),
+                Action::ReopenClosedTab => self.reopen_closed_tab(),
+                Action::PinTab => self.toggle_pin_active_tab(),
+                Action::CloseOtherTabs => self.close_other_tabs(),
+                Action::CloseTabsRight => self.close_tabs_to_right(),
+                Action::CloseSavedTabs => self.close_saved_tabs(),
+                Action::CycleTabGroup => {
+                    let next = (self.tabs.active().group + 1) % 4;
+                    self.set_active_tab_group(next);
+                }
+                Action::MoveTabLeft => self.move_active_tab(-1),
+                Action::MoveTabRight => self.move_active_tab(1),
+                Action::OpenWorkspaceFile => self.open_workspace_file_dialog(),
+                Action::SaveWorkspaceFile => {
+                    if let Some(path) = self.v03.workspace_file.clone() {
+                        self.save_workspace_file(path);
+                    } else {
+                        self.open_workspace_file_dialog();
+                    }
+                }
+                Action::WorkspaceSwitcher => {
+                    self.v03.workspace_switcher_open = true;
+                }
+                Action::NextWorkspaceTab => self.cycle_workspace_tab(1),
+                Action::PreviousWorkspaceTab => self.cycle_workspace_tab(-1),
+                Action::WorkspaceHealth => self.run_workspace_health_check(),
+                Action::NewProjectTemplate => self.open_templates_dialog(),
+                Action::TrustWorkspace => self.open_trust_prompt(),
+                Action::ToggleWorkspaceTrust => {
+                    if self.workspace_trusted() {
+                        if self.workspace.root().is_some() {
+                            self.revoke_workspace_trust();
+                        }
+                    } else {
+                        self.open_trust_prompt();
+                    }
+                }
+                Action::NewWindow => self.open_new_window(),
+                Action::LayoutSingle => self.apply_layout_preset(super::v03::SplitLayoutPreset::Single),
+                Action::LayoutVertical => self.apply_layout_preset(super::v03::SplitLayoutPreset::VerticalSplit),
+                Action::LayoutHorizontal => self.apply_layout_preset(super::v03::SplitLayoutPreset::HorizontalSplit),
+                Action::ToggleSplitOrientation => self.toggle_split_orientation(),
+                Action::ToggleSplitMinimize => self.toggle_split_minimize(),
+                Action::ToggleSplitMaximize => self.toggle_split_maximize(),
+                Action::RevealActiveInExplorer => self.reveal_active_in_explorer(),
+                Action::ToggleExplorerFollowCursor => {
+                    self.v03.explorer_follow_cursor = !self.v03.explorer_follow_cursor;
+                    self.status = format!(
+                        "Explorer follow active file {}",
+                        if self.v03.explorer_follow_cursor { "on" } else { "off" }
+                    );
+                }
+                Action::ToggleExplorerHiddenFiles => {
+                    let current = self.v03.explorer_hidden_override.unwrap_or(self.config.explorer_show_hidden);
+                    self.v03.explorer_hidden_override = Some(!current);
+                    self.explorer.clear_directories();
+                    self.status = format!(
+                        "Explorer hidden files {}",
+                        if !current { "shown" } else { "hidden" }
+                    );
+                }
+                Action::UndoWorkspaceReplace => {
+                    self.undo_last_workspace_replace();
+                }
+                Action::RebuildIndex => {
+                    self.rebuild_index_async();
+                    self.status = "Rebuilding workspace symbol index...".to_owned();
+                }
             }
         }
 

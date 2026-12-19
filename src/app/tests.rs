@@ -650,6 +650,9 @@ fn restored_tabs_clamp_stale_cursor_positions() {
         col,
         scroll_row: 0,
         scroll_col: 0,
+        pinned: false,
+        preview: false,
+        group: 0,
     };
     let session = SessionState {
         documents: vec![
@@ -2319,6 +2322,7 @@ fn test_diagnostic(line: u32, start: u32, severity: u32, message: &str) -> Diagn
 fn lsp_errors_reach_the_terminal_and_start_one_ai_fix_per_fingerprint() {
     let mut editor = EditorApp::new(None, "let x = ;".to_owned(), String::new());
     editor.config.ai.command = r"Z:\nova-test-no-such-ai.exe".to_owned();
+    editor.lsp_diagnostics.auto_fix_enabled = true;
     editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(
         0,
         8,
@@ -2381,7 +2385,7 @@ fn lsp_errors_reach_the_terminal_and_start_one_ai_fix_per_fingerprint() {
 fn lsp_terminal_output_uses_file_paths_and_clears_when_fixed() {
     let mut editor = EditorApp::new(Some(PathBuf::from("main.rs")), String::new(), String::new());
     editor.config.ai.command = r"Z:\nova-test-no-such-ai.exe".to_owned();
-    editor.lsp_diagnostics.auto_fix_enabled = false;
+    assert!(!editor.lsp_diagnostics.auto_fix_enabled);
     editor.lsp.set_diagnostics_for_path_for_test(
         Path::new("main.rs"),
         vec![test_diagnostic(2, 4, 1, "mismatched types")],
@@ -2407,8 +2411,8 @@ fn lsp_terminal_output_uses_file_paths_and_clears_when_fixed() {
 #[test]
 fn lsp_auto_fix_failure_backs_off_and_retries_after_cooldown() {
     let mut editor = EditorApp::new(None, "let x = ;".to_owned(), String::new());
-    editor.config.ai.command = r"Z:
-ova-test-no-such-ai.exe".to_owned();
+    editor.config.ai.command = r"Z:\nova-test-no-such-ai.exe".to_owned();
+    editor.lsp_diagnostics.auto_fix_enabled = true;
     editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(0, 8, 1, "first error")]);
     editor.sync_lsp_diagnostics();
     assert!(editor.ai_chat.pending);
@@ -2443,8 +2447,8 @@ ova-test-no-such-ai.exe".to_owned();
 #[test]
 fn lsp_auto_fix_does_not_retry_same_fingerprint_after_diagnostics_clear() {
     let mut editor = EditorApp::new(None, "let x = ;".to_owned(), String::new());
-    editor.config.ai.command = r"Z:
-ova-test-no-such-ai.exe".to_owned();
+    editor.config.ai.command = r"Z:\nova-test-no-such-ai.exe".to_owned();
+    editor.lsp_diagnostics.auto_fix_enabled = true;
     editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(0, 8, 1, "same error")]);
     editor.sync_lsp_diagnostics();
     let first_len = editor.ai_chat.messages.len();
@@ -2471,6 +2475,7 @@ ova-test-no-such-ai.exe".to_owned();
 fn lsp_auto_fix_waits_until_ai_is_idle() {
     let mut editor = EditorApp::new(None, "let x = ;".to_owned(), String::new());
     editor.config.ai.command = r"Z:\nova-test-no-such-ai.exe".to_owned();
+    editor.lsp_diagnostics.auto_fix_enabled = true;
     editor.ai_chat.pending = true;
     editor.lsp.set_diagnostics_for_test(vec![test_diagnostic(0, 8, 1, "bad")]);
     editor.sync_lsp_diagnostics();
@@ -2660,6 +2665,11 @@ fn workspace_folder_changes_close_outside_tabs_without_losing_syntax_state_or_sp
         left: a_id.clone(),
         right: out2_id.clone(),
         active_left: false,
+        vertical: false,
+        minimized_left: false,
+        minimized_right: false,
+        maximized_left: false,
+        maximized_right: false,
     });
     editor.remove_workspace_folder(&canonical_root2);
 

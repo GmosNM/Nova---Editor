@@ -51,6 +51,45 @@ pub struct Diagnostic {
     pub raw: Value,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiagnosticCounts {
+    pub errors: usize,
+    pub warnings: usize,
+    pub info: usize,
+    pub hints: usize,
+}
+
+impl DiagnosticCounts {
+    pub fn total(self) -> usize {
+        self.errors
+            .saturating_add(self.warnings)
+            .saturating_add(self.info)
+            .saturating_add(self.hints)
+    }
+
+    fn add(&mut self, severity: u32) {
+        match severity.clamp(1, 4) {
+            1 => self.errors = self.errors.saturating_add(1),
+            2 => self.warnings = self.warnings.saturating_add(1),
+            3 => self.info = self.info.saturating_add(1),
+            _ => self.hints = self.hints.saturating_add(1),
+        }
+    }
+
+    fn add_all(&mut self, diagnostics: &[Diagnostic]) {
+        for diagnostic in diagnostics {
+            self.add(diagnostic.severity);
+        }
+    }
+
+    fn add_counts(&mut self, other: Self) {
+        self.errors = self.errors.saturating_add(other.errors);
+        self.warnings = self.warnings.saturating_add(other.warnings);
+        self.info = self.info.saturating_add(other.info);
+        self.hints = self.hints.saturating_add(other.hints);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CompletionItem {
     pub label: String,
@@ -328,6 +367,20 @@ impl LspStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct LanguageServerGuide {
+    pub server: &'static str,
+    pub install_command: Option<&'static str>,
+}
+
+pub fn language_server_guide(language: &str) -> Option<LanguageServerGuide> {
+    let (_, _, server) = server_spec(language)?;
+    Some(LanguageServerGuide {
+        server,
+        install_command: server::install_command(language),
+    })
+}
+
 enum PendingRequest {
     Completion(u64, String, i32),
     Hover(u64),
@@ -463,6 +516,20 @@ mod tests {
         drop(receiver);
         assert!(events.send(ClientEvent::Ready("server".into())).is_err());
         assert_eq!(wakeups.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn language_server_guides_are_contextual_per_language() {
+        let python = language_server_guide("python").unwrap();
+        assert!(python.server.contains("pyright"));
+        assert_eq!(python.install_command, Some("npm install -g pyright"));
+        let rust = language_server_guide("rust").unwrap();
+        assert_eq!(rust.server, "rust-analyzer");
+        assert_eq!(
+            rust.install_command,
+            Some("rustup component add rust-analyzer")
+        );
+        assert!(language_server_guide("unknown").is_none());
     }
 
     #[test]
@@ -1795,10 +1862,24 @@ mod tests {
             client.status_diagnostic_count(std::slice::from_ref(&root), Some(&active)),
             2
         );
+        assert_eq!(
+            client.status_diagnostic_counts(std::slice::from_ref(&root), Some(&active)),
+            DiagnosticCounts {
+                errors: 2,
+                ..DiagnosticCounts::default()
+            }
+        );
         client.change_document("fn main() { }");
         assert_eq!(
             client.status_diagnostic_count(std::slice::from_ref(&root), Some(&active)),
             2
+        );
+        assert_eq!(
+            client.status_diagnostic_counts(std::slice::from_ref(&root), Some(&active)),
+            DiagnosticCounts {
+                errors: 2,
+                ..DiagnosticCounts::default()
+            }
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
