@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -77,6 +77,7 @@ impl LaunchConfiguration {
         }
     }
 
+    #[cfg(test)]
     pub fn launch_arguments(&self, root: Option<&Path>) -> Value {
         self.launch_arguments_with_file(root, None)
     }
@@ -144,14 +145,6 @@ impl LaunchConfiguration {
         }
         Value::Object(arguments)
     }
-}
-
-pub fn expand_variables(
-    text: &str,
-    root: Option<&Path>,
-    env_lookup: &dyn Fn(&str) -> Option<String>,
-) -> String {
-    expand_variables_with_file(text, root, None, env_lookup)
 }
 
 pub fn expand_variables_with_file(
@@ -309,13 +302,6 @@ impl AdapterDiscovery {
         self.program.is_some()
     }
 
-    pub fn summary(&self) -> String {
-        match (&self.program, &self.error) {
-            (Some(program), _) => format!("{}: {}", self.label, program.display()),
-            (None, Some(error)) => format!("{}: {error}", self.label),
-            (None, None) => format!("{}: not found", self.label),
-        }
-    }
 }
 
 pub fn discover_adapter(
@@ -382,10 +368,6 @@ fn adapter_label_for_program(adapter: &str) -> String {
         .map(|stem| stem.to_string_lossy().to_string())
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| "Custom DAP adapter".into())
-}
-
-pub fn adapter_label_for_id(id: &str) -> &str {
-    adapter_spec(id).map(|spec| spec.label).unwrap_or(id)
 }
 
 pub fn builtin_launch_configurations(root: &Path) -> Vec<LaunchConfiguration> {
@@ -469,17 +451,6 @@ pub fn builtin_launch_configurations(root: &Path) -> Vec<LaunchConfiguration> {
     configurations
 }
 
-pub fn adapter_for_file(path: &Path) -> Option<&'static str> {
-    match path.extension()?.to_string_lossy().to_lowercase().as_str() {
-        "rs" | "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" => Some("lldb-dap"),
-        "py" | "pyw" => Some("debugpy"),
-        "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => Some("js-debug"),
-        "go" => Some("dlv"),
-        "cs" | "fs" | "vb" => Some("netcoredbg"),
-        _ => None,
-    }
-}
-
 pub fn merge_launch_configurations(
     builtin: Vec<LaunchConfiguration>,
     configured: &[LaunchConfiguration],
@@ -499,10 +470,6 @@ pub fn merge_launch_configurations(
         }
     }
     merged
-}
-
-pub fn env_snapshot(extra: &BTreeMap<String, String>) -> HashMap<String, String> {
-    extra.clone().into_iter().collect()
 }
 
 #[cfg(test)]
@@ -618,7 +585,6 @@ mod tests {
 
         let spec = adapter_spec("debugpy").unwrap();
         let _ = spec;
-        let _ = env_snapshot(&BTreeMap::new());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     breakpoints::{
-        BreakpointState, PathMapping, SourceBreakpoint, map_local_path, map_remote_path, same_path,
+        BreakpointState, PathMapping, map_local_path, map_remote_path, same_path,
     },
     config::{AdapterDiscovery, LaunchConfiguration},
     protocol::{DapClient, DapIncoming},
@@ -203,8 +203,6 @@ enum PendingKind {
     Next,
     StepIn,
     StepOut,
-    Disconnect,
-    Other(String),
 }
 
 pub struct DebugSession {
@@ -279,6 +277,7 @@ impl DebugSession {
         Ok(session)
     }
 
+    #[cfg(test)]
     pub fn in_memory(
         id: u64,
         config: LaunchConfiguration,
@@ -355,11 +354,6 @@ impl DebugSession {
 
     pub fn take_breakpoint_updates(&mut self) -> Vec<BreakpointUpdate> {
         std::mem::take(&mut self.breakpoint_updates)
-    }
-
-    pub fn take_logs(&mut self) -> Vec<String> {
-        self.logs.clear();
-        Vec::new()
     }
 
     fn send_initialize(&mut self) {
@@ -797,19 +791,6 @@ impl DebugSession {
                     self.log("pause acknowledged");
                 }
             }
-            PendingKind::Disconnect => {
-                self.state = DebugState::Terminated;
-                self.client.shutdown();
-            }
-            PendingKind::Other(command) => {
-                let command = command.clone();
-                if !success {
-                    self.log(format!(
-                        "{command} failed: {}",
-                        message.unwrap_or("adapter rejected the request")
-                    ));
-                }
-            }
         }
     }
 
@@ -1171,23 +1152,6 @@ impl DebugSession {
         }
     }
 
-    pub fn set_watch_expression(&mut self, index: usize, expression: &str) {
-        let expression = expression.trim();
-        if index >= self.watch_values.len() || expression.is_empty() {
-            return;
-        }
-        self.watches[index] = expression.to_string();
-        self.watch_values[index] = WatchValue {
-            expression: expression.to_string(),
-            value: "<not available>".into(),
-            type_name: None,
-            variables_reference: 0,
-            error: None,
-            loading: false,
-        };
-        self.evaluate_watch(index);
-    }
-
     pub fn evaluate_console(&mut self, expression: &str) {
         let expression = expression.trim();
         if expression.is_empty() {
@@ -1515,11 +1479,6 @@ impl DebugSession {
     pub fn variable_children(&self, reference: i64) -> &[VariableInfo] {
         self.variables.get(&reference).map(Vec::as_slice).unwrap_or(&[])
     }
-
-    pub fn is_variable_loaded(&self, reference: i64) -> bool {
-        self.loaded_scopes.contains(&reference)
-            || (self.variables.contains_key(&reference) && !self.requested_variables.contains(&reference))
-    }
 }
 
 fn kind_command(kind: &PendingKind) -> &'static str {
@@ -1543,8 +1502,6 @@ fn kind_command(kind: &PendingKind) -> &'static str {
         PendingKind::Next => "next",
         PendingKind::StepIn => "stepIn",
         PendingKind::StepOut => "stepOut",
-        PendingKind::Disconnect => "disconnect",
-        PendingKind::Other(_) => "request",
     }
 }
 

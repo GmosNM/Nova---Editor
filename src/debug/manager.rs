@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -7,7 +6,7 @@ use std::{
 use super::{
     breakpoints::{BreakpointState, SourceBreakpoint, same_path},
     config::{
-        AdapterDiscovery, LaunchConfiguration, adapter_spec, builtin_launch_configurations,
+        AdapterDiscovery, LaunchConfiguration, builtin_launch_configurations,
         discover_adapter, merge_launch_configurations,
     },
     session::{BreakpointUpdate, DebugSession, DebugState, StackFrameInfo},
@@ -58,6 +57,7 @@ impl DebugManager {
         self.active_file = file.map(Path::to_path_buf);
     }
 
+    #[cfg(test)]
     pub fn with_workspace(root: Option<PathBuf>, configured: &[LaunchConfiguration]) -> Self {
         let mut manager = Self::new();
         manager.sync_workspace(root, configured);
@@ -102,12 +102,6 @@ impl DebugManager {
             .iter()
             .map(|(adapter, args)| discover_adapter(adapter, args, &path_env, &pathext, cwd))
             .collect();
-    }
-
-    pub fn discovery_for(&self, adapter: &str) -> Option<&AdapterDiscovery> {
-        self.discoveries
-            .iter()
-            .find(|discovery| discovery.adapter_id.eq_ignore_ascii_case(adapter))
     }
 
     pub fn managed_install_command(&self, adapter_id: &str) -> Option<String> {
@@ -197,6 +191,7 @@ impl DebugManager {
         Ok(id)
     }
 
+    #[cfg(test)]
     pub fn add_session(&mut self, session: DebugSession) -> u64 {
         let id = session.id;
         self.next_id = self.next_id.max(id + 1);
@@ -213,10 +208,6 @@ impl DebugManager {
     pub fn active_mut(&mut self) -> Option<&mut DebugSession> {
         let id = self.active_session?;
         self.sessions.iter_mut().find(|session| session.id == id)
-    }
-
-    pub fn session(&self, id: u64) -> Option<&DebugSession> {
-        self.sessions.iter().find(|session| session.id == id)
     }
 
     pub fn select_session(&mut self, id: u64) {
@@ -491,36 +482,4 @@ impl DebugManager {
         self.active().and_then(DebugSession::selected_frame)
     }
 
-    pub fn adapter_summaries(&self) -> Vec<String> {
-        self.discoveries.iter().map(AdapterDiscovery::summary).collect()
-    }
-
-    pub fn adapter_label(adapter: &str) -> &str {
-        adapter_spec(adapter)
-            .map(|spec| spec.label)
-            .unwrap_or("Custom DAP adapter")
-    }
-
-    pub fn session_log_lines(&self, id: u64) -> Vec<String> {
-        self.session(id)
-            .map(|session| session.logs.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn diagnostics(&self) -> BTreeMap<String, String> {
-        let mut report = BTreeMap::new();
-        report.insert(
-            "workspace".into(),
-            self.workspace_root
-                .as_ref()
-                .map(|root| root.display().to_string())
-                .unwrap_or_else(|| "(none)".into()),
-        );
-        report.insert("sessions".into(), self.sessions.len().to_string());
-        report.insert("breakpoints".into(), self.breakpoints.source.len().to_string());
-        for discovery in &self.discoveries {
-            report.insert(format!("adapter:{}", discovery.adapter_id), discovery.summary());
-        }
-        report
-    }
 }

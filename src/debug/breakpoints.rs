@@ -82,12 +82,6 @@ pub struct BreakpointState {
 }
 
 impl BreakpointState {
-    pub fn contains(&self, path: &Path, line: usize) -> bool {
-        self.source
-            .iter()
-            .any(|breakpoint| same_path(&breakpoint.path, path) && breakpoint.line == line)
-    }
-
     pub fn toggle(&mut self, path: &Path, line: usize) -> bool {
         if let Some(index) = self
             .source
@@ -234,6 +228,7 @@ impl BreakpointState {
         }
     }
 
+    #[cfg(test)]
     pub fn apply_breakpoint_event(&mut self, body: &Value) {
         let reason = body.get("reason").and_then(Value::as_str).unwrap_or_default();
         let Some(breakpoint) = body.get("breakpoint") else {

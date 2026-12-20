@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     time::{Duration, Instant},
@@ -70,6 +70,7 @@ impl DapClient {
         }
     }
 
+    #[cfg(test)]
     pub fn in_memory() -> (Self, Receiver<Value>, Sender<Result<Value, String>>) {
         let (out_tx, out_rx) = mpsc::channel();
         let (in_tx, in_rx) = mpsc::channel();
@@ -156,14 +157,6 @@ impl DapClient {
         }
 
         Ok(Self::new(out_tx, in_rx, log_rx, Some(child)))
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.closed
-    }
-
-    pub fn pending_len(&self) -> usize {
-        self.pending.len()
     }
 
     pub fn clear_pending(&mut self) {
