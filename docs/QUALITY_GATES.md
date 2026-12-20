@@ -70,7 +70,12 @@ are in [ACCESSIBILITY.md](ACCESSIBILITY.md). The release checklist is in
   process-to-first-frame, and application `first frame ready` elapsed time,
   writes JSON/Markdown reports, and exits non-zero when the warm budget is
   exceeded. CI runs it in the performance job and appends the Markdown table
-  to the job summary.
+  to the job summary. Hosted Windows runners only expose OpenGL 1.1, so the
+  CI performance job downloads a pinned, SHA-256-verified Mesa3D build and
+  copies its x64 `opengl32.dll` and `libgallium_wgl.dll` next to the built
+  executable, running the benchmark with `GALLIUM_DRIVER=llvmpipe`; shipped
+  release artifacts are unaffected. If Nova exits early, the script reports
+  the exit code, startup log tail, and stderr.
 - **Typing:** ten-thousand-line typing median must stay well under 16.7 ms
   (60 fps), and large-file mode typing median under 16.7 ms. Benchmarks are
   `ten_thousand_line_typing_budget`, `split_file_typing_benchmark`,

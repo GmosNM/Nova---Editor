@@ -80,8 +80,45 @@ jobs:
       - name: Build release executable
         run: cargo build --locked --release
 
+      # Hosted Windows runners only expose OpenGL 1.1; Mesa's llvmpipe
+      # software renderer provides the OpenGL 2.0+ context Nova requires.
+      - name: Install Mesa software OpenGL
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $mesaVersion = "26.3.2"
+          $mesaArchive = Join-Path $env:RUNNER_TEMP "mesa3d-$mesaVersion-release-msvc.7z"
+          $mesaUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/$mesaVersion/mesa3d-$mesaVersion-release-msvc.7z"
+          $mesaSha256 = "c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08"
+          Invoke-WebRequest -Uri $mesaUrl -OutFile $mesaArchive
+          $actualSha256 = (Get-FileHash -LiteralPath $mesaArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha256 -ne $mesaSha256) {
+            throw "Mesa3D archive checksum mismatch: expected $mesaSha256, got $actualSha256"
+          }
+          $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
+          if (-not $sevenZip) {
+            foreach ($candidate in @("C:\Program Files\7-Zip\7z.exe", "C:\Program Files (x86)\7-Zip\7z.exe")) {
+              if (Test-Path -LiteralPath $candidate) {
+                $sevenZip = $candidate
+                break
+              }
+            }
+          }
+          if (-not $sevenZip) {
+            throw "7-Zip is required to extract Mesa3D"
+          }
+          $mesaDir = Join-Path $env:RUNNER_TEMP "mesa3d-$mesaVersion"
+          & $sevenZip x $mesaArchive "-o$mesaDir" -y "x64\opengl32.dll" "x64\libgallium_wgl.dll" | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to extract Mesa3D (exit code $LASTEXITCODE)"
+          }
+          Copy-Item -LiteralPath (Join-Path $mesaDir "x64\opengl32.dll") -Destination "target\release\opengl32.dll" -Force
+          Copy-Item -LiteralPath (Join-Path $mesaDir "x64\libgallium_wgl.dll") -Destination "target\release\libgallium_wgl.dll" -Force
+
       - name: Startup benchmark
         shell: pwsh
+        env:
+          GALLIUM_DRIVER: llvmpipe
         run: |
           ./scripts/benchmark-startup.ps1 `
             -ExePath target/release/Nova.exe `
@@ -89,7 +126,6 @@ jobs:
             -WarmRuns 5 `
             -OutputJson dist/startup-benchmark.json `
             -OutputMarkdown dist/startup-benchmark.md
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content dist/startup-benchmark.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Typing benchmarks

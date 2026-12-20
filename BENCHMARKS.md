@@ -28,9 +28,13 @@ cargo build --locked --release
 The script exits non-zero when the warm budget is exceeded unless
 `-ReportOnly` is passed. CI runs it in the performance job and appends the
 Markdown report to the workflow step summary alongside the JSON artifact.
-Local validation of the script with one cold run and warm runs showed cold
-process-to-first-frame around 255 ms, warm process-to-first-frame around
-234 ms, and logged application first-frame time around 197 ms.
+Because hosted Windows runners only expose OpenGL 1.1, the CI job places a
+pinned, SHA-256-verified Mesa3D x64 `opengl32.dll` and `libgallium_wgl.dll`
+beside the built executable and runs the benchmark with
+`GALLIUM_DRIVER=llvmpipe` (software rendering); release artifacts are not
+modified. Local validation of the script with one cold run and warm runs
+showed cold process-to-first-frame around 255 ms, warm process-to-first-frame
+around 234 ms, and logged application first-frame time around 197 ms.
 
 ## Recorded measurements
 

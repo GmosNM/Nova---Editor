@@ -83,6 +83,24 @@ function Get-StartupLogElapsedValues {
     return $values
 }
 
+function Get-StartupLogTail {
+    param([string]$DataDir, [int]$MaxLines = 20)
+    $logPath = Join-Path $DataDir "logs\nova.log"
+    if (-not (Test-Path -LiteralPath $logPath -PathType Leaf)) {
+        return "No startup log at $logPath"
+    }
+    try {
+        $lines = [System.IO.File]::ReadAllLines($logPath)
+    } catch {
+        return "Unable to read startup log ${logPath}: $($_.Exception.Message)"
+    }
+    if ($lines.Count -eq 0) {
+        return "Startup log is empty: $logPath"
+    }
+    $start = [Math]::Max(0, $lines.Count - $MaxLines)
+    return "Last $($lines.Count - $start) line(s) of ${logPath}:`n" + ($lines[$start..($lines.Count - 1)] -join "`n")
+}
+
 function Measure-NovaStartup {
     param([string]$Executable, [string]$DataDir)
     if (-not (Test-Path -LiteralPath $DataDir)) {
@@ -93,11 +111,13 @@ function Measure-NovaStartup {
     $startInfo.FileName = $Executable
     $startInfo.Arguments = "--new-instance --data-dir ""$escapedDir"""
     $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardError = $true
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $process = [System.Diagnostics.Process]::Start($startInfo)
     if (-not $process) {
         throw "Failed to start Nova: $Executable"
     }
+    $stderrTask = $process.StandardError.ReadToEndAsync()
     $baselineLogCount = @(Get-StartupLogElapsedValues -DataDir $DataDir).Count
     $windowMs = $null
     $firstFrameTotalMs = $null
@@ -121,12 +141,26 @@ function Measure-NovaStartup {
                 break
             }
             if ($process.HasExited) {
-                throw "Nova exited before startup measurement completed (exit code $($process.ExitCode))"
+                $stderr = ""
+                try {
+                    if ($stderrTask.Wait(1000)) {
+                        $stderr = $stderrTask.Result
+                    }
+                } catch {
+                }
+                $detail = "Nova exited before startup measurement completed (exit code $($process.ExitCode))."
+                $detail += "`n" + (Get-StartupLogTail -DataDir $DataDir)
+                if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+                    $detail += "`nStderr:`n" + $stderr.TrimEnd()
+                }
+                throw $detail
             }
             Start-Sleep -Milliseconds 5
         }
         if ($null -eq $windowMs -or $null -eq $logElapsedMs) {
-            throw "Timed out after $TimeoutSeconds seconds waiting for Nova startup (window=$windowMs, firstFrame=$logElapsedMs)"
+            $detail = "Timed out after $TimeoutSeconds seconds waiting for Nova startup (window=$windowMs, firstFrame=$logElapsedMs)."
+            $detail += "`n" + (Get-StartupLogTail -DataDir $DataDir)
+            throw $detail
         }
         return [pscustomobject]@{
             process_to_window_ms = [Math]::Round($windowMs, 1)
