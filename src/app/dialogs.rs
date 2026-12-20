@@ -284,12 +284,24 @@ fn lsp_tip(ui: &mut egui::Ui, text: &str, palette: &Palette) {
 
 impl EditorApp {
     pub(super) fn show_welcome(&mut self, ctx: &egui::Context) {
+        self.ensure_logo_texture(ctx);
+        let logo = self.logo_texture.as_ref().map(egui::TextureHandle::id);
         let mut done = false;
         egui::Window::new("Welcome to Nova")
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                if let Some(texture_id) = logo {
+                    ui.vertical_centered(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::Vec2::splat(64.0),
+                            egui::Sense::hover(),
+                        );
+                        crate::branding::paint_logo(ui.painter(), Some(texture_id), rect);
+                    });
+                    ui.add_space(4.0);
+                }
                 ui.label("Open a folder to browse and search your project.");
                 ui.label(format!("Command palette: {}", self.config.keys.command_palette));
                 ui.label(format!("Open file: {}     Open folder: {}", self.config.keys.open_file, self.config.keys.open_workspace));

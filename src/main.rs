@@ -2,6 +2,7 @@
 
 mod ai;
 mod app;
+mod branding;
 mod debug;
 mod extensions;
 mod git;

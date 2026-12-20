@@ -498,6 +498,7 @@ struct EditorApp {
     config: EditorConfig,
     config_dir: Option<PathBuf>,
     palette: Palette,
+    logo_texture: Option<egui::TextureHandle>,
     last_autosave: Instant,
     quick_open_open: bool,
     quick_open_query: String,
@@ -605,6 +606,12 @@ impl DerefMut for EditorApp {
 impl EditorApp {
     pub(super) fn invalidate_wrapped_lines_cache(&mut self) {
         self.wrapped_lines_cache.get_mut().take();
+    }
+
+    pub(super) fn ensure_logo_texture(&mut self, ctx: &egui::Context) {
+        if self.logo_texture.is_none() {
+            self.logo_texture = crate::branding::logo_texture(ctx);
+        }
     }
 
     fn editor_font_size(&self) -> f32 {
@@ -739,6 +746,7 @@ impl EditorApp {
             git_workbench: git_workbench::GitWorkbench::new(config_dir.as_deref()),
             config_dir,
             palette,
+            logo_texture: None,
             last_autosave: Instant::now(),
             quick_open_open: false,
             quick_open_query: String::new(),
@@ -1708,12 +1716,16 @@ pub(crate) fn run() -> eframe::Result {
             effective_theme_choice(&config, &manifests),
         )
     };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Nova")
+        .with_decorations(!config.ui.title_bar.is_custom())
+        .with_inner_size([1180.0, 760.0])
+        .with_min_inner_size([720.0, 480.0]);
+    if let Some(icon) = crate::branding::app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Nova")
-            .with_decorations(!config.ui.title_bar.is_custom())
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([720.0, 480.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

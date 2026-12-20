@@ -10,6 +10,7 @@ dependencies = [
  "eframe",
  "flate2",
  "ignore",
+ "png",
  "regex",
  "ring",
  "serde",

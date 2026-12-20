@@ -181,6 +181,8 @@ impl EditorApp {
             .or_else(|| self.file.as_deref().and_then(|path| path.file_name()))
             .map(|name| format!("{} - Nova", name.to_string_lossy()))
             .unwrap_or_else(|| "Nova".to_owned());
+        self.ensure_logo_texture(ctx);
+        let logo = self.logo_texture.as_ref().map(egui::TextureHandle::id);
         egui::Panel::top("custom-titlebar")
             .exact_size(34.0)
             .min_size(34.0)
@@ -226,14 +228,19 @@ impl EditorApp {
                             }
                         }
                     }
+                    let logo_rect = egui::Rect::from_center_size(
+                        egui::Pos2::new(rect.left() + 73.0, center_y),
+                        egui::Vec2::splat(20.0),
+                    );
+                    crate::branding::paint_logo(ui.painter(), logo, logo_rect);
                     ui.painter().text(
-                        egui::Pos2::new(rect.left() + 78.0, center_y),
+                        egui::Pos2::new(rect.left() + 89.0, center_y),
                         egui::Align2::LEFT_CENTER,
                         &title,
                         egui::FontId::proportional(12.5),
                         palette.muted,
                     );
-                    drag_left = rect.left() + 72.0;
+                    drag_left = rect.left() + 62.0;
                     drag_right = rect.right() - 8.0;
                 } else {
                     let buttons = [
@@ -276,8 +283,13 @@ impl EditorApp {
                             }
                         }
                     }
+                    let logo_rect = egui::Rect::from_center_size(
+                        egui::Pos2::new(rect.left() + 18.0, center_y),
+                        egui::Vec2::splat(20.0),
+                    );
+                    crate::branding::paint_logo(ui.painter(), logo, logo_rect);
                     ui.painter().text(
-                        egui::Pos2::new(rect.left() + 12.0, center_y),
+                        egui::Pos2::new(rect.left() + 34.0, center_y),
                         egui::Align2::LEFT_CENTER,
                         &title,
                         egui::FontId::proportional(12.5),
@@ -517,6 +529,7 @@ impl EditorApp {
 
     pub(super) fn show_ui(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
         let ctx = ctx.clone();
+        self.ensure_logo_texture(&ctx);
         self.sync_language_view_settings();
         self.flush_lsp_document_sync();
         self.poll_ai_chat();
@@ -840,6 +853,7 @@ impl EditorApp {
         {
             self.show_native_menu_bar(root_ui, &ctx);
         }
+        let logo = self.logo_texture.as_ref().map(egui::TextureHandle::id);
         egui::Panel::top("topbar")
             .default_size(46.0)
             .min_size(46.0)
@@ -853,27 +867,29 @@ impl EditorApp {
                     ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
                     ui.add_space(10.0);
                     let (logo_rect, _) = ui.allocate_exact_size(
-                        egui::Vec2::splat(26.0),
+                        egui::Vec2::splat(28.0),
                         egui::Sense::hover(),
                     );
-                    ui.painter().rect_filled(
-                        logo_rect,
-                        egui::CornerRadius::same(7),
-                        topbar_alpha(self.palette.accent, 36),
-                    );
-                    ui.painter().rect_stroke(
-                        logo_rect,
-                        egui::CornerRadius::same(7),
-                        egui::Stroke::new(1.0, topbar_alpha(self.palette.accent, 110)),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        logo_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "N",
-                        egui::FontId::proportional(14.5),
-                        self.palette.accent,
-                    );
+                    if !crate::branding::paint_logo(ui.painter(), logo, logo_rect) {
+                        ui.painter().rect_filled(
+                            logo_rect,
+                            egui::CornerRadius::same(7),
+                            topbar_alpha(self.palette.accent, 36),
+                        );
+                        ui.painter().rect_stroke(
+                            logo_rect,
+                            egui::CornerRadius::same(7),
+                            egui::Stroke::new(1.0, topbar_alpha(self.palette.accent, 110)),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            logo_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "N",
+                            egui::FontId::proportional(14.5),
+                            self.palette.accent,
+                        );
+                    }
                     if window_width >= 820.0 {
                         ui.label(
                             RichText::new("NOVA")
