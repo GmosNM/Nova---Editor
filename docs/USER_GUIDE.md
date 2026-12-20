@@ -175,10 +175,16 @@ control. Install the server you need and ensure it is on `PATH`, then open a
 folder/file and check the LSP status panel for setup guidance and status.
 Features include completion, hover, signature help, diagnostics, formatting,
 code actions/quick fixes, rename preview, references, definitions, and
-document/workspace symbols. Diagnostics also appear as clickable
-`path:line:column` links in the terminal; optional auto-fix proposals open AI
-chat with a reviewable change. LSP server-specific initialization options can
-be configured via `lsp.server_settings` in settings.
+document/workspace symbols. Semantic tokens, code lenses, folding ranges, and
+document links from the server render in the editor (toggle them under
+**Settings > Language servers > Document features**; use **Language: Open
+document link at cursor** or Ctrl+Click and **Language: Run code lens at
+cursor**). Concurrent extension-configured servers per language are merged
+with capability union, merged diagnostics, and preferred-server routing.
+Diagnostics also appear as clickable `path:line:column` links in the terminal;
+optional auto-fix proposals open AI chat with a reviewable change. LSP
+server-specific initialization options can be configured via
+`lsp.server_settings` in settings.
 
 ## Git
 
@@ -276,9 +282,13 @@ Open **Settings > AI**, choose the provider, configure the CLI command if
 needed, sign in with the CLI, and save. Nova does not store provider API keys.
 AI responses stream into chat; proposed file edits are shown as reviewable
 diffs and applied only after approval, with stale-file and conflict checks.
-Workspace trust gates AI commands/edits, and prompts/context are workspace
-scoped with optional secret redaction and excluded paths. Local
-OpenAI-compatible endpoints are available as an advanced configuration option.
+Chat threads can be searched, renamed, deleted, and exported; prompt templates
+and optional per-workspace memory are available, along with opt-in inline
+ghost-text completion, staged-diff AI commit message generation, per-hunk
+review, and an action audit log. Workspace trust gates AI commands/edits, and
+prompts/context are workspace scoped with optional secret redaction and
+excluded paths. Local OpenAI-compatible endpoints are available as an advanced
+configuration option.
 
 ## Extensions and customization
 
@@ -308,14 +318,18 @@ Nova extension verify <dir> [--trusted-keys <file>]
 
 ### Themes, icons, and settings UI
 
-Settings sections include Editor, Appearance, UI & Icons, Languages,
-Keybindings, Terminal, Git, AI, Release/Updates, and Advanced. Settings can be
-searched, imported, and exported. Theme options include Dark, Light, High
-contrast, extension themes, and token-level color overrides; theme-only
-JSON import/export uses `nova-theme.json` (`nova-theme/v1`). Language overrides
-are keyed by extension (for example `py`, `rs`) or `*` and control tab size,
-wrap, rulers, formatter (`lsp`, `extension`, `none`, or an extension id),
-diagnostics, and format-on-save.
+Settings sections include General, Appearance, Typography, Keys, AI, Language
+servers, Workspace, Terminal, Files & safety, UI & icons, Languages,
+Accessibility, and Diagnostics & updates. Settings can be searched, imported,
+and exported. Theme options include Dark, Light, High contrast, extension
+themes, and token-level color overrides; theme-only JSON import/export uses
+`nova-theme.json` (`nova-theme/v1`). Language overrides are keyed by extension
+(for example `py`, `rs`) or `*` and control tab size, wrap, rulers, formatter
+(`lsp`, `extension`, `none`, or an extension id), diagnostics, and
+format-on-save.
+
+Extension menu `when` clauses are not evaluated in 1.0, and extension HTTP
+allowlists currently permit plain HTTP to declared hosts (prefer HTTPS hosts).
 
 Keybindings include per-command chords and context scopes, conflict
 detection, reset-to-default, and per-command reset.
@@ -328,7 +342,10 @@ detection, reset-to-default, and per-command reset.
 - High-contrast theme, color-blind-safe diagnostic palettes, 75–200% UI scale,
   and reduced-motion controls.
 - Built-in locales: English, Spanish, French, German, Portuguese (Brazil), and
-  Arabic, plus optional `<data dir>/locales/<locale>.json` overrides.
+  Arabic, plus optional `<data dir>/locales/<locale>.json` overrides. Built-in
+  catalogs cover the Settings shell, section titles/subtitles, accessibility
+  and release controls, document-feature controls, and selected command labels;
+  remaining strings fall back to English or your locale overlay.
 - RTL locales mirror the main shell and Settings navigation; the code editor,
   terminal output, Markdown preview, Explorer rows, and most dialogs remain
   LTR in 1.0 because egui does not shape bidirectional text. See

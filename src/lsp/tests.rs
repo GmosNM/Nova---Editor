@@ -2055,6 +2055,9 @@ fn concurrent_multi_server_lsp_unions_capabilities_merges_diagnostics_and_routes
             && diagnostic.code().as_deref() == Some("SEC1")
     }));
     assert_eq!(client.diagnostics_for_path(&file).len(), 2);
+    let aliased_file = directory.join(".").join("main.multi");
+    let aliased_root = directory.join(".");
+    assert_eq!(client.diagnostics_for_path(&aliased_file).len(), 2);
     assert_eq!(
         client.status_diagnostic_counts(std::slice::from_ref(&directory), Some(&file)),
         DiagnosticCounts {
@@ -2064,6 +2067,15 @@ fn concurrent_multi_server_lsp_unions_capabilities_merges_diagnostics_and_routes
         }
     );
     assert_eq!(client.workspace_diagnostic_count(&directory), 2);
+    assert_eq!(
+        client.status_diagnostic_counts(std::slice::from_ref(&aliased_root), Some(&aliased_file)),
+        DiagnosticCounts {
+            errors: 1,
+            warnings: 1,
+            ..DiagnosticCounts::default()
+        }
+    );
+    assert_eq!(client.workspace_diagnostic_count(&aliased_root), 2);
 
     client.clear_hover();
     client.request_hover(Position {

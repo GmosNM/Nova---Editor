@@ -12,9 +12,10 @@ impl EditorApp {
         {
             return cache.lines.clone();
         }
+        let active_folds = self.active_folds();
         let lines = if self.large_document_mode
             && !self.word_wrap
-            && self.function_folds.is_empty()
+            && active_folds.is_empty()
             && self.folded_functions.is_empty()
         {
             WrappedLines::Virtual {
@@ -27,7 +28,7 @@ impl EditorApp {
                 .floor() as usize;
             let mut wrapped = Vec::new();
             let mut hidden_until = None;
-            let mut folds = self.function_folds.iter().peekable();
+            let mut folds = active_folds.iter().peekable();
             for (row, line) in self.lines.iter().enumerate() {
                 while folds.peek().is_some_and(|fold| fold.start < row) {
                     folds.next();
@@ -118,7 +119,7 @@ impl EditorApp {
             .selection_anchor
             .map_or(self.row, |anchor| anchor.row.max(self.row));
         let hidden: Vec<usize> = self
-            .function_folds
+            .active_folds()
             .iter()
             .filter(|fold| fold.start < end && start <= fold.end)
             .map(|fold| fold.start)
@@ -134,7 +135,7 @@ impl EditorApp {
 
     pub(super) fn toggle_function_fold(&mut self, row: usize) -> bool {
         let Some(fold) = self
-            .function_folds
+            .active_folds()
             .iter()
             .find(|fold| fold.start == row)
             .copied()
@@ -210,7 +211,7 @@ impl EditorApp {
             .wrapped_segment(wrapped, scroll_row.min(wrapped.len() - 1))
             .row;
         let mut rows: Vec<usize> = self
-            .function_folds
+            .active_folds()
             .iter()
             .filter(|fold| fold.start < top_row && top_row <= fold.end)
             .map(|fold| fold.start)

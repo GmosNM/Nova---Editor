@@ -80,7 +80,7 @@ Automated reference: `settings_migration_keybindings_validation_and_conflicts`, 
 4. Switch themes: Dark, Light, HighContrast. Expected: palette updates globally; token-level color overrides apply and invalid `#RRGGBB` values are rejected.
 5. Set font fallbacks to comma-separated names, enable/disable ligatures, set a per-language font size, and change line height. Expected: the editor updates and malformed inputs are validated.
 6. In Keys, bind a command to a chord such as `Ctrl+K Ctrl+S`, create a conflict with another command, and reset individual bindings and all bindings. Expected: conflicts are listed per normalized binding and reset restores defaults.
-7. Launch with a settings file from each historical `settings_version` 0–3 (or use exported older configs), open Settings, and save. Expected: settings migrate to `CURRENT_SETTINGS_VERSION` (4), legacy uppercase language keys normalize, missing defaults fill in, invalid scale/locale values clamp, and a second save is stable. Automated reference: `settings_migration_handles_every_historical_version`.
+7. Launch with a settings file from each historical `settings_version` 0–4 (or use exported older configs), open Settings, and save. Expected: settings migrate to `CURRENT_SETTINGS_VERSION` (5), legacy uppercase language keys normalize, legacy keybinding overrides consolidate into named fields, missing defaults fill in, invalid scale/locale values clamp, and a second save is stable. Automated reference: `settings_migration_handles_every_historical_version`.
 
 ## 9. Editing engine visual checks
 

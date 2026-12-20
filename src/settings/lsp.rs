@@ -39,7 +39,7 @@ impl TypeCheckingMode {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct LspConfig {
     pub type_checking_mode: TypeCheckingMode,
@@ -49,6 +49,36 @@ pub struct LspConfig {
     pub format_on_paste: bool,
     pub diagnostics_ignored: Vec<String>,
     pub approved_server_installs: Vec<String>,
+    #[serde(default = "default_true")]
+    pub semantic_tokens: bool,
+    #[serde(default = "default_true")]
+    pub code_lens: bool,
+    #[serde(default = "default_true")]
+    pub folding_ranges: bool,
+    #[serde(default = "default_true")]
+    pub document_links: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for LspConfig {
+    fn default() -> Self {
+        Self {
+            type_checking_mode: TypeCheckingMode::default(),
+            extra_paths: String::new(),
+            server_settings: String::new(),
+            format_on_type: false,
+            format_on_paste: false,
+            diagnostics_ignored: Vec::new(),
+            approved_server_installs: Vec::new(),
+            semantic_tokens: true,
+            code_lens: true,
+            folding_ranges: true,
+            document_links: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]

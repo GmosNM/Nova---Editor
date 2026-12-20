@@ -378,7 +378,7 @@ The 0.1 foundation included:
 per-machine MSI packaging, portable ZIP, stable/beta signed updater with
 rollback and manual checks, shell integration/jump list/Open with Nova, CLI
 and single-instance forwarding, crash reporter/diagnostics/logging,
-accessibility and localization controls, startup/typing benchmarks, worker
+accessibility and localization controls, enforced startup/typing/large-file/memory/idle/Git benchmarks, worker
 threads with cancellation, multi-hour soak suite, file-system hardening,
 workspace trust/allowlists, extension and update signature verification,
 SBOM/dependency audit, and CI/release workflows. See `docs/` for audit notes;
@@ -440,24 +440,32 @@ bidirectional text shaping (see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)).
 **Status:** `Cargo.toml` is set to `1.0.0-rc.3`; unsigned prerelease
 `v1.0.0-rc.3` was published from `1bd5deb` (including `d5179cb` multi-server LSP
 and Git benchmark work plus `416443c` GitHub Releases API rate-limit feed
-fallback). Push CI run `50684870039` on `1bd5deb` is in progress at check time;
-signed Release workflow run `50684873541` failed at `Prepare signing material`
-because signing secrets are unset. Release workflows and local release
-tooling are ready; migrations and documentation are complete locally (see
+fallback). Push CI run `50685262554` on `467b39c` succeeded in the Dependency
+audit and Startup/typing/Git/SBOM jobs but failed the Tests and soak smoke job
+at the multi-server LSP `diagnostics_for_path` assertion because a CI temp-path
+alias/canonicalization mismatch left the stored diagnostic path unmatched;
+path matching and root containment now canonicalize and normalize extended
+prefixes, with an aliased-path regression assertion. Signed Release workflow
+run `50684873541` failed at `Prepare signing material` because signing secrets
+are unset. Release workflows and local release tooling are ready; migrations
+and documentation are complete locally (see
 [docs/MIGRATIONS.md](docs/MIGRATIONS.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
 [docs/TUTORIALS.md](docs/TUTORIALS.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md),
 [docs/FAQ.md](docs/FAQ.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md), and [CONTRIBUTING.md](CONTRIBUTING.md)).
-The two local 1.0 definition-of-done gaps from the rc audit are now closed and
-included in rc.3: concurrent multi-server LSP support (capability union, merged
-diagnostics, request routing, preferred-server priority, broadcast sync, and
-fixture tests) and a published Git operation latency benchmark/target (CI
-release job plus `docs/QUALITY_GATES.md` and `BENCHMARKS.md`). Remaining
-rc/stable work is tracked with evidence fields in
-[docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md): tagged build with signing secrets,
-clean-machine install/upgrade/uninstall runs, upgrades from every prior
-published release, updater rollback test, community beta/rc soak and triage,
-and final performance, accessibility, and security sign-off.
+Local rc follow-up gaps are closed: concurrent multi-server LSP support
+(capability union, merged diagnostics, request routing, preferred-server
+priority, broadcast sync, fixture tests) plus LSP document-feature UI (semantic
+tokens, code lenses, folding ranges, document links with settings, commands,
+rendering, and tests), catalog localization coverage with key-parity/duplicate/
+empty-value tests, enforced typing/large-file/memory/idle benchmark budgets
+and CI memory steps, and documentation consistency; the follow-up push CI run
+is pending. Remaining rc/stable work
+is tracked with evidence fields in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md):
+tagged build with signing secrets, clean-machine install/upgrade/uninstall
+runs, upgrades from every prior published release, updater rollback test,
+community beta/rc soak and triage, and final performance, accessibility, and
+security sign-off.
 
 ### 1.0.0-rc
 
@@ -473,15 +481,15 @@ and final performance, accessibility, and security sign-off.
 Nova 1.0 ships when all of the following are true:
 
 - **Stable editing core:** no known data-loss bugs; undo, files, encodings, sessions, and large files are thoroughly tested.
-- **Reliable language intelligence:** LSP works across supported languages with crash recovery, concurrent multi-server support (implemented and fixture-tested), and complete diagnostics UX.
+- **Reliable language intelligence:** LSP works across supported languages with crash recovery, concurrent multi-server support, complete diagnostics UX, and document features (semantic tokens, code lenses, folding ranges, document links) implemented and fixture-tested.
 - **Complete developer loop:** edit, navigate, search, run tasks, debug, test, inspect Git changes, and use AI assistance without leaving Nova.
 - **Trustworthy AI:** all AI edits are reviewable, cancellable, workspace-scoped, and protected from stale-file application; context redaction and prompt-injection defenses are tested.
 - **Extensible:** a documented sandboxed extension API with themes, languages, commands, and settings contributions.
 - **Safe distribution:** signed installer, verified updates, portable mode, CLI/file associations, crash diagnostics, and clear release notes.
-- **Accessible and themeable:** keyboard-complete workflows, screen-reader labels, high-contrast themes, and localization infrastructure.
-- **Performance under budget:** measured startup, typing, search, Git, and large-file performance meet published targets (Git latency benchmark published in `docs/QUALITY_GATES.md` and enforced by `git_operations_latency_benchmark`).
+- **Accessible and themeable:** keyboard-complete workflows, screen-reader labels, high-contrast themes, and localization infrastructure with built-in catalogs covering the Settings shell, LSP document-feature controls, accessibility/release controls, and selected command labels plus key-parity tests.
+- **Performance under budget:** measured startup, typing, memory/idle, search, Git, and large-file performance meet published targets, enforced by assertions in the four typing/large-file benchmarks, memory/idle benchmarks, and `git_operations_latency_benchmark` (see `docs/QUALITY_GATES.md` and `BENCHMARKS.md`).
 - **Documented and supported:** user documentation, release notes, migration guides, security policy, and issue-reporting workflow are in place.
-- **Quality signal:** automated tests, benchmark tracking, soak testing, and release checklists are consistently green.
+- **Quality signal:** automated tests, enforced benchmark tracking, soak testing, catalog parity checks, and release checklists are consistently green once external gates are recorded.
 
 ## Post-1.0 direction
 

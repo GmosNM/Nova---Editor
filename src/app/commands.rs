@@ -174,6 +174,8 @@ pub(super) enum Action {
     CallHierarchy,
     TypeHierarchy,
     RestartLanguageServer,
+    OpenDocumentLink,
+    RunCodeLens,
     DebugToggleSidebar,
     DebugStartContinue,
     DebugPause,
@@ -372,6 +374,8 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "call_hierarchy", label: "Language: Show call hierarchy", default_shortcut: "", scope: Editor, action: Action::CallHierarchy },
         CommandDef { id: "type_hierarchy", label: "Language: Show type hierarchy", default_shortcut: "", scope: Editor, action: Action::TypeHierarchy },
         CommandDef { id: "restart_language_server", label: "Language: Restart language server", default_shortcut: "", scope: Global, action: Action::RestartLanguageServer },
+        CommandDef { id: "open_document_link", label: "Language: Open document link at cursor", default_shortcut: "", scope: Editor, action: Action::OpenDocumentLink },
+        CommandDef { id: "run_code_lens", label: "Language: Run code lens at cursor", default_shortcut: "", scope: Editor, action: Action::RunCodeLens },
         CommandDef { id: "debug_toggle_sidebar", label: "Debug: Toggle debug sidebar", default_shortcut: "", scope: Global, action: Action::DebugToggleSidebar },
         CommandDef { id: "debug_start_continue", label: "Debug: Start / Continue", default_shortcut: "F5", scope: Global, action: Action::DebugStartContinue },
         CommandDef { id: "debug_pause", label: "Debug: Pause", default_shortcut: "", scope: Global, action: Action::DebugPause },
@@ -1202,6 +1206,8 @@ impl EditorApp {
                     self.request_hierarchy(lsp_state::HierarchyKind::Type);
                 }
                 Action::RestartLanguageServer => self.restart_language_server(),
+                Action::OpenDocumentLink => self.open_document_link_at_cursor(),
+                Action::RunCodeLens => self.run_code_lens_at_cursor(),
                 Action::DebugToggleSidebar => self.debug_toggle_sidebar(),
                 Action::DebugStartContinue => self.debug_start_or_continue(),
                 Action::DebugPause => self.debug_pause_session(),
@@ -1323,6 +1329,8 @@ impl EditorApp {
                     | Action::References
                     | Action::Definition
                     | Action::DocumentSymbols
+                    | Action::OpenDocumentLink
+                    | Action::RunCodeLens
                     | Action::DuplicateLine
                     | Action::MoveLineUp
                     | Action::MoveLineDown

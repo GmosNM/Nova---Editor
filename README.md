@@ -110,8 +110,9 @@ commands.
   palettes, 75–200% UI scaling, reduced-motion toggles, built-in translations
   for English, Spanish, French, German, Portuguese (Brazil), and Arabic with
   user locale overlays. See [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md).
-- **Quality:** CI runs tests, short soak smoke, `cargo audit`, startup and
-  typing benchmarks, and SBOM validation. See [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md),
+- **Quality:** CI runs locked checks, the full test suite, short soak smoke,
+  `cargo audit`, startup, enforced typing/large-file/memory/idle, and Git
+  benchmarks, and SBOM validation. See [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md),
   [docs/DEPENDENCY_AUDIT.md](docs/DEPENDENCY_AUDIT.md), and
   [BENCHMARKS.md](BENCHMARKS.md).
 

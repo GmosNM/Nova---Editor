@@ -75,9 +75,8 @@ use protocol::*;
 use python::PythonEnvironment;
 pub use python::{detect_python_environments, resolve_python_environment};
 use server::*;
-#[cfg(test)]
 use uri::normalize_windows_extended_path;
-pub(crate) use uri::{path_to_uri, path_to_uri_lexical};
+pub(crate) use uri::path_to_uri;
 pub use uri::uri_to_path;
 use uri::{canonical_uri, same_uri};
 

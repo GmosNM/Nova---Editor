@@ -1639,3 +1639,182 @@ fn server_actions_require_an_active_language_server() {
     drop(editor);
     cleanup(&base);
 }
+
+#[test]
+fn document_features_render_fold_and_execute_commands() {
+    let env = fixture_env("fixture-document-features");
+    let mut editor = fixture_editor(&env);
+    wait_editor_lsp(&mut editor, "fixture document features", |editor| {
+        editor.lsp.semantic_tokens().len() == 3
+            && editor.lsp.code_lenses().len() == 1
+            && editor.lsp.folding_ranges().len() == 1
+            && editor.lsp.document_links().len() == 1
+            && editor
+                .active_folds()
+                .iter()
+                .any(|fold| fold.start == 0 && fold.end == 1)
+    });
+
+    let colors = editor
+        .semantic_colors_for_row(0)
+        .expect("semantic tokens should color the first fixture line");
+    assert_eq!(colors[3], Some(editor.palette.keyword));
+    assert_eq!(colors[4], Some(editor.palette.keyword));
+    assert_eq!(colors[7], Some(editor.palette.accent));
+    assert_eq!(colors[2], None);
+    assert_eq!(colors[5], None);
+    let colors = editor
+        .semantic_colors_for_row(1)
+        .expect("semantic tokens should color the second fixture line");
+    assert_eq!(colors[0], Some(editor.palette.text));
+
+    let link = editor
+        .document_link_at(pos(0, 0))
+        .expect("document link at start of first line");
+    assert_eq!(link.target.as_deref(), Some("https://example.com/fixture"));
+    assert!(editor.document_link_at(pos(0, 1)).is_some());
+    assert!(editor.document_link_at(pos(0, 2)).is_none());
+    assert_eq!(editor.document_links_on_row(0).len(), 1);
+    assert!(editor.document_links_on_row(1).is_empty());
+
+    let lenses = editor.code_lens_items_on_row(0);
+    assert_eq!(lenses.len(), 1);
+    assert_eq!(lenses[0].title, "1 reference");
+    assert_eq!(
+        lenses[0].command.as_ref().map(|(command, _)| command.as_str()),
+        Some("fixture.run")
+    );
+    editor.mode = Mode::Insert;
+    editor.selection_anchor = None;
+    editor.row = 0;
+    editor.col = 0;
+    editor.run_code_lens_at_cursor();
+    assert_eq!(editor.status, "Running code lens: 1 reference");
+    wait_editor_lsp(&mut editor, "fixture execute command", |editor| {
+        editor.status == "Language server command executed"
+    });
+    assert!(transcript_messages(&env.log).iter().any(|message| {
+        message["method"] == "workspace/executeCommand"
+            && message["params"]["command"] == "fixture.run"
+    }));
+
+    editor.lsp_tools.language_status_open = true;
+    let texts = render_window(&mut editor, |editor, ctx| editor.show_language_status(ctx));
+    editor.lsp_tools.language_status_open = false;
+    assert!(
+        texts.contains(
+            "Document features: 3 semantic tokens · 1 code lenses · 1 folding ranges · 1 document links"
+        ),
+        "missing document feature counts\n{texts}"
+    );
+    let ctx = egui::Context::default();
+    let raw_input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw_input.clone(), |ui| editor.show_editor(ui, &ctx));
+    output.textures_delta.clear();
+    output = ctx.run_ui(raw_input, |ui| editor.show_editor(ui, &ctx));
+    output.textures_delta.clear();
+    let texts = painted_texts(&output).join("\n");
+    assert!(texts.contains("1 reference"), "code lens not painted\n{texts}");
+
+    let width = 900.0;
+    let wrapped = editor.wrapped_lines(width);
+    assert!(
+        wrapped
+            .materialized()
+            .is_some_and(|lines| lines.iter().any(|line| line.row == 1))
+    );
+    assert!(editor.toggle_function_fold(0));
+    let wrapped = editor.wrapped_lines(width);
+    assert!(
+        wrapped
+            .materialized()
+            .is_some_and(|lines| lines.iter().all(|line| line.row != 1)),
+        "LSP folding range should hide collapsed lines"
+    );
+    assert!(editor.toggle_function_fold(0));
+    let wrapped = editor.wrapped_lines(width);
+    assert!(
+        wrapped
+            .materialized()
+            .is_some_and(|lines| lines.iter().any(|line| line.row == 1))
+    );
+
+    let target = env.root.join("linked.rs");
+    fs::write(&target, "alpha\nbeta\ngamma\n").unwrap();
+    editor.open_document_link(&lsp::DocumentLinkItem {
+        start: LspPosition { line: 2, character: 0 },
+        end: LspPosition { line: 2, character: 3 },
+        target: Some("linked.rs#L2".to_owned()),
+        tooltip: None,
+    });
+    assert!(
+        editor
+            .file
+            .as_deref()
+            .is_some_and(|path| crate::debug::same_path(path, &canonical(&target)))
+    );
+    assert_eq!(editor.row, 1);
+    assert_eq!(editor.status, format!("Opened link {}:2", canonical(&target).display()));
+
+    editor.open_document_link(&lsp::DocumentLinkItem {
+        start: LspPosition { line: 0, character: 0 },
+        end: LspPosition { line: 0, character: 1 },
+        target: Some("missing-file.rs".to_owned()),
+        tooltip: None,
+    });
+    assert!(editor.status.starts_with("Document link target not found:"));
+
+    editor.config.lsp.semantic_tokens = false;
+    editor.config.lsp.code_lens = false;
+    editor.config.lsp.document_links = false;
+    editor.config.lsp.folding_ranges = false;
+    editor.sync_lsp_folding_state();
+    assert!(editor.semantic_colors_for_row(0).is_none());
+    assert!(editor.code_lens_items_on_row(0).is_empty());
+    assert!(editor.document_links_on_row(0).is_empty());
+    assert!(editor.lsp_function_folds.is_empty());
+    drop(editor);
+    cleanup(&env.base);
+}
+
+#[test]
+fn semantic_token_colors_and_link_fragments_cover_modifiers() {
+    let mut token = lsp::SemanticToken {
+        line: 0,
+        start: 0,
+        length: 1,
+        token_type: "variable".to_owned(),
+        modifiers: Vec::new(),
+    };
+    let editor = EditorApp::new(None, String::new(), String::new());
+    let palette = editor.palette;
+    assert_eq!(
+        super::lsp_ui::semantic_token_color(&token, &palette),
+        palette.text
+    );
+    token.modifiers.push("readonly".to_owned());
+    assert_eq!(
+        super::lsp_ui::semantic_token_color(&token, &palette),
+        palette.muted
+    );
+    token.token_type = "keyword".to_owned();
+    token.modifiers = vec!["deprecated".to_owned()];
+    assert_eq!(
+        super::lsp_ui::semantic_token_color(&token, &palette),
+        palette.muted
+    );
+    token.token_type = "type".to_owned();
+    token.modifiers.clear();
+    assert_eq!(
+        super::lsp_ui::semantic_token_color(&token, &palette),
+        palette.type_color
+    );
+    assert_eq!(super::lsp_ui::link_fragment_line("L12"), Some(12));
+    assert_eq!(super::lsp_ui::link_fragment_line("l12-L15"), Some(12));
+    assert_eq!(super::lsp_ui::link_fragment_line("12"), Some(12));
+    assert_eq!(super::lsp_ui::link_fragment_line("L0"), None);
+    assert_eq!(super::lsp_ui::link_fragment_line("intro"), None);
+}

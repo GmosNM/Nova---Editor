@@ -14,6 +14,7 @@ mod input;
 mod input_helpers;
 mod layout;
 mod lsp_actions;
+mod lsp_ui;
 mod lsp_diagnostics;
 mod pickers;
 mod render_helpers;
@@ -523,6 +524,7 @@ struct EditorApp {
     split_render_frame: bool,
     split_render_inactive: bool,
     function_folds: Vec<FunctionFold>,
+    lsp_function_folds: Vec<FunctionFold>,
     wrapped_lines_cache: RefCell<Option<WrappedLinesCache>>,
     base_config: EditorConfig,
     workspace_settings: settings::WorkspaceSettings,
@@ -776,6 +778,7 @@ impl EditorApp {
             split_render_frame: false,
             split_render_inactive: false,
             function_folds: Vec::new(),
+            lsp_function_folds: Vec::new(),
             wrapped_lines_cache: RefCell::new(None),
             word_wrap: config.word_wrap,
             cursor_render_pos: None,

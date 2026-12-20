@@ -20,7 +20,8 @@ and final sign-off.
 - Native Windows code editor built with Rust and `eframe`/`egui`, distributed
   as a custom `NovaSetup.exe` installer/uninstaller, per-user and per-machine
   MSI installers, a portable ZIP (`NovaData` beside the executable), and a
-  signed standalone executable/update package. Setup configures install/data/
+  standalone executable/update package (Authenticode-signed in signed release
+  builds; unsigned rc prereleases are checksum-verified only). Setup configures install/data/
   workspace folders, `NOVA_HOME`/`NOVA_DATA_DIR`/`NOVA_WORKSPACE` and extra
   user environment variables, PATH, right-click "Open with Nova" for all files
   and folders, file associations, shortcuts, and automatic updates; the
@@ -33,10 +34,12 @@ and final sign-off.
   snippets, line/case/whitespace tools, Tree-sitter highlighting, Markdown
   preview, large-file mode, atomic saves, external-change detection, local
   history/backups, encoding/line-ending handling, and crash recovery.
-- Language intelligence through external LSP servers: completion, hover,
-  signature help, diagnostics, code actions/quick fixes, rename preview,
-  references, definitions, formatting, and document/workspace symbols, with
-  clickable diagnostics in the terminal and optional AI fix proposals.
+- Language intelligence through external LSP servers, including concurrent
+  multi-server support per language: completion, hover, signature help,
+  diagnostics, code actions/quick fixes, rename preview, references,
+  definitions, formatting, document/workspace symbols, semantic tokens, code
+  lenses, folding ranges, and document links, with clickable diagnostics in
+  the terminal and optional AI fix proposals.
 - Search and navigation: Quick Open (lines/symbols/workspace symbols), Find
   and replace, Find in Files with regex/multiline/selection/globs, persistent
   search editor, cross-file replace preview/apply/undo, and background
@@ -94,7 +97,8 @@ and final sign-off.
   overlay JSON, plus partial RTL shell/Settings mirroring.
 - Release engineering: CI quality gates (locked checks, tests, short soak
   smoke, `cargo audit`, SBOM validation, release build, startup budget
-  benchmark, typing benchmarks), signed Windows release workflow with
+  benchmark, enforced typing/large-file benchmarks, memory/idle checks, and Git
+  operation latency benchmark), signed Windows release workflow with
   Authenticode/update signing secrets, MSI/portable/standalone artifacts,
   CycloneDX SBOM/dependency inventory, provenance attestation, and
   `SHA256SUMS.txt`.
@@ -131,6 +135,13 @@ and final sign-off.
   show a local warning.
 - Not every background worker uses `catch_unwind`; panics are reported and
   affected surfaces fail gracefully (see `docs/QUALITY_GATES.md`).
+- Built-in translation catalogs currently cover the Settings shell, section
+  titles/subtitles, language-server document-feature controls, accessibility/
+  release controls, and selected command labels; untranslated UI strings fall
+  back to English or user locale overlays.
+- Unsigned prerelease builds (such as `v1.0.0-rc.3`) ship with
+  `SHA256SUMS.txt` checksums but without Authenticode signatures, MSI packages,
+  or signed update manifests until release signing secrets are configured.
 
 ### Release verification
 
@@ -143,8 +154,10 @@ performance/accessibility/security sign-off.
 
 ### Downloads
 
-Release assets are built and signed by the release workflow and verified with
-`SHA256SUMS.txt`:
+Signed release builds are produced by the release workflow and verified with
+`SHA256SUMS.txt`; unsigned prerelease builds publish the subset built without
+signing secrets (for example standalone/setup executables, portable ZIP,
+SBOM/dependency inventory, checksums, and notes) and are checksum-verified only:
 
 - `NovaSetup.exe` (custom installer/uninstaller with user environment,
   workspace, context-menu, and uninstall-feedback configuration)

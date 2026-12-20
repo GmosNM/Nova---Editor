@@ -185,6 +185,27 @@ const ENGLISH: &[(&str, &str)] = &[
     ("settings.restart_update", "Restart to install update"),
     ("settings.register_shell", "Register file associations"),
     ("settings.unregister_shell", "Unregister shell integration"),
+    ("settings.subtitle.general", "Editor behavior, motion, and recovery"),
+    ("settings.subtitle.appearance", "Theme, whitespace, and token colors"),
+    ("settings.subtitle.typography", "Fonts, sizing, and per-language overrides"),
+    ("settings.subtitle.keys", "Shortcuts and command bindings"),
+    ("settings.subtitle.ai", "Provider, command, and sign-in"),
+    ("settings.subtitle.language_servers", "LSP setup, Python, and diagnostics"),
+    ("settings.subtitle.workspace", "Trust, overrides, and workspace files"),
+    ("settings.subtitle.terminal", "Profiles, appearance, search and integration"),
+    ("settings.subtitle.files_safety", "External changes, backups, and large files"),
+    ("settings.subtitle.ui_icons", "Layout, panels, title bar, status bar, themes and file icons"),
+    ("settings.subtitle.languages", "Per-language indentation, wrapping, rulers, formatter and diagnostics"),
+    ("settings.subtitle.accessibility", "Keyboard focus, motion, scaling, contrast, and language"),
+    ("settings.subtitle.release", "Crash reports, diagnostics bundles, updates, and shell integration"),
+    ("settings.lsp.document_features", "Document features"),
+    ("settings.lsp.semantic_tokens", "Semantic tokens"),
+    ("settings.lsp.code_lens", "Code lenses"),
+    ("settings.lsp.folding_ranges", "Folding ranges"),
+    ("settings.lsp.document_links", "Document links"),
+    ("settings.lsp.document_features_hint", "Semantic tokens recolor symbols from the server legend; code lenses and document links are clickable in the editor (Ctrl+Click opens links)."),
+    ("command.open_document_link", "Language: Open document link at cursor"),
+    ("command.run_code_lens", "Language: Run code lens at cursor"),
     ("command.copy_diagnostics", "Help: Copy diagnostics"),
     ("command.export_diagnostics", "Help: Export diagnostics bundle"),
     ("command.check_updates", "Help: Check for updates"),
@@ -205,6 +226,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("settings.section.appearance", "Apariencia"),
     ("settings.section.typography", "Tipografía"),
     ("settings.section.keys", "Atajos"),
+    ("settings.section.ai", "IA"),
     ("settings.section.language_servers", "Servidores de lenguaje"),
     ("settings.section.workspace", "Espacio de trabajo"),
     ("settings.section.terminal", "Terminal"),
@@ -228,6 +250,27 @@ const SPANISH: &[(&str, &str)] = &[
     ("settings.restart_update", "Reiniciar para instalar la actualización"),
     ("settings.register_shell", "Registrar asociaciones de archivos"),
     ("settings.unregister_shell", "Desregistrar integración del sistema"),
+    ("settings.subtitle.general", "Comportamiento del editor, movimiento y recuperación"),
+    ("settings.subtitle.appearance", "Tema, espacios en blanco y colores de tokens"),
+    ("settings.subtitle.typography", "Fuentes, tamaños y ajustes por lenguaje"),
+    ("settings.subtitle.keys", "Atajos y asignaciones de comandos"),
+    ("settings.subtitle.ai", "Proveedor, comando e inicio de sesión"),
+    ("settings.subtitle.language_servers", "Configuración de LSP, Python y diagnóstico"),
+    ("settings.subtitle.workspace", "Confianza, ajustes y archivos del espacio de trabajo"),
+    ("settings.subtitle.terminal", "Perfiles, apariencia, búsqueda e integración"),
+    ("settings.subtitle.files_safety", "Cambios externos, copias de seguridad y archivos grandes"),
+    ("settings.subtitle.ui_icons", "Diseño, paneles, barra de título, barra de estado, temas e iconos de archivos"),
+    ("settings.subtitle.languages", "Sangría, ajuste de línea, reglas, formateador y diagnóstico por lenguaje"),
+    ("settings.subtitle.accessibility", "Foco de teclado, movimiento, escala, contraste e idioma"),
+    ("settings.subtitle.release", "Informes de errores, paquetes de diagnóstico, actualizaciones e integración del sistema"),
+    ("settings.lsp.document_features", "Funciones del documento"),
+    ("settings.lsp.semantic_tokens", "Tokens semánticos"),
+    ("settings.lsp.code_lens", "Lentes de código"),
+    ("settings.lsp.folding_ranges", "Rangos plegables"),
+    ("settings.lsp.document_links", "Enlaces de documento"),
+    ("settings.lsp.document_features_hint", "Los tokens semánticos recolorean símbolos según la leyenda del servidor; las lentes de código y los enlaces de documento son clicables en el editor (Ctrl+Clic abre enlaces)."),
+    ("command.open_document_link", "Lenguaje: Abrir enlace de documento en el cursor"),
+    ("command.run_code_lens", "Lenguaje: Ejecutar lente de código en el cursor"),
     ("command.copy_diagnostics", "Ayuda: Copiar diagnóstico"),
     ("command.export_diagnostics", "Ayuda: Exportar paquete de diagnóstico"),
     ("command.check_updates", "Ayuda: Buscar actualizaciones"),
@@ -248,6 +291,7 @@ const FRENCH: &[(&str, &str)] = &[
     ("settings.section.appearance", "Apparence"),
     ("settings.section.typography", "Typographie"),
     ("settings.section.keys", "Raccourcis"),
+    ("settings.section.ai", "IA"),
     ("settings.section.language_servers", "Serveurs de langage"),
     ("settings.section.workspace", "Espace de travail"),
     ("settings.section.terminal", "Terminal"),
@@ -271,6 +315,27 @@ const FRENCH: &[(&str, &str)] = &[
     ("settings.restart_update", "Redémarrer pour installer la mise à jour"),
     ("settings.register_shell", "Enregistrer les associations de fichiers"),
     ("settings.unregister_shell", "Désinscrire l'intégration système"),
+    ("settings.subtitle.general", "Comportement de l'éditeur, mouvement et récupération"),
+    ("settings.subtitle.appearance", "Thème, espaces blancs et couleurs des jetons"),
+    ("settings.subtitle.typography", "Polices, tailles et remplacements par langage"),
+    ("settings.subtitle.keys", "Raccourcis et affectations de commandes"),
+    ("settings.subtitle.ai", "Fournisseur, commande et connexion"),
+    ("settings.subtitle.language_servers", "Configuration LSP, Python et diagnostics"),
+    ("settings.subtitle.workspace", "Confiance, remplacements et fichiers d'espace de travail"),
+    ("settings.subtitle.terminal", "Profils, apparence, recherche et intégration"),
+    ("settings.subtitle.files_safety", "Modifications externes, sauvegardes et fichiers volumineux"),
+    ("settings.subtitle.ui_icons", "Disposition, panneaux, barre de titre, barre d’état, thèmes et icônes de fichiers"),
+    ("settings.subtitle.languages", "Indentation, retour à la ligne, règles, formateur et diagnostics par langage"),
+    ("settings.subtitle.accessibility", "Focus clavier, mouvement, échelle, contraste et langue"),
+    ("settings.subtitle.release", "Rapports d'erreur, paquets de diagnostic, mises à jour et intégration système"),
+    ("settings.lsp.document_features", "Fonctionnalités du document"),
+    ("settings.lsp.semantic_tokens", "Jetons sémantiques"),
+    ("settings.lsp.code_lens", "Lentilles de code"),
+    ("settings.lsp.folding_ranges", "Plages repliables"),
+    ("settings.lsp.document_links", "Liens de document"),
+    ("settings.lsp.document_features_hint", "Les jetons sémantiques recolorent les symboles selon la légende du serveur ; les lentilles de code et les liens de document sont cliquables dans l'éditeur (Ctrl+Clic ouvre les liens)."),
+    ("command.open_document_link", "Langage : Ouvrir le lien de document au curseur"),
+    ("command.run_code_lens", "Langage : Exécuter la lentille de code au curseur"),
     ("command.copy_diagnostics", "Aide : Copier les diagnostics"),
     ("command.export_diagnostics", "Aide : Exporter le paquet de diagnostics"),
     ("command.check_updates", "Aide : Rechercher des mises à jour"),
@@ -291,6 +356,7 @@ const GERMAN: &[(&str, &str)] = &[
     ("settings.section.appearance", "Darstellung"),
     ("settings.section.typography", "Typografie"),
     ("settings.section.keys", "Tastenkürzel"),
+    ("settings.section.ai", "KI"),
     ("settings.section.language_servers", "Sprachserver"),
     ("settings.section.workspace", "Arbeitsbereich"),
     ("settings.section.terminal", "Terminal"),
@@ -314,6 +380,27 @@ const GERMAN: &[(&str, &str)] = &[
     ("settings.restart_update", "Neu starten, um Update zu installieren"),
     ("settings.register_shell", "Dateizuordnungen registrieren"),
     ("settings.unregister_shell", "Shell-Integration entfernen"),
+    ("settings.subtitle.general", "Editorverhalten, Bewegung und Wiederherstellung"),
+    ("settings.subtitle.appearance", "Design, Leerraum und Token-Farben"),
+    ("settings.subtitle.typography", "Schriftarten, Größen und sprachspezifische Überschreibungen"),
+    ("settings.subtitle.keys", "Tastenkürzel und Befehlszuordnungen"),
+    ("settings.subtitle.ai", "Anbieter, Befehl und Anmeldung"),
+    ("settings.subtitle.language_servers", "LSP-Einrichtung, Python und Diagnose"),
+    ("settings.subtitle.workspace", "Vertrauen, Überschreibungen und Arbeitsbereichsdateien"),
+    ("settings.subtitle.terminal", "Profile, Darstellung, Suche und Integration"),
+    ("settings.subtitle.files_safety", "Externe Änderungen, Sicherungen und große Dateien"),
+    ("settings.subtitle.ui_icons", "Layout, Bereiche, Titelleiste, Statusleiste, Designs und Dateisymbole"),
+    ("settings.subtitle.languages", "Einrückung, Zeilenumbruch, Lineale, Formatierer und Diagnose pro Sprache"),
+    ("settings.subtitle.accessibility", "Tastaturfokus, Bewegung, Skalierung, Kontrast und Sprache"),
+    ("settings.subtitle.release", "Absturzberichte, Diagnosepakete, Updates und Shell-Integration"),
+    ("settings.lsp.document_features", "Dokumentfunktionen"),
+    ("settings.lsp.semantic_tokens", "Semantische Tokens"),
+    ("settings.lsp.code_lens", "Code-Linsen"),
+    ("settings.lsp.folding_ranges", "Faltbereiche"),
+    ("settings.lsp.document_links", "Dokumentlinks"),
+    ("settings.lsp.document_features_hint", "Semantische Tokens färben Symbole gemäß der Serverlegende neu; Code-Linsen und Dokumentlinks sind im Editor anklickbar (Strg+Klick öffnet Links)."),
+    ("command.open_document_link", "Sprache: Dokumentlink am Cursor öffnen"),
+    ("command.run_code_lens", "Sprache: Code-Linse am Cursor ausführen"),
     ("command.copy_diagnostics", "Hilfe: Diagnose kopieren"),
     ("command.export_diagnostics", "Hilfe: Diagnosepaket exportieren"),
     ("command.check_updates", "Hilfe: Nach Updates suchen"),
@@ -334,6 +421,7 @@ const PORTUGUESE: &[(&str, &str)] = &[
     ("settings.section.appearance", "Aparência"),
     ("settings.section.typography", "Tipografia"),
     ("settings.section.keys", "Atalhos"),
+    ("settings.section.ai", "IA"),
     ("settings.section.language_servers", "Servidores de linguagem"),
     ("settings.section.workspace", "Área de trabalho"),
     ("settings.section.terminal", "Terminal"),
@@ -357,6 +445,27 @@ const PORTUGUESE: &[(&str, &str)] = &[
     ("settings.restart_update", "Reiniciar para instalar atualização"),
     ("settings.register_shell", "Registrar associações de arquivos"),
     ("settings.unregister_shell", "Remover integração com o shell"),
+    ("settings.subtitle.general", "Comportamento do editor, movimento e recuperação"),
+    ("settings.subtitle.appearance", "Tema, espaços em branco e cores de tokens"),
+    ("settings.subtitle.typography", "Fontes, tamanhos e substituições por linguagem"),
+    ("settings.subtitle.keys", "Atalhos e associações de comandos"),
+    ("settings.subtitle.ai", "Provedor, comando e login"),
+    ("settings.subtitle.language_servers", "Configuração de LSP, Python e diagnóstico"),
+    ("settings.subtitle.workspace", "Confiança, substituições e arquivos do espaço de trabalho"),
+    ("settings.subtitle.terminal", "Perfis, aparência, pesquisa e integração"),
+    ("settings.subtitle.files_safety", "Alterações externas, backups e arquivos grandes"),
+    ("settings.subtitle.ui_icons", "Layout, painéis, barra de título, barra de status, temas e ícones de arquivos"),
+    ("settings.subtitle.languages", "Recuo, quebra de linha, réguas, formatador e diagnóstico por linguagem"),
+    ("settings.subtitle.accessibility", "Foco de teclado, movimento, escala, contraste e idioma"),
+    ("settings.subtitle.release", "Relatórios de falhas, pacotes de diagnóstico, atualizações e integração com o shell"),
+    ("settings.lsp.document_features", "Recursos do documento"),
+    ("settings.lsp.semantic_tokens", "Tokens semânticos"),
+    ("settings.lsp.code_lens", "Lentes de código"),
+    ("settings.lsp.folding_ranges", "Intervalos dobráveis"),
+    ("settings.lsp.document_links", "Links de documento"),
+    ("settings.lsp.document_features_hint", "Tokens semânticos recoloram símbolos conforme a legenda do servidor; lentes de código e links de documento são clicáveis no editor (Ctrl+Clique abre links)."),
+    ("command.open_document_link", "Linguagem: Abrir link do documento no cursor"),
+    ("command.run_code_lens", "Linguagem: Executar lente de código no cursor"),
     ("command.copy_diagnostics", "Ajuda: Copiar diagnóstico"),
     ("command.export_diagnostics", "Ajuda: Exportar pacote de diagnóstico"),
     ("command.check_updates", "Ajuda: Procurar atualizações"),
@@ -401,6 +510,27 @@ const ARABIC: &[(&str, &str)] = &[
     ("settings.restart_update", "إعادة التشغيل لتثبيت التحديث"),
     ("settings.register_shell", "تسجيل ارتباطات الملفات"),
     ("settings.unregister_shell", "إلغاء تكامل النظام"),
+    ("settings.subtitle.general", "سلوك المحرر والحركة والاستعادة"),
+    ("settings.subtitle.appearance", "السمة والمسافات البيضاء وألوان الرموز"),
+    ("settings.subtitle.typography", "الخطوط والأحجام والتجاوزات حسب اللغة"),
+    ("settings.subtitle.keys", "الاختصارات وتعيينات الأوامر"),
+    ("settings.subtitle.ai", "المزود والأمر وتسجيل الدخول"),
+    ("settings.subtitle.language_servers", "إعداد LSP وPython والتشخيص"),
+    ("settings.subtitle.workspace", "الثقة والتجاوزات وملفات مساحة العمل"),
+    ("settings.subtitle.terminal", "الملفات الشخصية والمظهر والبحث والتكامل"),
+    ("settings.subtitle.files_safety", "التغييرات الخارجية والنسخ الاحتياطية والملفات الكبيرة"),
+    ("settings.subtitle.ui_icons", "التخطيط واللوحات وشريط العنوان وشريط الحالة والسمات وأيقونات الملفات"),
+    ("settings.subtitle.languages", "المسافة البادئة والالتفاف والمساطر والمُنسّق والتشخيص حسب اللغة"),
+    ("settings.subtitle.accessibility", "تركيز لوحة المفاتيح والحركة والتحجيم والتباين واللغة"),
+    ("settings.subtitle.release", "تقارير الأعطال وحزم التشخيص والتحديثات وتكامل النظام"),
+    ("settings.lsp.document_features", "ميزات المستند"),
+    ("settings.lsp.semantic_tokens", "رموز دلالية"),
+    ("settings.lsp.code_lens", "عدسات الكود"),
+    ("settings.lsp.folding_ranges", "نطاقات الطي"),
+    ("settings.lsp.document_links", "روابط المستند"),
+    ("settings.lsp.document_features_hint", "تعيد رموز الدلالة تلوين الرموز وفق وسيلة إيضاح الخادم؛ يمكن النقر على عدسات الكود وروابط المستند في المحرر (Ctrl+النقر يفتح الروابط)."),
+    ("command.open_document_link", "اللغة: فتح رابط المستند عند المؤشر"),
+    ("command.run_code_lens", "اللغة: تشغيل عدسة الكود عند المؤشر"),
     ("command.copy_diagnostics", "مساعدة: نسخ التشخيص"),
     ("command.export_diagnostics", "مساعدة: تصدير حزمة التشخيص"),
     ("command.check_updates", "مساعدة: البحث عن تحديثات"),
@@ -448,8 +578,14 @@ mod tests {
         configure("es", None);
         assert_eq!(t("settings.title"), "Configuración");
         assert_eq!(t("settings.save"), "Guardar ajustes");
+        assert_eq!(t("settings.section.ai"), "IA");
+        assert_eq!(t("settings.lsp.document_features"), "Funciones del documento");
         assert_eq!(t("missing.key"), "missing.key");
         assert_eq!(command_label("copy_diagnostics", "fallback"), "Ayuda: Copiar diagnóstico");
+        assert_eq!(
+            command_label("open_document_link", "fallback"),
+            "Lenguaje: Abrir enlace de documento en el cursor"
+        );
         assert_eq!(command_label("not_translated", "Fallback label"), "Fallback label");
 
         configure("ar", None);
@@ -479,5 +615,50 @@ mod tests {
         assert_eq!(t("settings.save"), "Guardar ajustes");
         let _ = std::fs::remove_dir_all(&dir);
         configure("en", None);
+    }
+
+    #[test]
+    fn catalogs_share_keys_without_duplicates_or_empty_values() {
+        let _guard = lock();
+        configure("en", None);
+        let catalogs: [(&str, &[(&str, &str)]); 6] = [
+            ("en", ENGLISH),
+            ("es", SPANISH),
+            ("fr", FRENCH),
+            ("de", GERMAN),
+            ("pt", PORTUGUESE),
+            ("ar", ARABIC),
+        ];
+        let english: std::collections::HashSet<&str> =
+            ENGLISH.iter().map(|(key, _)| *key).collect();
+        assert_eq!(english.len(), ENGLISH.len(), "duplicate keys in English catalog");
+        for (locale, entries) in catalogs {
+            let mut seen = std::collections::HashSet::new();
+            for (key, value) in entries {
+                assert!(
+                    !key.is_empty() && !value.is_empty(),
+                    "empty key/value in {locale} catalog"
+                );
+                assert!(seen.insert(*key), "duplicate key {key} in {locale} catalog");
+            }
+            let keys: std::collections::HashSet<&str> =
+                entries.iter().map(|(key, _)| *key).collect();
+            let missing: Vec<&str> = english.difference(&keys).copied().collect();
+            let extra: Vec<&str> = keys.difference(&english).copied().collect();
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "{locale} catalog mismatch: missing={missing:?} extra={extra:?}"
+            );
+        }
+        for locale in ["es", "fr", "de", "pt-BR", "ar"] {
+            let translated = builtin_catalog(locale);
+            for (key, _) in ENGLISH {
+                assert!(
+                    translated.get(*key).is_some_and(|value| !value.is_empty()),
+                    "{locale} missing translation for {key}"
+                );
+            }
+        }
+        assert_eq!(command_label("run_code_lens", "fallback"), "Language: Run code lens at cursor");
     }
 }

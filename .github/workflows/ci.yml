@@ -58,7 +58,7 @@ jobs:
         run: cargo audit
 
   performance:
-    name: Startup, typing, Git, and SBOM validation
+    name: Startup, typing, memory, Git, and SBOM validation
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -137,7 +137,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { $output | Write-Host; exit $LASTEXITCODE }
           $output += cargo test --locked --release split_file_typing_benchmark -- --ignored --nocapture --test-threads=1 2>&1
           if ($LASTEXITCODE -ne 0) { $output | Write-Host; exit $LASTEXITCODE }
+          $output += cargo test --locked --release large_file_typing_and_project_search -- --ignored --nocapture --test-threads=1 2>&1
+          if ($LASTEXITCODE -ne 0) { $output | Write-Host; exit $LASTEXITCODE }
+          $output += cargo test --locked --release hundred_mb_large_file_typing_budget -- --ignored --nocapture --test-threads=1 2>&1
+          if ($LASTEXITCODE -ne 0) { $output | Write-Host; exit $LASTEXITCODE }
           $output | Tee-Object -FilePath dist/typing-benchmark.txt | Write-Host
+
+      - name: Memory and idle benchmarks
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $output = @()
+          $output += cargo test --locked --release ui_memory_profile_benchmark -- --ignored --nocapture --test-threads=1 2>&1
+          if ($LASTEXITCODE -ne 0) { $output | Write-Host; exit $LASTEXITCODE }
+          $output += cargo test --locked --release idle_cpu_and_memory_leak_benchmark -- --ignored --nocapture --test-threads=1 2>&1
+          if ($LASTEXITCODE -ne 0) { $output | Write-Host; exit $LASTEXITCODE }
+          $output | Tee-Object -FilePath dist/memory-benchmark.txt | Write-Host
 
       - name: Git benchmarks
         shell: pwsh
@@ -156,6 +171,7 @@ jobs:
             dist/startup-benchmark.json
             dist/startup-benchmark.md
             dist/typing-benchmark.txt
+            dist/memory-benchmark.txt
             dist/git-benchmark.txt
             dist/Nova-sbom.cdx.json
             dist/Nova-dependencies.json

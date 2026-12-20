@@ -12,9 +12,13 @@ dispatch:
 2. `cargo test --locked -- --test-threads=1`
 3. Short soak smoke: `NOVA_SOAK_SECONDS=8 NOVA_SOAK_ITERATIONS=1 cargo test --locked soak_ -- --ignored --nocapture --test-threads=1`
 4. `cargo audit` on the locked dependency graph
-5. SBOM/inventory validation, release build, startup benchmark, the
-   ten-thousand-line and split-file typing benchmarks, and the Git operation
-   latency benchmark
+5. SBOM/inventory validation, release build, startup benchmark, four enforced
+   typing/large-file benchmarks (`ten_thousand_line_typing_budget`,
+   `split_file_typing_benchmark`, `large_file_typing_and_project_search`,
+   `hundred_mb_large_file_typing_budget`), memory/idle checks
+   (`ui_memory_profile_benchmark`, `idle_cpu_and_memory_leak_benchmark`), and
+   the Git operation latency benchmark; reports are uploaded as
+   `performance-benchmarks` artifacts.
 
 A release additionally runs the full test suite, produces signed artifacts and
 signed update manifests, verifies signatures, and requires all signing
@@ -46,9 +50,10 @@ journeys, including:
   redaction, diagnostics bundle export, log rotation/redaction, updater
   signing/staging/rollback, CLI/single-instance behavior, portable paths, and
   shell integration helpers.
-- Accessibility/i18n: locales, RTL detection and partial shell/Settings layout
-  mirroring, high-contrast palette, reduced-motion behavior, and settings
-  scale/locale sanitization.
+- Accessibility/i18n: locales, catalog key-parity/duplicate/missing-value
+  checks, RTL detection and partial shell/Settings layout mirroring,
+  high-contrast palette, reduced-motion behavior, and settings scale/locale
+  sanitization.
 
 Terminal auto-runs are **N/A** for 1.0: Nova has no project-file or startup
 hook that executes terminal commands on open; terminal sessions are
@@ -77,21 +82,26 @@ are in [ACCESSIBILITY.md](ACCESSIBILITY.md). The release checklist is in
   executable, running the benchmark with `GALLIUM_DRIVER=llvmpipe`; shipped
   release artifacts are unaffected. If Nova exits early, the script reports
   the exit code, startup log tail, and stderr.
-- **Typing:** ten-thousand-line typing median must stay well under 16.7 ms
-  (60 fps), and large-file mode typing median under 16.7 ms. Benchmarks are
-  `ten_thousand_line_typing_budget`, `split_file_typing_benchmark`,
-  `large_file_typing_and_project_search`, and
-  `hundred_mb_large_file_typing_budget`. See [BENCHMARKS.md](../BENCHMARKS.md).
+- **Typing:** ten-thousand-line, split-pane, 50,000-line large-file, and
+  100 MiB large-file-mode typing benchmarks assert a median of at most 16.7 ms
+  (60 fps) before passing. Benchmarks are `ten_thousand_line_typing_budget`,
+  `split_file_typing_benchmark`, `large_file_typing_and_project_search`, and
+  `hundred_mb_large_file_typing_budget`; CI runs all four in release mode and
+  writes `dist/typing-benchmark.txt`. See [BENCHMARKS.md](../BENCHMARKS.md).
 - **Git:** `git_operations_latency_benchmark` (ignored; run in CI's release
-  performance job) creates a disposable repository and measures published
+  performance job) creates a disposable repository and asserts published
   median budgets: `git status` ≤ 400 ms, unstaged/staged `git diff` ≤ 400 ms
   each, `git add` stage ≤ 250 ms, `git commit` ≤ 300 ms, 100-entry history
   graph ≤ 400 ms, and a full edit → status → diff → stage → commit → history
   cycle ≤ 1500 ms. Results are written to `dist/git-benchmark.txt`.
-- **Memory/leaks:** `ui_memory_profile_benchmark` and
-  `idle_cpu_and_memory_leak_benchmark` inspect RSS/private bytes, handle
-  counts, idle CPU, and tab-lifecycle batches. Soak tests sample memory after
-  warmup and fail on excessive private-byte growth.
+- **Memory/leaks:** `ui_memory_profile_benchmark` asserts workspace RSS and
+  private-byte growth stay within 512 MB over the base process; both growth
+  checks use the same 512 MB budget. `idle_cpu_and_memory_leak_benchmark`
+  asserts idle process CPU and frame work each stay at or below 5%, idle handle
+  growth ≤ 16, and the final tab-lifecycle batch's private-byte growth ≤ 64 MB
+  and handle growth ≤ 16. CI runs both in release mode and writes
+  `dist/memory-benchmark.txt`. Soak tests sample memory after warmup and fail
+  on excessive private-byte growth (>512 MB).
 
 Run the startup benchmark:
 

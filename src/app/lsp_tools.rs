@@ -339,6 +339,7 @@ impl EditorApp {
     }
 
     pub(super) fn poll_lsp_tools(&mut self) {
+        self.sync_lsp_folding_state();
         if let Some(outward) = self.lsp_tools.selection_pending {
             let ranges = self.lsp.selection_ranges().to_vec();
             if !ranges.is_empty() {
@@ -814,6 +815,12 @@ impl EditorApp {
         let recovery_attempts = self.lsp.recovery_attempts();
         let capabilities = self.lsp.capabilities().clone();
         let capability_labels = lsp::server_capability_labels(&capabilities);
+        let feature_counts = (
+            self.lsp.semantic_tokens().len(),
+            self.lsp.code_lenses().len(),
+            self.lsp.folding_ranges().len(),
+            self.lsp.document_links().len(),
+        );
         let folders = self.workspace.roots().to_vec();
         let symbol_cache = self.lsp.workspace_symbol_cache_len();
         let logs = self.lsp.server_logs().to_vec();
@@ -924,6 +931,13 @@ impl EditorApp {
                                 }
                             });
                         }
+                        ui.label(format!(
+                            "Document features: {} semantic tokens · {} code lenses · {} folding ranges · {} document links",
+                            feature_counts.0,
+                            feature_counts.1,
+                            feature_counts.2,
+                            feature_counts.3
+                        ));
                         ui.label(format!(
                             "Workspace folders negotiated: {} · Workspace symbol cache entries: {}",
                             folders.len(),

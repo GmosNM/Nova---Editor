@@ -106,6 +106,23 @@ impl EditorApp {
             self.test_has_test_at_line(path, row + 1)
                 .then(|| (row, pos.x > lens_right - 42.0))
         });
+        let ctrl_pressed = ctx.input(|input| input.modifiers.ctrl);
+        let code_lens_click = if clicked && !pointer_in_minimap {
+            click_target.and_then(|(pos, row)| self.code_lens_at_pointer(rect, row, pos))
+        } else {
+            None
+        };
+        let link_click = if clicked && ctrl_pressed && !pointer_in_minimap {
+            click_target.and_then(|(pos, _)| {
+                if pos.x < rect.left() + self.editor_gutter_width() {
+                    return None;
+                }
+                let cursor = self.cursor_from_pointer(pos, rect);
+                self.document_link_at(cursor)
+            })
+        } else {
+            None
+        };
         if let Some(row) = breakpoint_gutter_row
             && let Some(path) = self.file.clone()
         {
@@ -123,9 +140,17 @@ impl EditorApp {
         {
             self.test_gutter_click(&path, row, debug);
         }
+        if let Some(lens) = &code_lens_click {
+            self.execute_code_lens(lens);
+        }
+        if let Some(link) = &link_click {
+            self.open_document_link(link);
+        }
         let clicked_editor_decor = breakpoint_gutter_row.is_some()
             || test_gutter_row.is_some()
-            || lens_click.is_some();
+            || lens_click.is_some()
+            || code_lens_click.is_some()
+            || link_click.is_some();
         if response.drag_started() && !pointer_in_minimap {
             response.request_focus();
             if let Some(pos) = response.interact_pointer_pos() {
@@ -1005,6 +1030,7 @@ impl EditorApp {
             (((rect.height() - 24.0 - sticky_height).max(line_height)) / line_height) as usize + 2;
         let display_scroll = self.display_scroll_row;
         let bracket_pair = matching_bracket_pair(&self.lines, self.cursor_position());
+        let active_folds = self.active_folds();
         let inlay_by_row: HashMap<u32, Vec<(usize, String)>> = if self.config.inlay_hints
             && !self.split_render_inactive
         {
@@ -1168,6 +1194,9 @@ impl EditorApp {
             let row = segment.row;
             let line = &self.lines[row];
             let line_char_len = line.chars().count();
+            let row_semantic_colors = self.semantic_colors_for_row(row);
+            let row_document_links = self.document_links_on_row(row);
+            let row_code_lenses = self.code_lens_items_on_row(row);
             let segment_hints: Vec<(usize, String)> = if self.folded_functions.contains(&row) {
                 Vec::new()
             } else {
@@ -1443,7 +1472,7 @@ impl EditorApp {
                 }
             }
             if segment.start_col == 0 {
-                if self.function_folds.iter().any(|fold| fold.start == row) {
+                if active_folds.iter().any(|fold| fold.start == row) {
                     let center = Pos2::new(rect.left() + 9.0, y + line_height * 0.5);
                     let points = if self.folded_functions.contains(&row) {
                         [
@@ -1550,12 +1579,27 @@ impl EditorApp {
                     })
                 })
                 .collect::<Vec<_>>();
-            let char_colors: Option<Vec<Option<Color32>>> = rainbow_colors
-                .get(&row)
-                .and_then(|colors| {
-                    (segment.end_col <= colors.len())
-                        .then(|| colors[segment.start_col..segment.end_col].to_vec())
-                });
+            let rainbow_slice = rainbow_colors.get(&row).and_then(|colors| {
+                (segment.end_col <= colors.len())
+                    .then(|| colors[segment.start_col..segment.end_col].to_vec())
+            });
+            let semantic_slice = row_semantic_colors.as_ref().and_then(|colors| {
+                (segment.end_col <= colors.len())
+                    .then(|| colors[segment.start_col..segment.end_col].to_vec())
+            });
+            let char_colors: Option<Vec<Option<Color32>>> =
+                match (rainbow_slice, semantic_slice) {
+                    (None, None) => None,
+                    (Some(colors), None) | (None, Some(colors)) => Some(colors),
+                    (Some(mut colors), Some(semantic)) => {
+                        for (index, color) in semantic.into_iter().enumerate() {
+                            if colors[index].is_none() {
+                                colors[index] = color;
+                            }
+                        }
+                        Some(colors)
+                    }
+                };
             paint_code_line(
                 &painter,
                 segment_text,
@@ -1574,6 +1618,32 @@ impl EditorApp {
                     && !self.folded_functions.contains(&row))
                 .then_some(self.line_ending),
             );
+            for link in &row_document_links {
+                let raw_start = if link.start.line as usize == row {
+                    utf16_column_to_char_index(line, link.start.character)
+                } else {
+                    0
+                };
+                let raw_end = if link.end.line as usize == row {
+                    utf16_column_to_char_index(line, link.end.character)
+                } else {
+                    line_char_len
+                };
+                let start = raw_start.max(segment.start_col);
+                let end = raw_end.min(segment.end_col);
+                if start >= end {
+                    continue;
+                }
+                let left = display_x(start);
+                let right = display_x(end);
+                painter.line_segment(
+                    [
+                        Pos2::new(left, y + line_height - 2.5),
+                        Pos2::new(right, y + line_height - 2.5),
+                    ],
+                    Stroke::new(1.0, self.palette.accent),
+                );
+            }
             if self.folded_functions.contains(&row)
                 && segment.end_col == line_char_len
                 && inline_diagnostic(&pane_diagnostics, segment, line_char_len).is_none()
@@ -1618,6 +1688,44 @@ impl EditorApp {
                         egui::StrokeKind::Inside,
                     );
                     painter.galley(Pos2::new(x, y + 2.0), galley, self.palette.accent);
+                }
+            }
+            if segment.end_col == line_char_len
+                && !self.folded_functions.contains(&row)
+                && !row_code_lenses.is_empty()
+            {
+                let right = super::lsp_ui::code_lens_right_edge(rect, minimap_width);
+                let lens_rects = super::lsp_ui::code_lens_rects(
+                    &row_code_lenses,
+                    right,
+                    y,
+                    line_height,
+                    char_width,
+                );
+                let pointer_pos = ctx.input(|input| input.pointer.hover_pos());
+                let accent_alpha = Color32::from_rgba_unmultiplied(
+                    self.palette.accent.r(),
+                    self.palette.accent.g(),
+                    self.palette.accent.b(),
+                    36,
+                );
+                for (lens_rect, lens) in lens_rects.iter().zip(&row_code_lenses) {
+                    let hovered = !self.split_render_inactive
+                        && pointer_pos.is_some_and(|pos| lens_rect.contains(pos));
+                    if hovered {
+                        painter.rect_filled(*lens_rect, 3.0, accent_alpha);
+                    }
+                    painter.text(
+                        lens_rect.center(),
+                        Align2::CENTER_CENTER,
+                        &lens.title,
+                        lens_font.clone(),
+                        if hovered {
+                            self.palette.accent
+                        } else {
+                            self.palette.muted
+                        },
+                    );
                 }
             }
             if line_test_status.contains_key(&(row + 1))

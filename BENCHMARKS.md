@@ -55,23 +55,35 @@ Reproduce the measurements with:
 ```powershell
 cargo test --release --offline large_file_typing_and_project_search -- --ignored --nocapture
 cargo test --release --offline ten_thousand_line_typing_budget -- --ignored --nocapture
+cargo test --release --offline split_file_typing_benchmark -- --ignored --nocapture
 cargo test --release --offline hundred_mb_large_file_typing_budget -- --ignored --nocapture
+cargo test --release --offline ui_memory_profile_benchmark -- --ignored --nocapture
+cargo test --release --offline idle_cpu_and_memory_leak_benchmark -- --ignored --nocapture
 cargo test --release --offline git_operations_latency_benchmark -- --ignored --nocapture
 ```
 
-The Git benchmark is enforced by assertions against the published targets
-above and prints `BENCH git_*_median_ms` / `git_*_max_ms` metrics; CI's
-performance job runs it in release mode and uploads `dist/git-benchmark.txt`.
-
-The project-search benchmark generates and removes its own temporary project; the 100 MiB benchmark builds its buffer in memory and does not write to disk. Results vary with disk cache, CPU load, and graphics configuration.
+All four typing/large-file benchmarks assert a median of at most 16.7 ms
+(`TYPING_MEDIAN_BUDGET_MS`, 60 fps) and print `BENCH` timing lines; CI's
+performance job runs them in release mode and uploads
+`dist/typing-benchmark.txt`. The Git benchmark is enforced by assertions against
+the published targets above and prints `BENCH git_*_median_ms` /
+`git_*_max_ms` metrics; CI's performance job runs it in release mode and
+uploads `dist/git-benchmark.txt`.
+The project-search benchmark generates and removes its own temporary project;
+the 100 MiB benchmark builds its buffer in memory and does not write to disk.
+Results vary with disk cache, CPU load, and graphics configuration.
 
 ## Memory, leaks, and soak
 
 - `ui_memory_profile_benchmark`: prints base/app/UI/workspace RSS and private
-  memory plus glyph-atlas and galley counts.
+  memory plus glyph-atlas and galley counts, and asserts workspace growth stays
+  within 512 MB RSS and private memory over the base process.
 - `idle_cpu_and_memory_leak_benchmark`: measures idle CPU/frame work and runs
   repeated tab-lifecycle batches checking RSS, private bytes, and handle
-  counts.
+  counts; it asserts idle CPU and frame work stay at or below 5%, idle handle
+  growth is at most 16, and the final batch's private-byte growth is at most
+  64 MB with handle growth at most 16. CI runs both memory/idle benchmarks in
+  release mode and uploads `dist/memory-benchmark.txt`.
 - `soak_` tests (ignored; run with `scripts/run-soak.ps1 -Seconds 7200`):
   multi-tab editing/full UI frames, terminal spawn/output/close, Git
   diff/stage/commit cycles, LSP edit/restart cycles, and AI provider turns.

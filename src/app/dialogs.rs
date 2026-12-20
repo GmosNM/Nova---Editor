@@ -202,22 +202,22 @@ fn diagnostic_severity_label(severity: u32) -> &'static str {
 
 fn settings_page_meta(tab: usize) -> (String, String) {
     let (key, subtitle) = match tab {
-        0 => ("settings.section.general", "Editor behavior, motion, and recovery"),
-        1 => ("settings.section.appearance", "Theme, whitespace, and token colors"),
-        2 => ("settings.section.typography", "Fonts, sizing, and per-language overrides"),
-        3 => ("settings.section.keys", "Shortcuts and command bindings"),
-        4 => ("settings.section.ai", "Provider, command, and sign-in"),
-        5 => ("settings.section.language_servers", "LSP setup, Python, and diagnostics"),
-        6 => ("settings.section.workspace", "Trust, overrides, and workspace files"),
-        7 => ("settings.section.terminal", "Profiles, appearance, search and integration"),
-        8 => ("settings.section.files_safety", "External changes, backups, and large files"),
-        9 => ("settings.section.ui_icons", "Layout, panels, title bar, status bar, themes and file icons"),
-        10 => ("settings.section.languages", "Per-language indentation, wrapping, rulers, formatter and diagnostics"),
-        11 => ("settings.accessibility.title", "Keyboard focus, motion, scaling, contrast, and language"),
-        12 => ("settings.release.title", "Crash reports, diagnostics bundles, updates, and shell integration"),
-        _ => ("settings.title", "Configure Nova"),
+        0 => ("settings.section.general", "settings.subtitle.general"),
+        1 => ("settings.section.appearance", "settings.subtitle.appearance"),
+        2 => ("settings.section.typography", "settings.subtitle.typography"),
+        3 => ("settings.section.keys", "settings.subtitle.keys"),
+        4 => ("settings.section.ai", "settings.subtitle.ai"),
+        5 => ("settings.section.language_servers", "settings.subtitle.language_servers"),
+        6 => ("settings.section.workspace", "settings.subtitle.workspace"),
+        7 => ("settings.section.terminal", "settings.subtitle.terminal"),
+        8 => ("settings.section.files_safety", "settings.subtitle.files_safety"),
+        9 => ("settings.section.ui_icons", "settings.subtitle.ui_icons"),
+        10 => ("settings.section.languages", "settings.subtitle.languages"),
+        11 => ("settings.accessibility.title", "settings.subtitle.accessibility"),
+        12 => ("settings.release.title", "settings.subtitle.release"),
+        _ => ("settings.title", "settings.subtitle.general"),
     };
-    (crate::i18n::t(key), subtitle.to_owned())
+    (crate::i18n::t(key), crate::i18n::t(subtitle))
 }
 
 const SETTINGS_SECTION_KEYS: [&str; 13] = [
@@ -1941,10 +1941,30 @@ impl EditorApp {
                         | settings::AiProvider::LocalServer => {}
                     }
                     }
-                    if section(5, &section_labels[5], "language servers lsp type checking pyright python interpreter environment venv") {
+                    if section(5, &section_labels[5], "language servers lsp type checking pyright python interpreter environment venv semantic tokens code lens folding ranges document links") {
                     ui.separator();
                     settings_heading(ui, "Language servers", &self.palette);
                     ui.label("Type checking and import/search settings for all language servers.");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(crate::i18n::t("settings.lsp.document_features"));
+                        ui.checkbox(
+                            &mut self.settings_draft.lsp.semantic_tokens,
+                            crate::i18n::t("settings.lsp.semantic_tokens"),
+                        );
+                        ui.checkbox(
+                            &mut self.settings_draft.lsp.code_lens,
+                            crate::i18n::t("settings.lsp.code_lens"),
+                        );
+                        ui.checkbox(
+                            &mut self.settings_draft.lsp.folding_ranges,
+                            crate::i18n::t("settings.lsp.folding_ranges"),
+                        );
+                        ui.checkbox(
+                            &mut self.settings_draft.lsp.document_links,
+                            crate::i18n::t("settings.lsp.document_links"),
+                        );
+                    });
+                    ui.label(crate::i18n::t("settings.lsp.document_features_hint"));
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Type checking");
                         for mode in [

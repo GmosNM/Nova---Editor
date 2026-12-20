@@ -92,6 +92,10 @@ A hidden status element with `Role::Status` and `Live::Polite` is updated by
 ## Localization and RTL audit
 
 - Built-in catalogs ship for `en`, `es`, `fr`, `de`, `pt-BR`, and `ar`.
+- Built-in catalog coverage currently includes the Settings shell (sections,
+  subtitles, and search labels), language-server document-feature controls,
+  accessibility/release controls, and selected command labels; remaining UI
+  strings fall back to English or user locale overlays.
 - Catalogs can be extended or overridden per data directory with JSON files
   under `<data_dir>/locales/<locale>.json` (key -> translated string). Built-in
   strings remain the fallback for missing keys, and English is the final
@@ -123,7 +127,10 @@ A hidden status element with `Role::Status` and `Live::Polite` is updated by
 The test suite includes checks for:
 
 - Locale normalization, RTL locale detection, `text_direction()`, catalog
-  loading, and user overlay JSON loading and fallback.
+  loading, user overlay JSON loading and fallback, localized Settings/LSP/
+  command strings, and catalog key parity across all built-in locales
+  (duplicate keys, empty values, and missing/extra keys versus English are
+  rejected by tests).
 - RTL shell layout helpers (`rtl_locale_mirrors_shell_layout_helpers`) verify
   direction-aware start/end/horizontal layouts and mirrored horizontal flow
   under the Arabic locale; `rtl_shell_and_settings_render_in_arabic_locale`

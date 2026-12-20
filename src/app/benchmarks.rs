@@ -1,5 +1,12 @@
 use super::*;
 
+const TYPING_MEDIAN_BUDGET_MS: f64 = 16.7;
+const IDLE_CPU_BUDGET_PERCENT: f64 = 5.0;
+const IDLE_FRAME_WORK_BUDGET_PERCENT: f64 = 5.0;
+const MEMORY_GROWTH_BUDGET_KB: usize = 512 * 1024;
+const LEAK_GROWTH_BUDGET_KB: usize = 64 * 1024;
+const HANDLE_GROWTH_BUDGET: u32 = 16;
+
 #[test]
 #[ignore = "measures split-pane editing performance"]
 fn split_file_typing_benchmark() {
@@ -47,6 +54,11 @@ fn split_file_typing_benchmark() {
         "BENCH split_typing_median_ms={:.1} split_typing_max_ms={:.1}",
         timings[timings.len() / 2],
         timings[timings.len() - 1]
+    );
+    let median = timings[timings.len() / 2];
+    assert!(
+        median <= TYPING_MEDIAN_BUDGET_MS,
+        "split-file typing median {median:.2} ms exceeds {TYPING_MEDIAN_BUDGET_MS} ms"
     );
 }
 
@@ -123,6 +135,11 @@ fn large_file_typing_and_project_search() {
         timings[timings.len() / 2],
         timings[timings.len() - 1],
         editor.to_text().len()
+    );
+    let median = timings[timings.len() / 2];
+    assert!(
+        median <= TYPING_MEDIAN_BUDGET_MS,
+        "large-file typing median {median:.2} ms exceeds {TYPING_MEDIAN_BUDGET_MS} ms"
     );
     fs::remove_dir_all(&root).unwrap();
 }
@@ -447,6 +464,10 @@ fn ten_thousand_line_typing_budget() {
         editor.large_document_mode
     );
     assert!(editor.lines[0].starts_with('w') || editor.lines[0].starts_with('x'));
+    assert!(
+        median <= TYPING_MEDIAN_BUDGET_MS,
+        "ten-thousand-line typing median {median:.2} ms exceeds {TYPING_MEDIAN_BUDGET_MS} ms"
+    );
 }
 
 #[test]
@@ -501,6 +522,10 @@ fn hundred_mb_large_file_typing_budget() {
     );
     assert!(editor.large_document_mode);
     assert!(editor.lines[0].starts_with('w') || editor.lines[0].starts_with('x'));
+    assert!(
+        median <= TYPING_MEDIAN_BUDGET_MS,
+        "100 MiB typing median {median:.2} ms exceeds {TYPING_MEDIAN_BUDGET_MS} ms"
+    );
 }
 
 fn process_cpu_seconds() -> f64 {
@@ -649,6 +674,16 @@ fn ui_memory_profile_benchmark() {
         fill2,
         galleys2,
     );
+    let rss_growth = after_workspace.0.saturating_sub(base.0);
+    let private_growth = after_workspace.2.saturating_sub(base.2);
+    assert!(
+        rss_growth <= MEMORY_GROWTH_BUDGET_KB,
+        "UI workspace RSS growth {rss_growth} KB exceeds {MEMORY_GROWTH_BUDGET_KB} KB"
+    );
+    assert!(
+        private_growth <= MEMORY_GROWTH_BUDGET_KB,
+        "UI workspace private growth {private_growth} KB exceeds {MEMORY_GROWTH_BUDGET_KB} KB"
+    );
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -780,6 +815,18 @@ fn idle_cpu_and_memory_leak_benchmark() {
         memory_after_idle.2,
         handles_after_idle,
     );
+    assert!(
+        cpu_percent <= IDLE_CPU_BUDGET_PERCENT,
+        "idle CPU {cpu_percent:.2}% exceeds {IDLE_CPU_BUDGET_PERCENT}%"
+    );
+    assert!(
+        frame_work_percent <= IDLE_FRAME_WORK_BUDGET_PERCENT,
+        "idle frame work {frame_work_percent:.2}% exceeds {IDLE_FRAME_WORK_BUDGET_PERCENT}%"
+    );
+    assert!(
+        handles_after_idle <= handles_before.saturating_add(HANDLE_GROWTH_BUDGET),
+        "idle handle count grew from {handles_before} to {handles_after_idle}"
+    );
 
     let baseline = process_memory_kb();
     let baseline_handles = process_handle_count();
@@ -831,6 +878,17 @@ fn idle_cpu_and_memory_leak_benchmark() {
             .join(","),
         handles_before,
         handles_after_idle,
+    );
+    let last_private_kb = batch_memory.last().map_or(baseline.2, |memory| memory.2);
+    let last_handles = batch_handles.last().copied().unwrap_or(baseline_handles);
+    assert!(
+        last_private_kb <= baseline.2.saturating_add(LEAK_GROWTH_BUDGET_KB),
+        "tab lifecycle private memory grew from {} KB to {last_private_kb} KB",
+        baseline.2
+    );
+    assert!(
+        last_handles <= baseline_handles.saturating_add(HANDLE_GROWTH_BUDGET),
+        "tab lifecycle handle count grew from {baseline_handles} to {last_handles}"
     );
     assert_eq!(editor.tabs.len(), 1);
     fs::remove_dir_all(&root).unwrap();

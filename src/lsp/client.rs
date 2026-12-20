@@ -8,10 +8,32 @@ fn uri_matches_fast(left: &str, right: &str) -> bool {
 }
 
 fn paths_match(left: &Path, right: &Path) -> bool {
-    left == right
-        || left
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.to_string_lossy())
+    if left == right {
+        return true;
+    }
+    let left_text = normalize_windows_extended_path(&left.to_string_lossy());
+    let right_text = normalize_windows_extended_path(&right.to_string_lossy());
+    if left_text.eq_ignore_ascii_case(&right_text) {
+        return true;
+    }
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => {
+            let left = normalize_windows_extended_path(&left.to_string_lossy());
+            let right = normalize_windows_extended_path(&right.to_string_lossy());
+            left.eq_ignore_ascii_case(&right)
+        }
+        _ => false,
+    }
+}
+
+fn path_is_within(path: &Path, root: &Path) -> bool {
+    if path.starts_with(root) {
+        return true;
+    }
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(path), Ok(root)) => path.starts_with(&root),
+        _ => false,
+    }
 }
 
 #[derive(Clone)]
@@ -1687,7 +1709,6 @@ impl LspClient {
         true
     }
 
-    #[cfg(test)]
     pub fn semantic_tokens(&self) -> &[SemanticToken] {
         &self.semantic_tokens
     }
@@ -1710,7 +1731,6 @@ impl LspClient {
         true
     }
 
-    #[cfg(test)]
     pub fn code_lenses(&self) -> &[CodeLensItem] {
         &self.code_lenses
     }
@@ -1733,7 +1753,6 @@ impl LspClient {
         true
     }
 
-    #[cfg(test)]
     pub fn folding_ranges(&self) -> &[FoldingRangeItem] {
         &self.folding_ranges
     }
@@ -1756,7 +1775,6 @@ impl LspClient {
         true
     }
 
-    #[cfg(test)]
     pub fn document_links(&self) -> &[DocumentLinkItem] {
         &self.document_links
     }
@@ -1883,7 +1901,6 @@ impl LspClient {
         self.type_hierarchy_supertypes.take()
     }
 
-    #[cfg(test)]
     pub fn execute_command(&mut self, command: &str, arguments: Vec<Value>) -> bool {
         if self.uri.is_none() || !self.has_any_sender() || command.trim().is_empty() {
             return false;
@@ -2711,7 +2728,7 @@ impl LspClient {
     }
 
     pub fn active_path_matches(&self, path: &Path) -> bool {
-        let uri = path_to_uri_lexical(path);
+        let uri = path_to_uri(path);
         self.uri
             .as_deref()
             .is_some_and(|active| uri_matches_fast(active, &uri))
@@ -2743,7 +2760,7 @@ impl LspClient {
         if found {
             return items;
         }
-        let uri = path_to_uri_lexical(path);
+        let uri = path_to_uri(path);
         for map in maps {
             for ((_, cached_uri), entry) in map {
                 if uri_matches_fast(cached_uri, &uri) {
@@ -2782,7 +2799,7 @@ impl LspClient {
             for entry in map.values() {
                 let cached = entry.path.as_deref();
                 let in_roots = cached
-                    .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)));
+                    .is_some_and(|path| roots.iter().any(|root| path_is_within(path, root)));
                 let is_active = cached
                     .zip(active)
                     .is_some_and(|(cached, active)| paths_match(cached, active));
@@ -2805,7 +2822,7 @@ impl LspClient {
         if active_found {
             counts.add_counts(active_counts);
         } else {
-            let uri = path_to_uri_lexical(active);
+            let uri = path_to_uri(active);
             let active_matches = self
                 .uri
                 .as_deref()
@@ -2828,13 +2845,16 @@ impl LspClient {
             .chain(self.peers.iter().map(|peer| &peer.workspace_diagnostics));
         for map in maps {
             for ((worker_root, _), entry) in map {
-                if worker_root.as_deref() != Some(root) {
+                if !worker_root
+                    .as_deref()
+                    .is_some_and(|worker_root| paths_match(worker_root, root))
+                {
                     continue;
                 }
                 let Some(path) = entry.path.as_ref() else {
                     continue;
                 };
-                if path.starts_with(root) {
+                if path_is_within(path, root) {
                     results.extend(entry.items.iter().cloned().map(|item| (path.clone(), item)));
                 }
             }
@@ -2853,7 +2873,11 @@ impl LspClient {
         let maps = std::iter::once(&self.workspace_diagnostics)
             .chain(self.peers.iter().map(|peer| &peer.workspace_diagnostics));
         maps.flat_map(|map| map.iter())
-            .filter(|((worker_root, _), _)| worker_root.as_deref() == Some(root))
+            .filter(|((worker_root, _), _)| {
+                worker_root
+                    .as_deref()
+                    .is_some_and(|worker_root| paths_match(worker_root, root))
+            })
             .map(|(_, entry)| entry.items.len())
             .sum()
     }
@@ -2864,7 +2888,7 @@ impl LspClient {
         }
         let mut results = Vec::new();
         if let Some((path, items)) = &self.extension_diagnostics
-            && roots.iter().any(|root| path.starts_with(root))
+            && roots.iter().any(|root| path_is_within(path, root))
         {
             results.extend(items.iter().cloned().map(|item| (path.clone(), item)));
         }
@@ -2875,7 +2899,7 @@ impl LspClient {
                 let Some(path) = entry.path.as_ref() else {
                     continue;
                 };
-                if roots.iter().any(|root| path.starts_with(root)) {
+                if roots.iter().any(|root| path_is_within(path, root)) {
                     results.extend(entry.items.iter().cloned().map(|item| (path.clone(), item)));
                 }
             }

@@ -96,6 +96,8 @@ impl EditorApp {
         self.syntax_cache_in_flight = state.in_flight;
         *self.wrapped_lines_cache.borrow_mut() = state.wrapped;
         self.large_document_mode = state.large;
+        self.lsp_function_folds.clear();
+        self.invalidate_wrapped_lines_cache();
     }
 
     pub(super) fn switch_active_tab(&mut self, index: usize) -> bool {

@@ -10,10 +10,14 @@
 
 Security fixes are made on the current 1.0 release line. Users should update to
 the latest stable release before reporting an issue that may already be fixed.
-1.0.0-rc and stable artifacts are not published without a signed release
-workflow; verify downloads against `SHA256SUMS.txt` and Authenticode signatures
-where published, and see [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) and
-[docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md) for release verification status.
+Unsigned release candidates may be published with `SHA256SUMS.txt` checksums
+but without Authenticode or update-manifest signatures. Signed prerelease and
+stable artifacts are produced only by the signed release workflow once signing
+secrets are configured. Always verify downloads against `SHA256SUMS.txt` and
+Authenticode signatures where published; see
+[docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) and
+[docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md) for current release verification
+status.
 
 ## Reporting a vulnerability
 
