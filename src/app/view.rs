@@ -286,6 +286,8 @@ impl EditorApp {
         let mut menu_attach_diagnostics = false;
         let mut menu_attach_diff = false;
         let mut menu_attach_failures = false;
+        let menu_extension_items = self.extension_menu_items("editor/context");
+        let mut menu_extension_command: Option<(String, String)> = None;
         response.context_menu(|ui| {
             if ui
                 .add_enabled(has_selection, egui::Button::new("Cut"))
@@ -358,7 +360,22 @@ impl EditorApp {
                     ui.close();
                 }
             });
+            if !menu_extension_items.is_empty() {
+                ui.separator();
+                for item in &menu_extension_items {
+                    if ui.button(&item.label).clicked() {
+                        menu_extension_command =
+                            Some((item.extension_id.clone(), item.command.clone()));
+                        ui.close();
+                    }
+                }
+            }
         });
+        if let Some((extension_id, command)) = menu_extension_command {
+            if let Err(error) = self.run_extension_command(&extension_id, &command) {
+                self.status = format!("{extension_id}: {error}");
+            }
+        }
         if let Some(kind) = menu_inline {
             self.ai_chat.open = true;
             self.ai_inline_action(kind);
@@ -889,10 +906,18 @@ impl EditorApp {
         let source = self.lines.join("\n");
         let path = self.tabs.active().file.clone();
         let workspace = self.workspace.root().map(Path::to_path_buf);
-        let cache_path = syntax::syntax_cache_path(
-            workspace.as_deref(),
-            &syntax::syntax_cache_key(path.as_deref(), &source),
+        let grammars = self.extensions.loaded_grammars(self.workspace_trusted());
+        let grammar_fingerprint = path
+            .as_deref()
+            .and_then(|path| crate::extensions::extension_grammar_for_path(&grammars, path))
+            .map(|grammar| grammar.fingerprint.clone())
+            .unwrap_or_default();
+        let cache_key = syntax::syntax_cache_key_with_grammar(
+            path.as_deref(),
+            &source,
+            &grammar_fingerprint,
         );
+        let cache_path = syntax::syntax_cache_path(workspace.as_deref(), &cache_key);
         if let Some(cache_path) = cache_path.as_deref()
             && let Ok(bytes) = std::fs::read(cache_path)
             && let Ok(cache) =
@@ -917,11 +942,11 @@ impl EditorApp {
         thread::spawn(move || {
             let started = Instant::now();
             let mut highlighter = SyntaxHighlighter::default();
+            highlighter.set_extension_grammars(grammars);
             let folds = highlighter.function_folds(path.as_deref(), &source);
             let spans = highlighter.highlight_path(path.as_deref(), &source);
             let parse_ms = started.elapsed().as_secs_f64() * 1000.0;
             if let (Ok(folds), Ok(spans)) = (&folds, &spans) {
-                let cache_key = syntax::syntax_cache_key(path.as_deref(), &source);
                 if let Some(cache_path) = cache_workspace
                     .as_deref()
                     .and_then(|root| syntax::syntax_cache_path(Some(root), &cache_key))
@@ -1114,7 +1139,7 @@ impl EditorApp {
         {
             let ruler_right = rect.right() - minimap_width;
             let ruler_scroll = if self.word_wrap { 0 } else { self.scroll_col };
-            for column in self.config.ruler_columns() {
+            for column in self.config.ruler_columns_for_path(self.file.as_deref()) {
                 let x = text_left
                     + 12.0
                     + (column.saturating_sub(ruler_scroll)) as f32 * char_width;
@@ -1180,7 +1205,7 @@ impl EditorApp {
             );
             let row_diagnostic = diagnostic_for_row(&pane_diagnostics, row);
             if self.config.indent_guides && segment.start_col == 0 && !line.trim().is_empty() {
-                let indent_size = self.config.indent_size.max(1);
+                let indent_size = self.active_tab_size().max(1);
                 let mut leading_cols = 0usize;
                 for ch in line.chars() {
                     match ch {

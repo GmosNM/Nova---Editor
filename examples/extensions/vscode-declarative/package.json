@@ -1,0 +1,76 @@
+{
+  "name": "vscode-declarative-demo",
+  "displayName": "VS Code Declarative Demo",
+  "publisher": "acme",
+  "version": "1.2.0",
+  "description": "Example VS Code extension package converted by Nova's declarative importer. JavaScript entry points are reported as unsupported; declarative contributions are imported.",
+  "engines": { "vscode": "^1.85.0" },
+  "main": "./out/extension.js",
+  "activationEvents": ["onCommand:acme.demo.hello"],
+  "contributes": {
+    "commands": [
+      {
+        "command": "acme.demo.hello",
+        "title": "Hello from VS Code package",
+        "category": "Demo"
+      }
+    ],
+    "keybindings": [
+      { "command": "acme.demo.hello", "key": "ctrl+alt+v", "when": "editorTextFocus" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "acme.demo.hello", "when": "editorTextFocus" }
+      ],
+      "explorer/context": [
+        { "command": "acme.demo.hello", "group": "navigation" }
+      ]
+    },
+    "configuration": {
+      "title": "VS Code Declarative Demo",
+      "properties": {
+        "demo.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable demo behavior."
+        },
+        "demo.greeting": {
+          "type": "string",
+          "default": "Hello",
+          "description": "Greeting text."
+        }
+      }
+    },
+    "languages": [
+      {
+        "id": "demo-lang",
+        "aliases": ["Demo Lang"],
+        "extensions": [".demo"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "demo-lang",
+        "scopeName": "source.demo",
+        "path": "./syntaxes/demo.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      { "language": "demo-lang", "path": "./snippets.json" }
+    ],
+    "themes": [
+      {
+        "label": "Demo Ocean",
+        "uiTheme": "vs-dark",
+        "path": "./themes/ocean.json"
+      }
+    ],
+    "iconThemes": [
+      {
+        "label": "Demo Icons",
+        "path": "./icons.json"
+      }
+    ]
+  }
+}

@@ -1,0 +1,890 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use serde_json::Value;
+
+use super::manifest::*;
+use crate::settings::{ThemeChoice, ThemeOverrides};
+
+pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, String> {
+    let object = package
+        .as_object()
+        .ok_or_else(|| "package.json must contain a JSON object".to_owned())?;
+    let nls = load_nls_map(root);
+    let name = string_field(object.get("name"));
+    if name.is_empty() {
+        return Err("package.json is missing 'name'".to_owned());
+    }
+    let display_name = resolve_nls(&string_field(object.get("displayName")), &nls);
+    let publisher = {
+        let publisher = string_field(object.get("publisher"));
+        if publisher.is_empty() {
+            "local".to_owned()
+        } else {
+            publisher
+        }
+    };
+    let version = {
+        let version = string_field(object.get("version"));
+        if version.is_empty() {
+            "0.1.0".to_owned()
+        } else {
+            version
+        }
+    };
+    let description = resolve_nls(&string_field(object.get("description")), &nls);
+    let mut warnings = Vec::new();
+
+    if let Some(engine) = object
+        .get("engines")
+        .and_then(|engines| engines.get("vscode"))
+        .and_then(Value::as_str)
+        && !engine.trim().is_empty()
+    {
+        warnings.push(format!(
+            "Declared VS Code engine '{engine}'; Nova imports declarative contributions only."
+        ));
+    }
+
+    let nova = object.get("nova");
+    let mut capabilities = Vec::new();
+    if let Some(values) = nova.and_then(|nova| nova.get("capabilities")).and_then(Value::as_array)
+    {
+        for value in values {
+            let Some(text) = value.as_str() else {
+                continue;
+            };
+            match text {
+                "workspaceRead" => capabilities.push(Capability::WorkspaceRead),
+                "workspaceWrite" => capabilities.push(Capability::WorkspaceWrite),
+                "network" => capabilities.push(Capability::Network),
+                "process" => capabilities.push(Capability::Process),
+                "ui" => capabilities.push(Capability::Ui),
+                other => {
+                    return Err(format!("Unknown Nova capability '{other}' in package.json"));
+                }
+            }
+        }
+    }
+    let network_allowlist = nova
+        .and_then(|nova| nova.get("networkAllowlist"))
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let mut main = nova
+        .and_then(|nova| nova.get("main"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if let Some(js_main) = object.get("main").and_then(Value::as_str) {
+        let lower = js_main.to_ascii_lowercase();
+        if main.is_none() && (lower.ends_with(".wasm") || lower.ends_with(".wat")) {
+            main = Some(js_main.to_owned());
+        } else if !lower.ends_with(".wasm") && !lower.ends_with(".wat") {
+            warnings.push(format!(
+                "JavaScript/Node entry point '{js_main}' cannot run in Nova's sandboxed WASM host; declarative contributions were imported."
+            ));
+        }
+    }
+
+    let activation_events = object
+        .get("activationEvents")
+        .and_then(Value::as_array)
+        .map(|events| {
+            events
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let contributes_value = object.get("contributes");
+    let mut contributes = Contributions::default();
+    if let Some(contributes_value) = contributes_value {
+        if let Some(commands) = contributes_value.get("commands").and_then(Value::as_array) {
+            for command in commands {
+                let id = string_field(command.get("command"));
+                if id.is_empty() {
+                    continue;
+                }
+                contributes.commands.push(CommandContribution {
+                    command: id,
+                    title: localized_text(command.get("title"), &nls),
+                    category: localized_text(command.get("category"), &nls),
+                    shortcut: String::new(),
+                });
+            }
+        }
+        if let Some(keybindings) = contributes_value.get("keybindings").and_then(Value::as_array) {
+            for binding in keybindings {
+                let command = string_field(binding.get("command"));
+                let key = match binding.get("key") {
+                    Some(Value::String(key)) => key.clone(),
+                    Some(Value::Array(keys)) => keys
+                        .iter()
+                        .find_map(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    _ => String::new(),
+                };
+                if command.is_empty() || key.trim().is_empty() {
+                    continue;
+                }
+                let when = string_field(binding.get("when"));
+                if when.contains("resourceScheme") || when.contains("isMac") || when.contains("isLinux") {
+                    warnings.push(format!(
+                        "Keybinding for '{command}' uses VS Code platform conditions ('{when}'); imported unconditionally."
+                    ));
+                }
+                contributes.keybindings.push(KeybindingContribution {
+                    command,
+                    key: key.trim().to_owned(),
+                    when,
+                });
+            }
+        }
+        if let Some(menus) = contributes_value.get("menus").and_then(Value::as_object) {
+            for (menu, entries) in menus {
+                if let Some(entries) = entries.as_array() {
+                    for entry in entries {
+                        let command = string_field(entry.get("command"));
+                        if command.is_empty() || command == "vscode" || command.starts_with("workbench.") {
+                            continue;
+                        }
+                        contributes.menus.push(MenuContribution {
+                            command,
+                            menu: menu.clone(),
+                            group: string_field(entry.get("group")),
+                            when: string_field(entry.get("when")),
+                        });
+                    }
+                }
+            }
+        }
+        let configuration_entries: Vec<&Value> = match contributes_value.get("configuration") {
+            Some(Value::Array(entries)) => entries.iter().collect(),
+            Some(value @ Value::Object(_)) => vec![value],
+            _ => Vec::new(),
+        };
+        for entry in configuration_entries {
+            if contributes.configuration.title.is_empty() {
+                contributes.configuration.title = localized_text(entry.get("title"), &nls);
+            }
+            if let Some(properties) = entry.get("properties").and_then(Value::as_object) {
+                for (key, property) in properties {
+                    contributes.configuration.properties.insert(
+                        key.clone(),
+                        parse_config_property(property, &nls),
+                    );
+                }
+            }
+        }
+        if let Some(status_bar) = contributes_value.get("statusBar").and_then(Value::as_array) {
+            for item in status_bar {
+                contributes.status_bar.push(StatusBarContribution {
+                    id: string_field(item.get("id")),
+                    text: string_field(item.get("text")),
+                    tooltip: string_field(item.get("tooltip")),
+                    alignment: match string_field(item.get("alignment")).as_str() {
+                        "right" => StatusAlignment::Right,
+                        _ => StatusAlignment::Left,
+                    },
+                    command: string_field(item.get("command")),
+                    priority: item.get("priority").and_then(Value::as_i64).unwrap_or(0) as i32,
+                });
+            }
+        }
+        if let Some(external_formatters) = nova
+            .and_then(|nova| nova.get("externalFormatters"))
+            .and_then(Value::as_array)
+        {
+            for formatter in external_formatters {
+                let language = string_field(formatter.get("language"));
+                let command = string_field(formatter.get("command"));
+                if language.trim().is_empty() || command.trim().is_empty() {
+                    warnings.push(
+                        "Nova external formatter entry is missing language or command; skipped."
+                            .to_owned(),
+                    );
+                    continue;
+                }
+                let args = formatter
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                contributes.external_formatters.push(ExternalFormatterContribution {
+                    language,
+                    command,
+                    args,
+                });
+            }
+        }
+        if let Some(languages) = contributes_value.get("languages").and_then(Value::as_array) {
+            for language in languages {
+                let id = string_field(language.get("id"));
+                if id.is_empty() {
+                    continue;
+                }
+                let mut contribution = LanguageContribution {
+                    id: id.clone(),
+                    label: language
+                        .get("aliases")
+                        .and_then(Value::as_array)
+                        .and_then(|aliases| aliases.iter().find_map(Value::as_str))
+                        .map(|alias| resolve_nls(alias, &nls))
+                        .unwrap_or_else(|| id.clone()),
+                    extensions: language
+                        .get("extensions")
+                        .and_then(Value::as_array)
+                        .map(|extensions| {
+                            extensions
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(|ext| ext.trim_start_matches('.').to_ascii_lowercase())
+                                .filter(|ext| !ext.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    filenames: language
+                        .get("filenames")
+                        .and_then(Value::as_array)
+                        .map(|names| {
+                            names
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    ..Default::default()
+                };
+                if let Some(config_path) = language.get("configuration").and_then(Value::as_str) {
+                    match resolve_package_path(root, config_path) {
+                        Some(path) => match fs::read_to_string(&path)
+                            .ok()
+                            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                        {
+                            Some(config) => {
+                                contribution.line_comment = config
+                                    .get("comments")
+                                    .and_then(|comments| comments.get("lineComment"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                                if let Some(pair) = config
+                                    .get("comments")
+                                    .and_then(|comments| comments.get("blockComment"))
+                                    .and_then(Value::as_array)
+                                {
+                                    let start = pair.first().and_then(Value::as_str).unwrap_or("");
+                                    let end = pair.get(1).and_then(Value::as_str).unwrap_or("");
+                                    if !start.is_empty() && !end.is_empty() {
+                                        contribution.block_comment = Some(BlockCommentContribution {
+                                            start: start.to_owned(),
+                                            end: end.to_owned(),
+                                        });
+                                    }
+                                }
+                                if let Some(tab_size) = config
+                                    .get("tabSize")
+                                    .or_else(|| config.get("indentation"))
+                                    .and_then(Value::as_u64)
+                                {
+                                    contribution.tab_size = Some(tab_size as usize);
+                                }
+                            }
+                            None => warnings.push(format!(
+                                "Could not parse language configuration '{config_path}' for '{id}'"
+                            )),
+                        },
+                        None => warnings.push(format!(
+                            "Language configuration '{config_path}' for '{id}' is missing or outside the package"
+                        )),
+                    }
+                }
+                contributes.languages.push(contribution);
+            }
+        }
+        if let Some(grammars) = contributes_value.get("grammars").and_then(Value::as_array) {
+            for grammar in grammars {
+                let language = string_field(grammar.get("language"));
+                let path = string_field(grammar.get("path"));
+                let scope_name = string_field(grammar.get("scopeName"));
+                if language.is_empty() || path.is_empty() {
+                    continue;
+                }
+                if resolve_package_path(root, &path).is_none() {
+                    warnings.push(format!(
+                        "Grammar file '{path}' for '{language}' is missing or escapes the package; skipped."
+                    ));
+                    continue;
+                }
+                contributes.grammars.push(GrammarContribution {
+                    language,
+                    scope_name,
+                    path,
+                });
+            }
+        }
+        if let Some(themes) = contributes_value.get("themes").and_then(Value::as_array) {
+            for theme in themes {
+                let label = localized_text(theme.get("label"), &nls);
+                let id = slug_id(&label);
+                let Some(path) = theme.get("path").and_then(Value::as_str) else {
+                    warnings.push(format!("Theme '{label}' has no path; skipped."));
+                    continue;
+                };
+                match resolve_package_path(root, path)
+                    .and_then(|path| fs::read_to_string(path).ok())
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                {
+                    Some(theme_json) => {
+                        let ui_theme = theme_json
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .or_else(|| theme.get("uiTheme").and_then(Value::as_str))
+                            .unwrap_or("vs-dark");
+                        contributes.themes.push(import_vscode_theme(
+                            &id, &label, ui_theme, &theme_json,
+                        ));
+                    }
+                    None => warnings.push(format!(
+                        "Theme file '{path}' is missing, invalid or outside the package; skipped."
+                    )),
+                }
+            }
+        }
+        if let Some(icon_themes) = contributes_value.get("iconThemes").and_then(Value::as_array) {
+            for icon_theme in icon_themes {
+                let label = localized_text(icon_theme.get("label"), &nls);
+                let id = slug_id(&label);
+                let Some(path) = icon_theme.get("path").and_then(Value::as_str) else {
+                    warnings.push(format!("Icon theme '{label}' has no path; skipped."));
+                    continue;
+                };
+                match resolve_package_path(root, path)
+                    .and_then(|path| fs::read_to_string(path).ok())
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                {
+                    Some(theme_json) => {
+                        let mut mappings = BTreeMap::new();
+                        let definitions = theme_json.get("iconDefinitions").and_then(Value::as_object);
+                        if let Some(extensions) =
+                            theme_json.get("fileExtensions").and_then(Value::as_object)
+                        {
+                            for (extension, definition) in extensions {
+                                let definition_id = definition.as_str().unwrap_or_default();
+                                let badge = vscode_icon_badge(definition_id, extension);
+                                mappings.insert(
+                                    extension.trim_start_matches('.').to_ascii_lowercase(),
+                                    badge,
+                                );
+                            }
+                        }
+                        if let Some(names) = theme_json.get("fileNames").and_then(Value::as_object) {
+                            for (name, definition) in names {
+                                let definition_id = definition.as_str().unwrap_or_default();
+                                let badge = vscode_icon_badge(definition_id, name);
+                                mappings.insert(name.to_ascii_lowercase(), badge);
+                            }
+                        }
+                        let _ = definitions;
+                        contributes.icon_themes.push(IconThemeContribution {
+                            id,
+                            label,
+                            mappings,
+                        });
+                    }
+                    None => warnings.push(format!(
+                        "Icon theme file '{path}' is missing, invalid or outside the package; skipped."
+                    )),
+                }
+            }
+        }
+        if let Some(snippets) = contributes_value.get("snippets").and_then(Value::as_array) {
+            for snippet_file in snippets {
+                let language = string_field(snippet_file.get("language"));
+                let Some(path) = snippet_file.get("path").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(resolved) = resolve_package_path(root, path) else {
+                    warnings.push(format!(
+                        "Snippet file '{path}' is missing or outside the package; skipped."
+                    ));
+                    continue;
+                };
+                let Ok(text) = fs::read_to_string(&resolved) else {
+                    warnings.push(format!("Snippet file '{path}' could not be read; skipped."));
+                    continue;
+                };
+                if text.len() > MAX_MANIFEST_BYTES {
+                    warnings.push(format!("Snippet file '{path}' is too large; skipped."));
+                    continue;
+                }
+                let Ok(json) = serde_json::from_str::<Value>(&text) else {
+                    warnings.push(format!("Snippet file '{path}' is not valid JSON; skipped."));
+                    continue;
+                };
+                if let Some(entries) = json.as_object() {
+                    for (name, entry) in entries {
+                        let prefix = match entry.get("prefix") {
+                            Some(Value::String(prefix)) => prefix.clone(),
+                            Some(Value::Array(items)) => items
+                                .iter()
+                                .find_map(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned(),
+                            _ => name.clone(),
+                        };
+                        let body = match entry.get("body") {
+                            Some(Value::String(body)) => SnippetBody::Text(body.clone()),
+                            Some(Value::Array(lines)) => SnippetBody::Lines(
+                                lines
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect(),
+                            ),
+                            _ => continue,
+                        };
+                        if prefix.trim().is_empty() || body.text().is_empty() {
+                            continue;
+                        }
+                        let scope = entry
+                            .get("scope")
+                            .and_then(Value::as_str)
+                            .map(|scope| {
+                                scope
+                                    .split([',', ' '])
+                                    .find(|part| !part.trim().is_empty())
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_owned()
+                            })
+                            .filter(|scope| !scope.is_empty())
+                            .unwrap_or_else(|| language.clone());
+                        contributes.snippets.push(SnippetContribution {
+                            language: scope,
+                            prefix,
+                            description: string_field(entry.get("description")),
+                            body,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if !contributes.lsp.is_empty()
+        && !capabilities.contains(&Capability::Process)
+        && nova.is_none()
+    {
+        capabilities.push(Capability::Process);
+        warnings.push(
+            "Process capability was inferred for contributed language servers; review it before installing."
+                .to_owned(),
+        );
+    }
+
+    let manifest = ExtensionManifest {
+        name,
+        display_name,
+        publisher,
+        version,
+        description,
+        api_version: EXTENSION_API_VERSION,
+        main,
+        capabilities,
+        network_allowlist,
+        activation_events,
+        contributes,
+    };
+    Ok(LoadedManifest {
+        manifest,
+        format: PackageFormat::VsCode,
+        warnings,
+    })
+}
+
+fn string_field(value: Option<&Value>) -> String {
+    value.and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+fn load_nls_map(root: &Path) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Ok(bytes) = fs::read(root.join("package.nls.json")) else {
+        return map;
+    };
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return map;
+    }
+    let Ok(Value::Object(entries)) = serde_json::from_slice::<Value>(&bytes) else {
+        return map;
+    };
+    for (key, value) in entries {
+        if let Some(text) = value.as_str() {
+            map.insert(key, text.to_owned());
+        }
+    }
+    map
+}
+
+fn resolve_nls(text: &str, nls: &BTreeMap<String, String>) -> String {
+    let trimmed = text.trim();
+    if let Some(key) = trimmed.strip_prefix('%').and_then(|rest| rest.strip_suffix('%'))
+        && let Some(resolved) = nls.get(key)
+    {
+        return resolved.clone();
+    }
+    text.to_owned()
+}
+
+fn localized_text(value: Option<&Value>, nls: &BTreeMap<String, String>) -> String {
+    match value {
+        Some(Value::String(text)) => resolve_nls(text, nls),
+        Some(Value::Object(map)) => {
+            let text = map
+                .get("value")
+                .and_then(Value::as_str)
+                .or_else(|| map.values().find_map(Value::as_str))
+                .unwrap_or_default();
+            resolve_nls(text, nls)
+        }
+        _ => String::new(),
+    }
+}
+
+fn parse_config_property(property: &Value, nls: &BTreeMap<String, String>) -> ConfigPropertySchema {
+    let kind = match property.get("type") {
+        Some(Value::String(kind)) => kind.clone(),
+        Some(Value::Array(kinds)) => kinds
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|kind| *kind != "null")
+            .unwrap_or_default()
+            .to_owned(),
+        _ => String::new(),
+    };
+    ConfigPropertySchema {
+        kind,
+        default: property.get("default").cloned(),
+        description: {
+            let description = resolve_nls(&string_field(property.get("description")), nls);
+            if description.is_empty() {
+                resolve_nls(&string_field(property.get("markdownDescription")), nls)
+            } else {
+                description
+            }
+        },
+        enum_values: property
+            .get("enum")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        minimum: property.get("minimum").and_then(Value::as_f64),
+        maximum: property.get("maximum").and_then(Value::as_f64),
+    }
+}
+
+fn slug_id(label: &str) -> String {
+    let mut id = String::new();
+    let mut last_dash = false;
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            id.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !id.is_empty() {
+            id.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = id.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        "imported".to_owned()
+    } else {
+        trimmed
+    }
+}
+
+fn normalize_hex(raw: &str) -> Option<String> {
+    let hex = raw.trim().trim_start_matches('#');
+    if (hex.len() == 6 || hex.len() == 8) && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        Some(format!("#{}", hex.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+pub fn import_vscode_theme(
+    id: &str,
+    label: &str,
+    ui_theme: &str,
+    theme: &Value,
+) -> ThemeContribution {
+    let base = match ui_theme.to_ascii_lowercase().as_str() {
+        "vs" | "light" | "hc-light" => {
+            if ui_theme.eq_ignore_ascii_case("hc-light") {
+                ThemeChoice::HighContrast
+            } else {
+                ThemeChoice::Light
+            }
+        }
+        "hc-black" | "highcontrast" => ThemeChoice::HighContrast,
+        _ => ThemeChoice::Dark,
+    };
+    let mut colors = ThemeOverrides::default();
+    if let Some(theme_colors) = theme.get("colors").and_then(Value::as_object) {
+        let pick = |keys: &[&str]| -> Option<String> {
+            keys.iter().find_map(|key| {
+                theme_colors
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .and_then(normalize_hex)
+            })
+        };
+        colors.background = pick(&["editor.background"]);
+        colors.foreground = pick(&["editor.foreground", "foreground"]);
+        colors.accent = pick(&["focusBorder", "button.background", "activityBar.activeBorder"]);
+        colors.selection = pick(&["editor.selectionBackground"]);
+        colors.gutter = pick(&["editorLineNumber.foreground", "editorLineNumber.activeForeground"]);
+        colors.error = pick(&["editorError.foreground", "errorForeground"]);
+        colors.warning = pick(&["editorWarning.foreground", "editorWarning.foreground"]);
+    }
+    if let Some(token_colors) = theme.get("tokenColors").and_then(Value::as_array) {
+        for token in token_colors {
+            let Some(settings) = token.get("settings") else {
+                continue;
+            };
+            let Some(color) = settings.get("foreground").and_then(Value::as_str).and_then(normalize_hex) else {
+                continue;
+            };
+            let scopes: Vec<String> = match token.get("scope") {
+                Some(Value::String(scope)) => {
+                    scope.split(',').map(|part| part.trim().to_owned()).collect()
+                }
+                Some(Value::Array(scopes)) => scopes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for scope in &scopes {
+                let lower = scope.to_ascii_lowercase();
+                if lower.contains("comment") && colors.comment.is_none() {
+                    colors.comment = Some(color.clone());
+                } else if (lower == "keyword" || lower.starts_with("keyword.")) && colors.keyword.is_none() {
+                    colors.keyword = Some(color.clone());
+                } else if (lower == "string" || lower.starts_with("string.")) && colors.string.is_none() {
+                    colors.string = Some(color.clone());
+                } else if lower.contains("constant.numeric") && colors.number.is_none() {
+                    colors.number = Some(color.clone());
+                } else if lower.starts_with("entity.name.function") && colors.function.is_none() {
+                    colors.function = Some(color.clone());
+                }
+            }
+        }
+    }
+    ThemeContribution {
+        id: id.to_owned(),
+        label: if label.trim().is_empty() {
+            id.to_owned()
+        } else {
+            label.to_owned()
+        },
+        base,
+        colors,
+    }
+}
+
+fn vscode_icon_badge(definition_id: &str, key: &str) -> String {
+    let lower = definition_id.to_ascii_lowercase();
+    let table = [
+        ("rust", "RS"),
+        ("python", "PY"),
+        ("javascript", "JS"),
+        ("typescript", "TS"),
+        ("markdown", "MD"),
+        ("json", "{}"),
+        ("go", "GO"),
+        ("java", "JV"),
+        ("html", "HT"),
+        ("css", "CSS"),
+        ("shell", "SH"),
+        ("yaml", "CFG"),
+        ("toml", "CFG"),
+        ("image", "IMG"),
+        ("svg", "SVG"),
+        ("font", "FNT"),
+        ("lock", "LCK"),
+        ("git", "GIT"),
+        ("docker", "DKR"),
+        ("text", "TXT"),
+    ];
+    for (needle, badge) in table {
+        if lower.contains(needle) {
+            return badge.to_owned();
+        }
+    }
+    let clean = key.trim_start_matches(['.', '*']);
+    let clean = clean.split('.').next().unwrap_or(clean);
+    let uppercase: String = clean
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(3)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if uppercase.is_empty() {
+        "FILE".to_owned()
+    } else {
+        uppercase
+    }
+}
+
+pub fn parse_manifest_value(value: &Value) -> Result<ExtensionManifest, String> {
+    let manifest: ExtensionManifest = serde_json::from_value(value.clone())
+        .map_err(|error| format!("Invalid Nova manifest: {error}"))?;
+    let errors = manifest.validate();
+    if errors.is_empty() {
+        Ok(manifest)
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nova-vscode-import-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn imports_declarative_contributions_and_warns_about_js_entry_points() {
+        let dir = temp_dir("declarative");
+        fs::write(
+            dir.join("snippets.json"),
+            r#"{"log":{"prefix":"clog","body":["console.log($1);","$0"],"description":"Log","scope":"javascript"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("lang.json"),
+            r#"{"comments":{"lineComment":"//","blockComment":["/*","*/"]}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("syntax.json"),
+            r#"{"name":"x","scopeName":"source.x","patterns":[]}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("theme.json"),
+            r##"{
+                "type":"dark",
+                "colors":{"editor.background":"#101010","editor.foreground":"#eeeeee","focusBorder":"#ff8800"},
+                "tokenColors":[{"scope":"comment","settings":{"foreground":"#777777"}},{"scope":"keyword","settings":{"foreground":"#cc66ff"}}]
+            }"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("icons.json"),
+            r#"{"iconDefinitions":{"_file_rust":{"iconPath":"./rust.svg"}},"fileExtensions":{"rs":"_file_rust"}}"#,
+        )
+        .unwrap();
+        let package = json!({
+            "name": "vscode-sample",
+            "displayName": "VS Code Sample",
+            "publisher": "acme",
+            "version": "1.4.0",
+            "engines": {"vscode": "^1.90.0"},
+            "main": "./out/extension.js",
+            "activationEvents": ["onCommand:acme.hello"],
+            "contributes": {
+                "commands": [{"command":"acme.hello","title":{"value":"Hello"},"category":"Sample"}],
+                "keybindings": [{"command":"acme.hello","key":"ctrl+alt+h"}],
+                "menus": {"commandPalette":[{"command":"acme.hello","when":"editorTextFocus"}]},
+                "configuration": {"title":"Sample","properties":{"sample.enabled":{"type":"boolean","default":true,"description":"Enable"}}},
+                "languages": [{"id":"xsl","aliases":["XSL"],"extensions":[".xsl"],"configuration":"./lang.json"}],
+                "grammars": [{"language":"xsl","scopeName":"source.x","path":"./syntax.json"}],
+                "snippets": [{"language":"javascript","path":"./snippets.json"}],
+                "themes": [{"id":"sample","label":"Sample Theme","path":"./theme.json","uiTheme":"vs-dark"}],
+                "iconThemes": [{"id":"sample-icons","label":"Sample Icons","path":"./icons.json"}]
+            }
+        });
+        let loaded = convert_package(&dir, &package).unwrap();
+        assert_eq!(loaded.format, PackageFormat::VsCode);
+        assert!(loaded.warnings.iter().any(|warning| warning.contains("JavaScript")));
+        assert!(loaded.manifest.main.is_none());
+        assert_eq!(loaded.manifest.id(), "acme.vscode-sample");
+        assert_eq!(loaded.manifest.contributes.commands[0].label(), "Sample: Hello");
+        assert_eq!(loaded.manifest.contributes.configuration.properties.len(), 1);
+        assert_eq!(loaded.manifest.contributes.languages[0].tab_size, None);
+        assert_eq!(
+            loaded.manifest.contributes.languages[0].line_comment.as_deref(),
+            Some("//")
+        );
+        assert_eq!(loaded.manifest.contributes.themes[0].colors.comment.as_deref(), Some("#777777"));
+        assert_eq!(loaded.manifest.contributes.themes[0].colors.keyword.as_deref(), Some("#cc66ff"));
+        assert_eq!(loaded.manifest.contributes.themes[0].colors.accent.as_deref(), Some("#ff8800"));
+        assert_eq!(loaded.manifest.contributes.icon_themes[0].mappings.get("rs").map(String::as_str), Some("RS"));
+        assert_eq!(loaded.manifest.contributes.snippets[0].prefix, "clog");
+        assert_eq!(loaded.manifest.contributes.snippets[0].body.text(), "console.log($1);\n$0");
+        assert!(loaded.manifest.validate().is_empty(), "{:?}", loaded.manifest.validate());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn imports_theme_preview_palette_and_validates_colors() {
+        let theme = import_vscode_theme(
+            "ocean",
+            "Ocean",
+            "vs",
+            &json!({"colors": {"editor.background": "#fafafa", "editor.selectionBackground": "not-a-color"}}),
+        );
+        assert_eq!(theme.base, ThemeChoice::Light);
+        assert_eq!(theme.colors.background.as_deref(), Some("#fafafa"));
+        assert_eq!(theme.colors.selection, None);
+        let mut manifest = ExtensionManifest {
+            name: "theme".into(),
+            publisher: "acme".into(),
+            capabilities: vec![],
+            ..Default::default()
+        };
+        manifest.contributes.themes.push(ThemeContribution {
+            id: "bad".into(),
+            label: "Bad".into(),
+            base: ThemeChoice::Dark,
+            colors: ThemeOverrides {
+                keyword: Some("nope".into()),
+                ..Default::default()
+            },
+        });
+        assert!(manifest.validate().iter().any(|error| error.contains("invalid color")));
+    }
+}

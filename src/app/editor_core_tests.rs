@@ -1509,6 +1509,21 @@ fn settings_import_export_theme_overrides_and_fonts() {
     assert!(!bad.import_settings_from_path(&directory.join("missing.json")));
     assert!(bad.status.starts_with("Could not read settings file:"));
 
+    let invalid_settings = directory.join("invalid-settings.json");
+    fs::write(&invalid_settings, r#"{"rulers":"0"}"#).unwrap();
+    assert!(!bad.import_settings_from_path(&invalid_settings));
+    assert_eq!(
+        bad.status,
+        "Invalid settings: Rulers must be comma-separated column numbers (1-2000)"
+    );
+    fs::write(
+        &invalid_settings,
+        r#"{"language_settings":{"BAD KEY":{"tab_size":4}}}"#,
+    )
+    .unwrap();
+    assert!(!bad.import_settings_from_path(&invalid_settings));
+    assert!(bad.status.contains("Invalid language key"));
+
     let high_contrast = palette_for(ThemeChoice::HighContrast);
     assert_eq!(high_contrast.bg, Color32::from_rgb(0, 0, 0));
     assert_eq!(high_contrast.text, Color32::from_rgb(255, 255, 255));
@@ -1557,7 +1572,7 @@ fn settings_window_renders_all_sections_and_search_finds_command_labels() {
     let mut editor = editor_with_config(&directory, default_test_config());
     editor.settings_open = true;
     let ctx = egui::Context::default();
-    for tab in 0..9 {
+    for tab in 0..11 {
         editor.settings_tab = tab;
         editor.settings_search.clear();
         let mut output = ctx.run_ui(
@@ -1582,6 +1597,354 @@ fn settings_window_renders_all_sections_and_search_finds_command_labels() {
     output.textures_delta.clear();
     let texts = painted_texts(&output);
     assert!(texts.iter().any(|text| text == "Editor: Surround selection"));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn customization_presets_language_overrides_and_validation() {
+    let mut ui = settings::UiCustomization::default();
+    assert_eq!(ui.ordered_right_panels(), vec![
+        settings::RightPanel::Outline,
+        settings::RightPanel::AiChat,
+        settings::RightPanel::Debug,
+    ]);
+    ui.apply_preset(settings::LayoutPreset::Focus);
+    assert_eq!(ui.layout_preset, settings::LayoutPreset::Focus);
+    assert!(!ui.show_explorer_panel);
+    assert!(ui.compact_mode);
+    assert_eq!(ui.ordered_right_panels()[0], settings::RightPanel::AiChat);
+    ui.apply_preset(settings::LayoutPreset::Classic);
+    assert!(ui.menu_bar);
+    assert_eq!(ui.navigation, settings::NavigationStyle::MenuBar);
+    assert!(ui.show_explorer_panel);
+    ui.apply_preset(settings::LayoutPreset::Default);
+    assert!(!ui.menu_bar);
+    assert_eq!(ui.navigation, settings::NavigationStyle::TopBar);
+
+    ui.move_right_panel(settings::RightPanel::Debug, -1);
+    assert_eq!(ui.layout_preset, settings::LayoutPreset::Custom);
+    assert_eq!(ui.ordered_right_panels()[1], settings::RightPanel::Debug);
+    ui.move_right_panel(settings::RightPanel::Debug, -5);
+    assert_eq!(ui.ordered_right_panels()[0], settings::RightPanel::Debug);
+    ui.right_panel_order = vec![settings::RightPanel::Debug];
+    assert_eq!(ui.ordered_right_panels().len(), 3);
+    assert!(ui.ordered_right_panels().contains(&settings::RightPanel::AiChat));
+    assert!(ui.ordered_right_panels().contains(&settings::RightPanel::Outline));
+
+    let mut status = settings::StatusBarConfig::default();
+    assert!(status.show_cursor && status.show_diagnostics);
+    status.show_git = false;
+    status.hidden_extension_items.insert("nova.nova-samples:samples-hello".to_owned());
+    let json = serde_json::to_string(&status).unwrap();
+    let restored: settings::StatusBarConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored, status);
+    assert!(!restored.show_git);
+
+    let mut config = default_test_config();
+    let workspace = settings::WorkspaceSettings::default();
+    config.language_settings.insert("py".to_owned(), settings::LanguageSettings {
+        tab_size: Some(4),
+        word_wrap: Some(false),
+        rulers: Some("88, 120".to_owned()),
+        formatter: Some("lsp".to_owned()),
+        diagnostics: Some(true),
+        format_on_save: Some(false),
+    });
+    config.language_settings.insert("*".to_owned(), settings::LanguageSettings {
+        tab_size: Some(2),
+        ..Default::default()
+    });
+    assert_eq!(super::dialogs::validate_settings_draft(&config, &workspace), None);
+    config.language_settings.get_mut("py").unwrap().tab_size = Some(0);
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&config, &workspace),
+        Some("Invalid per-language editor settings (check tab size, rulers, and formatter)")
+    );
+    config.language_settings.get_mut("py").unwrap().tab_size = Some(4);
+    config.language_settings.get_mut("py").unwrap().rulers = Some("88, 0".to_owned());
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&config, &workspace),
+        Some("Invalid per-language editor settings (check tab size, rulers, and formatter)")
+    );
+    config.language_settings.get_mut("py").unwrap().rulers = Some("88, 2500".to_owned());
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&config, &workspace),
+        Some("Invalid per-language editor settings (check tab size, rulers, and formatter)")
+    );
+    config.language_settings.get_mut("py").unwrap().rulers = Some("88, 120".to_owned());
+    config.language_settings.get_mut("py").unwrap().formatter = Some("bad formatter".to_owned());
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&config, &workspace),
+        Some("Invalid per-language editor settings (check tab size, rulers, and formatter)")
+    );
+    config.language_settings.get_mut("py").unwrap().formatter = Some("nova.nova-samples".to_owned());
+    assert_eq!(super::dialogs::validate_settings_draft(&config, &workspace), None);
+    config.language_settings.insert("BAD KEY".to_owned(), settings::LanguageSettings::default());
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&config, &workspace),
+        Some("Invalid language key (use extension names like py, rs, * or _)")
+    );
+    config.language_settings.remove("BAD KEY");
+    config.language_font_sizes.insert("Bad Key".to_owned(), 14.0);
+    assert_eq!(
+        super::dialogs::validate_settings_draft(&config, &workspace),
+        Some("Invalid language key (use extension names like py, rs, * or _)")
+    );
+    assert_eq!(settings::normalize_language_key(".PY"), Some("py".to_owned()));
+    assert_eq!(settings::normalize_language_key("*"), Some("*".to_owned()));
+    assert_eq!(settings::normalize_language_key("c++"), Some("c++".to_owned()));
+    assert_eq!(settings::normalize_language_key("bad key"), None);
+    assert_eq!(settings::normalize_language_key(""), None);
+
+    let mut custom = settings::UiCustomization::default();
+    custom.layout_preset = settings::LayoutPreset::Classic;
+    custom.explorer_side = settings::PanelSide::Right;
+    custom.navigation = settings::NavigationStyle::ActivityBar;
+    custom.title_bar = settings::TitleBarStyle::TrafficLights;
+    custom.compact_mode = true;
+    custom.icon_style = settings::IconStyle::Minimal;
+    custom.icon_theme = "nova.nova-samples:nova-samples-icons".to_owned();
+    custom.theme_extension = "nova.nova-samples:nova-samples-dark".to_owned();
+    let roundtrip = serde_json::to_string(&custom).unwrap();
+    let restored: settings::UiCustomization = serde_json::from_str(&roundtrip).unwrap();
+    assert_eq!(restored, custom);
+    assert!(restored.title_bar.is_custom());
+    assert!(!settings::TitleBarStyle::Native.is_custom());
+}
+
+#[test]
+fn extension_language_configuration_grammar_menus_and_status_are_wired() {
+    let directory = temp_dir("ext-wiring");
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/extensions");
+    let mut registry = crate::extensions::registry::ExtensionRegistry::new(directory.join("extensions"));
+    registry
+        .install(&examples.join("vscode-declarative"), true, false)
+        .unwrap();
+    registry
+        .install(&examples.join("nova-samples"), true, false)
+        .unwrap();
+    drop(registry);
+
+    let mut config = default_test_config();
+    config.indent_size = 8;
+    let mut demo = EditorApp::new_with_config(
+        Some(directory.join("app.demo")),
+        "# note\nlet value = \"hi\"\ngreet(value)".to_owned(),
+        String::new(),
+        config.clone(),
+        Some(directory.clone()),
+    );
+    assert_eq!(
+        demo.extension_language_for_path(Path::new("app.demo")).as_deref(),
+        Some("demo-lang")
+    );
+    assert_eq!(demo.editor_language_id().as_deref(), Some("demo-lang"));
+    let syntax = demo.comment_metadata();
+    assert_eq!(syntax.language, "Demo Lang");
+    assert_eq!(syntax.line.as_deref(), Some("#"));
+    assert_eq!(
+        syntax.block.as_ref().map(|(start, end)| (start.as_str(), end.as_str())),
+        Some(("/*", "*/"))
+    );
+    assert_eq!(demo.active_tab_size(), 8);
+    let explorer_menu = demo.extension_menu_items("explorer/context");
+    assert_eq!(explorer_menu.len(), 1);
+    assert_eq!(explorer_menu[0].label, "Demo: Hello from VS Code package");
+    assert_eq!(explorer_menu[0].extension_id, "acme.vscode-declarative-demo");
+    assert_eq!(explorer_menu[0].command, "acme.demo.hello");
+    let spans = demo
+        .syntax_highlighter
+        .highlight_path(Some(Path::new("app.demo")), &demo.lines.join("\n"))
+        .unwrap();
+    for kind in [
+        HighlightKind::Comment,
+        HighlightKind::Keyword,
+        HighlightKind::String,
+        HighlightKind::Function,
+    ] {
+        assert!(
+            spans.iter().flatten().any(|span| span.kind == kind),
+            "missing {kind:?} highlight"
+        );
+    }
+
+    let mut sample = EditorApp::new_with_config(
+        Some(directory.join("main.sample")),
+        "print(\"hi\")".to_owned(),
+        String::new(),
+        config,
+        Some(directory.clone()),
+    );
+    assert_eq!(sample.editor_language_id().as_deref(), Some("sample"));
+    let syntax = sample.comment_metadata();
+    assert_eq!(syntax.language, "Nova Sample");
+    assert_eq!(syntax.line.as_deref(), Some("#"));
+    assert_eq!(
+        syntax.block.as_ref().map(|(start, end)| (start.as_str(), end.as_str())),
+        Some(("/*", "*/"))
+    );
+    assert_eq!(sample.active_tab_size(), 2);
+    let editor_menu = sample.extension_menu_items("editor/context");
+    assert!(
+        editor_menu
+            .iter()
+            .any(|item| item.label == "Nova Samples: Say Hello" && item.command == "samples.hello")
+    );
+    let status_items = sample.extension_status_items();
+    assert!(
+        status_items
+            .iter()
+            .any(|item| item.id == "samples-hello" && item.text == "Samples")
+    );
+    sample
+        .config
+        .language_settings
+        .insert(
+            "sample".to_owned(),
+            settings::LanguageSettings {
+                tab_size: Some(6),
+                ..Default::default()
+            },
+        );
+    assert_eq!(sample.active_tab_size(), 6);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn marketplace_prettier_commands_and_format_document_work_in_editor() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let directory = temp_dir("prettier-editor");
+    let workspace_dir = directory.join("workspace");
+    fs::create_dir_all(&workspace_dir).unwrap();
+    let source_path = workspace_dir.join("main.js");
+    let source = "const x={a:1,b:2}\n";
+    fs::write(&source_path, source).unwrap();
+    let mut config = default_test_config();
+    config.onboarding_complete = true;
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        config,
+        Some(directory.clone()),
+    );
+    editor.open_workspace_path(workspace_dir.clone());
+    editor.approve_workspace_trust();
+    editor.open_path(source_path.clone());
+    editor.refresh_extensions_scan();
+    let source_package = editor
+        .extensions_ui
+        .scan
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .find(|review| review.id() == "esbenp.prettier-vscode")
+        .map(|review| review.path.clone())
+        .expect("Prettier package should be in the marketplace");
+    editor
+        .extensions
+        .install(&source_package, true, false)
+        .unwrap();
+    editor.on_extensions_changed();
+
+    assert_eq!(editor.editor_language_id().as_deref(), Some("javascript"));
+    assert!(matches!(
+        editor.formatter_route(),
+        FormatterRoute::Extension(_)
+    ));
+
+    editor
+        .run_extension_command("esbenp.prettier-vscode", "prettier.forceFormatDocument")
+        .unwrap();
+    assert_eq!(editor.lines.join("\n").trim(), "const x = { a: 1, b: 2 };");
+
+    editor.replace_active_document_text(source.trim_end_matches('\n'));
+    editor.request_editor_action(true);
+    assert_eq!(editor.lines.join("\n").trim(), "const x = { a: 1, b: 2 };");
+    assert!(editor.status.contains("Formatted with esbenp.prettier-vscode"));
+
+    editor
+        .run_extension_command("esbenp.prettier-vscode", "prettier.createConfigFile")
+        .unwrap();
+    let config_path = workspace_dir.join(".prettierrc");
+    assert_eq!(
+        editor.file.as_deref().map(|path| fs::canonicalize(path).unwrap()),
+        Some(fs::canonicalize(&config_path).unwrap())
+    );
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        "{ \"tabWidth\": 2, \"useTabs\": false }"
+    );
+    editor
+        .run_extension_command("esbenp.prettier-vscode", "prettier.createConfigFile")
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        "{ \"tabWidth\": 2, \"useTabs\": false }"
+    );
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn theme_editor_draft_import_export_and_preview_palette() {
+    let directory = temp_dir("theme-io");
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.settings_draft.theme = ThemeChoice::HighContrast;
+    editor.settings_draft.theme_overrides.background = Some("#202020".to_owned());
+    editor.settings_draft.theme_overrides.keyword = Some("#ff00aa".to_owned());
+    editor.settings_draft.ui.theme_extension = "acme.demo:ocean".to_owned();
+    let exported = directory.join("nova-theme.json");
+    assert!(editor.export_theme_draft_to_path(&exported));
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&exported).unwrap()).unwrap();
+    assert_eq!(json["format"], "nova-theme/v1");
+    assert_eq!(json["theme"], "highcontrast");
+    assert_eq!(json["theme_extension"], "acme.demo:ocean");
+    assert_eq!(json["theme_overrides"]["keyword"], "#ff00aa");
+
+    let mut target = editor_with_config(&directory, default_test_config());
+    assert!(target.import_theme_draft_from_path(&exported));
+    assert_eq!(target.settings_draft.theme, ThemeChoice::HighContrast);
+    assert_eq!(target.settings_draft.ui.theme_extension, "acme.demo:ocean");
+    assert_eq!(target.settings_draft.theme_overrides.background.as_deref(), Some("#202020"));
+    assert_eq!(target.settings_draft.theme_overrides.keyword.as_deref(), Some("#ff00aa"));
+    // Import updates the preview draft but leaves saved configuration untouched until Save.
+    assert_eq!(target.base_config.theme, settings::EditorConfig::default().theme);
+    assert!(target.status.contains("Imported theme"));
+
+    let palette = crate::app::palette_with_extension_theme(
+        target.settings_draft.theme,
+        &target.settings_draft.theme_overrides,
+        &target.settings_draft.ui,
+        &[],
+    );
+    assert_eq!(palette.keyword, settings::parse_hex_color("#ff00aa").unwrap());
+    assert_eq!(palette.bg, settings::parse_hex_color("#202020").unwrap());
+
+    let overrides_only = directory.join("overrides.json");
+    fs::write(&overrides_only, r##"{"accent":"#112233"}"##).unwrap();
+    let mut third = editor_with_config(&directory, default_test_config());
+    assert!(third.import_theme_draft_from_path(&overrides_only));
+    assert_eq!(third.settings_draft.theme_overrides.accent.as_deref(), Some("#112233"));
+
+    let malformed = directory.join("bad-theme.json");
+    fs::write(&malformed, "{not json").unwrap();
+    assert!(!third.import_theme_draft_from_path(&malformed));
+    assert!(third.status.starts_with("Invalid theme JSON"));
+    let array = directory.join("array-theme.json");
+    fs::write(&array, "[]").unwrap();
+    assert!(!third.import_theme_draft_from_path(&array));
+    assert!(third.status.contains("JSON object"));
+    let bad_theme = directory.join("bad-choice.json");
+    fs::write(&bad_theme, r#"{"theme":"ultraviolet"}"#).unwrap();
+    assert!(!third.import_theme_draft_from_path(&bad_theme));
+    assert!(third.status.contains("Invalid theme choice"));
     fs::remove_dir_all(&directory).unwrap();
 }
 

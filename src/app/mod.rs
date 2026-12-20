@@ -7,6 +7,7 @@ mod dialogs;
 mod editing;
 mod editing_tools;
 mod explorer;
+mod extensions_ui;
 mod files;
 mod git;
 mod input;
@@ -139,6 +140,12 @@ const MINIMAP_MIN_VIEWPORT: f32 = 480.0;
 const BREADCRUMB_HEIGHT: f32 = 24.0;
 const MAX_UNDO_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 static NEXT_ATOMIC_SAVE_ID: AtomicU64 = AtomicU64::new(0);
+
+pub(super) enum FormatterRoute {
+    Disabled,
+    Lsp,
+    Extension(Option<String>),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
@@ -360,6 +367,37 @@ pub(crate) fn palette_with_overrides(theme: ThemeChoice, overrides: &settings::T
     palette
 }
 
+pub(crate) fn palette_with_extension_theme(
+    theme: ThemeChoice,
+    overrides: &settings::ThemeOverrides,
+    ui: &settings::UiCustomization,
+    manifests: &[&crate::extensions::manifest::ExtensionManifest],
+) -> Palette {
+    if !ui.theme_extension.trim().is_empty()
+        && let Some((_, contributed)) =
+            crate::extensions::theme_contribution(manifests, ui.theme_extension.trim())
+    {
+        let mut palette = palette_for(contributed.base);
+        apply_palette_overrides(&mut palette, &contributed.colors);
+        apply_palette_overrides(&mut palette, overrides);
+        return palette;
+    }
+    palette_with_overrides(theme, overrides)
+}
+
+fn effective_theme_choice(
+    config: &EditorConfig,
+    manifests: &[&crate::extensions::manifest::ExtensionManifest],
+) -> ThemeChoice {
+    if !config.ui.theme_extension.trim().is_empty()
+        && let Some((_, contributed)) =
+            crate::extensions::theme_contribution(manifests, config.ui.theme_extension.trim())
+    {
+        return contributed.base;
+    }
+    config.theme
+}
+
 fn apply_palette_overrides(palette: &mut Palette, overrides: &settings::ThemeOverrides) {
     if let Some(color) = settings::ThemeOverrides::color(&overrides.background) {
         palette.bg = color;
@@ -501,6 +539,7 @@ struct EditorApp {
     settings_binding_drafts: HashMap<String, String>,
     settings_new_language: String,
     settings_new_language_size: String,
+    settings_new_language_key: String,
     history_open: bool,
     history_entries: Vec<HistoryEntry>,
     history_selected: usize,
@@ -540,6 +579,13 @@ struct EditorApp {
     debug_ui: debug_ui::DebugUiState,
     test_manager: crate::testing::TestManager,
     test_ui: test_ui::TestUiState,
+    extensions: crate::extensions::ExtensionManager,
+    extensions_ui: extensions_ui::ExtensionsUiState,
+    extension_lint_dirty: bool,
+    extension_lint_ready: Option<Instant>,
+    extension_lint_key: Option<String>,
+    extension_revision_seen: u64,
+    settings_preview_palette_active: bool,
 }
 
 impl Deref for EditorApp {
@@ -607,7 +653,29 @@ impl EditorApp {
         config: EditorConfig,
         config_dir: Option<PathBuf>,
     ) -> Self {
-        let palette = palette_with_overrides(config.theme, &config.theme_overrides);
+        let extension_root = config_dir
+            .as_deref()
+            .map(|directory| directory.join("extensions"))
+            .unwrap_or_else(|| {
+                app_data_directory()
+                    .map(|directory| directory.join("extensions"))
+                    .unwrap_or_else(|_| env::temp_dir().join("Nova").join("extensions"))
+            });
+        let extensions = crate::extensions::ExtensionManager::new(extension_root);
+        let mut syntax_highlighter = SyntaxHighlighter::default();
+        syntax_highlighter.set_extension_grammars(extensions.loaded_grammars(true));
+        let active_manifests: Vec<&crate::extensions::manifest::ExtensionManifest> = extensions
+            .active_extensions(true)
+            .into_iter()
+            .map(|extension| &extension.manifest)
+            .collect();
+        let palette = palette_with_extension_theme(
+            config.theme,
+            &config.theme_overrides,
+            &config.ui,
+            &active_manifests,
+        );
+        drop(active_manifests);
         let task_state = task_runner::TaskCenterState::new(config_dir.as_deref());
         Self {
             tabs: TabManager::new(Document::new(file, content, status)),
@@ -634,7 +702,7 @@ impl EditorApp {
             hover_popup_anchor: None,
             hover_popup_offset: Vec2::ZERO,
             hover_popup_max_offset: Vec2::ZERO,
-            syntax_highlighter: SyntaxHighlighter::default(),
+            syntax_highlighter,
             syntax_spans: Vec::new(),
             syntax_dirty: true,
             syntax_cache_receiver: None,
@@ -711,6 +779,7 @@ impl EditorApp {
             settings_binding_drafts: HashMap::new(),
             settings_new_language: String::new(),
             settings_new_language_size: String::new(),
+            settings_new_language_key: String::new(),
             history_open: false,
             history_entries: Vec::new(),
             history_selected: 0,
@@ -748,6 +817,13 @@ impl EditorApp {
             debug_ui: debug_ui::DebugUiState::default(),
             test_manager: crate::testing::TestManager::new(),
             test_ui: test_ui::TestUiState::default(),
+            extensions,
+            extensions_ui: extensions_ui::ExtensionsUiState::default(),
+            extension_lint_dirty: false,
+            extension_lint_ready: None,
+            extension_lint_key: None,
+            extension_revision_seen: 0,
+            settings_preview_palette_active: false,
         }
     }
 
@@ -955,15 +1031,151 @@ impl EditorApp {
         self.lsp.request_diagnostics();
     }
 
+    pub(super) fn active_tab_size(&self) -> usize {
+        let explicit = self
+            .active_language_key()
+            .and_then(|key| self.config.language_settings.get(&key))
+            .and_then(|language| language.tab_size);
+        if let Some(size) = explicit {
+            return size.clamp(1, 16);
+        }
+        if let Some(size) = self
+            .active_extension_language()
+            .and_then(|language| language.tab_size.or(language.indent_size))
+        {
+            return size.clamp(1, 16);
+        }
+        self.config
+            .tab_size_for_path(self.file.as_deref())
+            .clamp(1, 16)
+    }
+
+    pub(super) fn active_language_key(&self) -> Option<String> {
+        let extension = self
+            .file
+            .as_deref()
+            .and_then(|path| path.extension())
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.to_ascii_lowercase());
+        if let Some(extension) = &extension
+            && self.config.language_settings.contains_key(extension)
+        {
+            return Some(extension.clone());
+        }
+        self.config
+            .language_settings
+            .contains_key("*")
+            .then(|| "*".to_owned())
+    }
+
+    pub(super) fn toggle_word_wrap(&mut self) {
+        let key = self.active_language_key();
+        let mut handled = false;
+        if let Some(key) = key.as_deref()
+            && let Some(language) = self.base_config.language_settings.get_mut(key)
+            && let Some(current) = language.word_wrap.as_mut()
+        {
+            *current = !*current;
+            handled = true;
+        }
+        if !handled {
+            self.base_config.word_wrap = !self.base_config.word_wrap;
+        }
+        self.scroll_row = 0;
+        self.scroll_col = 0;
+        self.save_base_config();
+        self.apply_effective_config();
+        self.status = format!(
+            "Word wrap {}",
+            if self.word_wrap { "on" } else { "off" }
+        );
+    }
+
+    pub(super) fn sync_language_view_settings(&mut self) {
+        let wrap = self.config.word_wrap_for_path(self.file.as_deref());
+        if self.word_wrap != wrap {
+            self.word_wrap = wrap;
+            self.invalidate_wrapped_lines_cache();
+        }
+    }
+
+    pub(super) fn has_extension_formatter_for_active(&self) -> bool {
+        let Some(language) = self.editor_language_id() else {
+            return false;
+        };
+        self.extensions
+            .formatter_for_language(&language, self.workspace_trusted())
+            .is_some()
+    }
+
+    pub(super) fn formatter_route(&self) -> FormatterRoute {
+        let preference = self
+            .config
+            .formatter_preference_for_path(self.file.as_deref())
+            .map(str::to_owned);
+        match preference.as_deref() {
+            Some("none") => FormatterRoute::Disabled,
+            Some("lsp") => FormatterRoute::Lsp,
+            Some("extension") => FormatterRoute::Extension(None),
+            Some(extension_id) => FormatterRoute::Extension(Some(extension_id.to_owned())),
+            None => {
+                let lsp_can_format = self.lsp.has_active_document()
+                    && (self.lsp.capabilities().enabled_feature_count() == 0
+                        || self.lsp.capabilities().formatting);
+                if self.has_extension_formatter_for_active() && !lsp_can_format {
+                    FormatterRoute::Extension(None)
+                } else {
+                    FormatterRoute::Lsp
+                }
+            }
+        }
+    }
+
+    pub(super) fn format_active_document_with_extension(
+        &mut self,
+        only: Option<&str>,
+    ) -> Result<bool, String> {
+        let source = self.lines.join("\n");
+        match self.apply_extension_format(&source, only)? {
+            Some((extension_id, formatted)) => {
+                if formatted == source {
+                    self.status = format!("Document is already formatted ({extension_id})");
+                    return Ok(false);
+                }
+                if self.replace_active_document_text(&formatted) {
+                    self.status = format!("Formatted with {extension_id}");
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            None => Err(
+                "No extension formatter is available for this language (check that the extension is enabled and the workspace is trusted)"
+                    .to_owned(),
+            ),
+        }
+    }
+
     pub(super) fn apply_effective_config(&mut self) {
         let previous_vim = self.config.vim_mode;
         self.config = self.workspace_settings.apply_to(&self.base_config);
-        self.word_wrap = self.config.word_wrap;
+        self.word_wrap = self
+            .config
+            .word_wrap_for_path(self.file.as_deref());
         if !self.config.smooth_scroll || self.config.reduced_motion {
             self.display_scroll_row = self.scroll_row as f32;
         }
         self.terminal.set_shell_config(self.config.terminal.clone());
-        self.palette = palette_with_overrides(self.config.theme, &self.config.theme_overrides);
+        let palette = {
+            let manifests = self.active_extension_manifests();
+            palette_with_extension_theme(
+                self.config.theme,
+                &self.config.theme_overrides,
+                &self.config.ui,
+                &manifests,
+            )
+        };
+        self.palette = palette;
         if previous_vim != self.config.vim_mode {
             for (_, document) in self.tabs.iter_mut() {
                 document.mode = if self.config.vim_mode {
@@ -978,6 +1190,14 @@ impl EditorApp {
         }
         self.inlay_hints_dirty = true;
         self.inlay_hints_ready = None;
+        self.lsp.set_diagnostics_suppressed(
+            !self
+                .config
+                .diagnostics_enabled_for_path(self.file.as_deref()),
+        );
+        self.extension_lint_dirty = true;
+        self.extension_lint_ready = Some(Instant::now() + Duration::from_millis(250));
+        self.diagnostics_dirty = true;
         self.invalidate_wrapped_lines_cache();
     }
 
@@ -1028,6 +1248,58 @@ impl EditorApp {
         }
     }
 
+    fn extension_lsp_servers(&self) -> Vec<lsp::ExtensionLspServer> {
+        let manifests = self.active_extension_manifests();
+        let languages = crate::extensions::language_contributions(&manifests);
+        let mut servers = Vec::new();
+        for manifest in manifests {
+            if !manifest
+                .has_capability(crate::extensions::manifest::Capability::Process)
+            {
+                continue;
+            }
+            let id = manifest.id();
+            for server in &manifest.contributes.lsp {
+                let language = server.language.trim();
+                if language.is_empty() || server.command.trim().is_empty() {
+                    continue;
+                }
+                let mut file_extensions = server.file_extensions.clone();
+                if file_extensions.is_empty() {
+                    for (owner, contribution) in &languages {
+                        if owner == &id && contribution.id.eq_ignore_ascii_case(language) {
+                            file_extensions.extend(contribution.extensions.iter().cloned());
+                        }
+                    }
+                }
+                file_extensions = file_extensions
+                    .into_iter()
+                    .map(|extension| {
+                        extension
+                            .trim()
+                            .trim_start_matches('.')
+                            .to_ascii_lowercase()
+                    })
+                    .filter(|extension| !extension.is_empty())
+                    .collect();
+                if file_extensions.is_empty()
+                    && let Some(dot_extension) = language.strip_prefix('.')
+                {
+                    file_extensions.push(dot_extension.to_ascii_lowercase());
+                }
+                servers.push(lsp::ExtensionLspServer {
+                    language: language.to_ascii_lowercase(),
+                    program: server.command.clone(),
+                    args: server.args.clone(),
+                    name: manifest.display_name(),
+                    install_hint: server.install_hint.clone(),
+                    file_extensions,
+                });
+            }
+        }
+        servers
+    }
+
     fn sync_lsp_document(&mut self) {
         self.lsp_document_sync_needed = false;
         if let Some(pending) = self.format_on_save_pending.clone()
@@ -1044,6 +1316,13 @@ impl EditorApp {
         self.lsp_change_ready = None;
         self.inlay_hints_dirty = true;
         self.inlay_hints_ready = Some(Instant::now() + Duration::from_millis(120));
+        self.lsp.set_diagnostics_suppressed(
+            !self
+                .config
+                .diagnostics_enabled_for_path(self.file.as_deref()),
+        );
+        let extension_servers = self.extension_lsp_servers();
+        self.lsp.set_extension_servers(extension_servers);
         if let Some(path) = self.file.clone() {
             let source = self.lines.join("\n");
             let workspace_root = self.workspace.root().map(Path::to_path_buf);
@@ -1166,6 +1445,8 @@ impl EditorApp {
             || self.goto_open
             || self.open_folder_open
             || self.settings_open
+            || self.extensions_ui.open
+            || self.extensions_ui.review.is_some()
             || self.recent_open
             || self.diagnostics_open
             || self.quick_fixes_open
@@ -1402,9 +1683,35 @@ pub(crate) fn run() -> eframe::Result {
             None,
         ),
     };
+    let (initial_palette, initial_theme) = {
+        let extension_root = config_dir
+            .as_deref()
+            .map(|directory| directory.join("extensions"))
+            .unwrap_or_else(|| {
+                app_data_directory()
+                    .map(|directory| directory.join("extensions"))
+                    .unwrap_or_else(|_| env::temp_dir().join("Nova").join("extensions"))
+            });
+        let manager = crate::extensions::ExtensionManager::new(extension_root);
+        let manifests: Vec<&crate::extensions::manifest::ExtensionManifest> = manager
+            .active_extensions(true)
+            .into_iter()
+            .map(|extension| &extension.manifest)
+            .collect();
+        (
+            palette_with_extension_theme(
+                config.theme,
+                &config.theme_overrides,
+                &config.ui,
+                &manifests,
+            ),
+            effective_theme_choice(&config, &manifests),
+        )
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Nova")
+            .with_decorations(!config.ui.title_bar.is_custom())
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
@@ -1413,12 +1720,12 @@ pub(crate) fn run() -> eframe::Result {
         "Nova",
         options,
         Box::new(move |creation_context| {
-            let palette = palette_with_overrides(config.theme, &config.theme_overrides);
-            let mut visuals = match config.theme {
+            let palette = initial_palette;
+            let mut visuals = match initial_theme {
                 ThemeChoice::Dark | ThemeChoice::HighContrast => egui::Visuals::dark(),
                 ThemeChoice::Light => egui::Visuals::light(),
             };
-            if config.theme == ThemeChoice::HighContrast {
+            if initial_theme == ThemeChoice::HighContrast {
                 visuals.window_stroke = egui::Stroke::new(1.5, palette.border);
                 visuals.selection.bg_fill = palette.selection;
                 visuals.selection.stroke = egui::Stroke::new(1.0, palette.text);
@@ -1445,7 +1752,7 @@ pub(crate) fn run() -> eframe::Result {
                 widget.bg_stroke = egui::Stroke::new(1.0, palette.border);
             }
             creation_context.egui_ctx.set_visuals(visuals);
-            let egui_theme = match config.theme {
+            let egui_theme = match initial_theme {
                 ThemeChoice::Dark | ThemeChoice::HighContrast => egui::Theme::Dark,
                 ThemeChoice::Light => egui::Theme::Light,
             };
@@ -1519,6 +1826,7 @@ pub(crate) fn run() -> eframe::Result {
                 app.workspace_state.trust_prompt_open = true;
             }
             app.sync_terminal_working_directory();
+            app.on_extensions_changed();
             app.sync_lsp_document();
             if let Some(error) = font_error {
                 app.status = format!("{} | {error}", app.status);

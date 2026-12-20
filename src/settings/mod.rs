@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub(super) fn default_true() -> bool {
@@ -7,6 +7,7 @@ pub(super) fn default_true() -> bool {
 }
 
 mod ai;
+mod customization;
 mod editor;
 mod keybindings;
 mod lsp;
@@ -19,6 +20,7 @@ mod workspace_settings;
 mod tests;
 
 pub use ai::*;
+pub use customization::*;
 pub use editor::*;
 pub use keybindings::*;
 pub use lsp::*;

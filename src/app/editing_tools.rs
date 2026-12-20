@@ -17,11 +17,45 @@ pub(super) struct ActiveSnippet {
     doc_id: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CommentSyntax {
-    pub language: &'static str,
-    pub line: Option<&'static str>,
-    pub block: Option<(&'static str, &'static str)>,
+    pub language: String,
+    pub line: Option<String>,
+    pub block: Option<(String, String)>,
+}
+
+impl CommentSyntax {
+    fn from_static(
+        language: &'static str,
+        line: Option<&'static str>,
+        block: Option<(&'static str, &'static str)>,
+    ) -> Self {
+        Self {
+            language: language.to_owned(),
+            line: line.map(str::to_owned),
+            block: block.map(|(start, end)| (start.to_owned(), end.to_owned())),
+        }
+    }
+}
+
+pub(crate) fn comment_syntax_for_contribution(
+    language: &crate::extensions::manifest::LanguageContribution,
+) -> CommentSyntax {
+    CommentSyntax {
+        language: if language.label.trim().is_empty() {
+            language.id.clone()
+        } else {
+            language.label.clone()
+        },
+        line: language
+            .line_comment
+            .clone()
+            .filter(|marker| !marker.trim().is_empty()),
+        block: language.block_comment.as_ref().and_then(|block| {
+            (!block.start.is_empty() && !block.end.is_empty())
+                .then(|| (block.start.clone(), block.end.clone()))
+        }),
+    }
 }
 
 pub(crate) fn comment_syntax_for_path(path: Option<&Path>) -> CommentSyntax {
@@ -33,57 +67,29 @@ pub(crate) fn comment_syntax_for_path(path: Option<&Path>) -> CommentSyntax {
         .as_deref()
         .and_then(crate::language::profile_for_language)
     {
-        return CommentSyntax {
-            language: if profile.id == "html" {
+        return CommentSyntax::from_static(
+            if profile.id == "html" {
                 "Markup"
             } else {
                 profile.label
             },
-            line: profile.line_comment,
-            block: profile.block_comment,
-        };
+            profile.line_comment,
+            profile.block_comment,
+        );
     }
     match extension.as_deref() {
-        Some("xml" | "svg") => CommentSyntax {
-            language: "Markup",
-            line: None,
-            block: Some(("<!--", "-->")),
-        },
-        Some("pyi") => CommentSyntax {
-            language: "Python",
-            line: Some("#"),
-            block: None,
-        },
-        Some("lua") => CommentSyntax {
-            language: "Lua",
-            line: Some("--"),
-            block: Some(("--[[", "]]")),
-        },
-        Some("hs" | "lhs") => CommentSyntax {
-            language: "Haskell",
-            line: Some("--"),
-            block: Some(("{-", "-}")),
-        },
-        Some("tex") => CommentSyntax {
-            language: "TeX",
-            line: Some("%"),
-            block: None,
-        },
-        Some("ini" | "cfg") => CommentSyntax {
-            language: "INI",
-            line: Some(";"),
-            block: None,
-        },
-        Some("kt" | "kts" | "swift" | "php" | "scala" | "dart" | "zig") => CommentSyntax {
-            language: "C-style",
-            line: Some("//"),
-            block: Some(("/*", "*/")),
-        },
-        _ => CommentSyntax {
-            language: "Default",
-            line: Some("//"),
-            block: Some(("/*", "*/")),
-        },
+        Some("xml" | "svg") => CommentSyntax::from_static("Markup", None, Some(("<!--", "-->"))),
+        Some("pyi") => CommentSyntax::from_static("Python", Some("#"), None),
+        Some("lua") => CommentSyntax::from_static("Lua", Some("--"), Some(("--[[", "]]"))),
+        Some("hs" | "lhs") => {
+            CommentSyntax::from_static("Haskell", Some("--"), Some(("{-", "-}")))
+        }
+        Some("tex") => CommentSyntax::from_static("TeX", Some("%"), None),
+        Some("ini" | "cfg") => CommentSyntax::from_static("INI", Some(";"), None),
+        Some("kt" | "kts" | "swift" | "php" | "scala" | "dart" | "zig") => {
+            CommentSyntax::from_static("C-style", Some("//"), Some(("/*", "*/")))
+        }
+        _ => CommentSyntax::from_static("Default", Some("//"), Some(("/*", "*/"))),
     }
 }
 
@@ -1600,7 +1606,7 @@ impl EditorApp {
 
     pub(super) fn convert_indentation(&mut self, use_tabs: bool) {
         let (start, end) = self.selected_line_range();
-        let indent_size = self.config.indent_size.clamp(1, 8);
+        let indent_size = self.active_tab_size().clamp(1, 8);
         let mut changed_any = false;
         let converted: Vec<String> = self.lines[start..=end]
             .iter()
@@ -1922,12 +1928,17 @@ impl EditorApp {
     }
 
     pub(super) fn comment_metadata(&self) -> CommentSyntax {
+        if let Some(language) = self.active_extension_language()
+            && (language.line_comment.is_some() || language.block_comment.is_some())
+        {
+            return comment_syntax_for_contribution(&language);
+        }
         comment_syntax_for_path(self.file.as_deref())
     }
 
     pub(super) fn toggle_comment(&mut self) {
         let metadata = self.comment_metadata();
-        let Some(marker) = metadata.line else {
+        let Some(marker) = metadata.line.as_deref() else {
             self.status = format!(
                 "{} has no line comment syntax — use block comment toggle",
                 metadata.language
@@ -1985,7 +1996,11 @@ impl EditorApp {
 
     pub(super) fn toggle_block_comment(&mut self) {
         let metadata = self.comment_metadata();
-        let Some((open_marker, close_marker)) = metadata.block else {
+        let Some((open_marker, close_marker)) = metadata
+            .block
+            .as_ref()
+            .map(|(open, close)| (open.as_str(), close.as_str()))
+        else {
             self.status = format!(
                 "{} has no block comment syntax — use line comment toggle",
                 metadata.language

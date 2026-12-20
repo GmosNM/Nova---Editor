@@ -438,19 +438,40 @@ fn case_transforms_cover_all_styles_and_multi_selection() {
 #[test]
 fn comment_metadata_and_line_and_block_comments() {
     let rust = comment_syntax_for_path(Some(Path::new("src/main.rs")));
-    assert_eq!((rust.language, rust.line, rust.block), ("Rust", Some("//"), Some(("/*", "*/"))));
+    assert_eq!(
+        (rust.language.as_str(), rust.line.as_deref(), rust.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+        ("Rust", Some("//"), Some(("/*", "*/")))
+    );
     let python = comment_syntax_for_path(Some(Path::new("script.py")));
-    assert_eq!((python.line, python.block), (Some("#"), None));
+    assert_eq!(
+        (python.line.as_deref(), python.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+        (Some("#"), None)
+    );
     let html = comment_syntax_for_path(Some(Path::new("index.html")));
-    assert_eq!((html.line, html.block), (None, Some(("<!--", "-->"))));
+    assert_eq!(
+        (html.line.as_deref(), html.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+        (None, Some(("<!--", "-->")))
+    );
     let sql = comment_syntax_for_path(Some(Path::new("query.sql")));
-    assert_eq!((sql.line, sql.block), (Some("--"), Some(("/*", "*/"))));
+    assert_eq!(
+        (sql.line.as_deref(), sql.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+        (Some("--"), Some(("/*", "*/")))
+    );
     let lua = comment_syntax_for_path(Some(Path::new("init.lua")));
-    assert_eq!((lua.line, lua.block), (Some("--"), Some(("--[[", "]]"))));
+    assert_eq!(
+        (lua.line.as_deref(), lua.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+        (Some("--"), Some(("--[[", "]]")))
+    );
     let json = comment_syntax_for_path(Some(Path::new("data.json")));
-    assert_eq!((json.line, json.block), (None, Some(("/*", "*/"))));
+    assert_eq!(
+        (json.line.as_deref(), json.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+        (None, Some(("/*", "*/")))
+    );
     let default = comment_syntax_for_path(None);
-    assert_eq!((default.line, default.block), (Some("//"), Some(("/*", "*/"))));
+    assert_eq!(
+        (default.line.as_deref(), default.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+        (Some("//"), Some(("/*", "*/")))
+    );
 
     let mut python_editor = EditorApp::new(
         Some(PathBuf::from("script.py")),

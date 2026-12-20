@@ -38,12 +38,26 @@ pub struct SyntaxCacheUpdate {
 }
 
 pub(super) fn syntax_cache_key(path: Option<&Path>, source: &str) -> String {
+    syntax_cache_key_with_grammar(path, source, "")
+}
+
+pub(super) fn syntax_cache_key_with_grammar(
+    path: Option<&Path>,
+    source: &str,
+    grammar_fingerprint: &str,
+) -> String {
     let mut hash = 14695981039346656037u64;
     for byte in path
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default()
         .as_bytes()
     {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    hash ^= 0xff;
+    hash = hash.wrapping_mul(1099511628211);
+    for byte in grammar_fingerprint.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(1099511628211);
     }
@@ -98,6 +112,7 @@ pub struct SyntaxHighlighter {
     pack: Pack,
     configurations: HashMap<String, HighlightConfiguration>,
     highlighter: Highlighter,
+    extension_grammars: Vec<crate::extensions::ContributedGrammar>,
 }
 
 impl Default for SyntaxHighlighter {
@@ -106,11 +121,19 @@ impl Default for SyntaxHighlighter {
             pack: Pack::new(),
             configurations: HashMap::new(),
             highlighter: Highlighter::new(),
+            extension_grammars: Vec::new(),
         }
     }
 }
 
 impl SyntaxHighlighter {
+    pub fn set_extension_grammars(
+        &mut self,
+        grammars: Vec<crate::extensions::ContributedGrammar>,
+    ) {
+        self.extension_grammars = grammars;
+    }
+
     pub fn function_folds(
         &self,
         path: Option<&Path>,
@@ -188,6 +211,12 @@ impl SyntaxHighlighter {
         let Some(path) = path else {
             return Ok(empty_lines());
         };
+        if let Some(contributed) =
+            crate::extensions::extension_grammar_for_path(&self.extension_grammars, path)
+        {
+            let spans = contributed.grammar.highlight(source);
+            return Ok(split_spans_by_line(source, &spans));
+        }
         let path = path.to_string_lossy();
         let Some(language_name) = detect_language_from_path(&path) else {
             return Ok(empty_lines());

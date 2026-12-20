@@ -68,6 +68,44 @@ pub(super) fn validate_settings_draft(
         .lsp_server_settings
         .as_deref()
         .is_none_or(server_settings_valid);
+    let language_keys_valid = config.language_settings.keys().all(|key| {
+        settings::normalize_language_key(key).as_deref() == Some(key.as_str())
+    }) && config
+        .language_font_sizes
+        .keys()
+        .all(|key| settings::normalize_language_key(key).as_deref() == Some(key.as_str()));
+    let language_settings_valid = config.language_settings.values().all(|language| {
+        if let Some(size) = language.tab_size
+            && !(1..=16).contains(&size)
+        {
+            return false;
+        }
+        if let Some(rulers) = &language.rulers {
+            for part in rulers.split(|ch: char| matches!(ch, ',' | ' ' | ';')) {
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                if part
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|column| (1..=2000).contains(column))
+                    .is_none()
+                {
+                    return false;
+                }
+            }
+        }
+        if let Some(formatter) = &language.formatter {
+            let trimmed = formatter.trim();
+            if trimmed.len() > 120
+                || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+            {
+                return false;
+            }
+        }
+        true
+    });
     if !valid {
         Some("Invalid shortcut in settings")
     } else if !rulers_valid {
@@ -76,6 +114,10 @@ pub(super) fn validate_settings_draft(
         Some("Invalid theme color override (use #RRGGBB)")
     } else if !font_sizes_valid {
         Some("Language font size must be between 6 and 96")
+    } else if !language_keys_valid {
+        Some("Invalid language key (use extension names like py, rs, * or _)")
+    } else if !language_settings_valid {
+        Some("Invalid per-language editor settings (check tab size, rulers, and formatter)")
     } else if !server_settings_valid(&config.lsp.server_settings) {
         Some("Invalid language server settings JSON")
     } else if !workspace_server_valid {
@@ -141,8 +183,44 @@ fn settings_page_meta(tab: usize) -> (&'static str, &'static str) {
         6 => ("Workspace", "Trust, overrides, and workspace files"),
         7 => ("Terminal", "Profiles, appearance, search and integration"),
         8 => ("Files & safety", "External changes, backups, and large files"),
+        9 => ("UI & icons", "Layout, panels, title bar, status bar, themes and file icons"),
+        10 => ("Languages", "Per-language indentation, wrapping, rulers, formatter and diagnostics"),
         _ => ("Settings", "Configure Nova"),
     }
+}
+
+fn apply_palette_visuals(ctx: &egui::Context, theme: ThemeChoice, palette: Palette) {
+    let mut visuals = match theme {
+        ThemeChoice::Dark | ThemeChoice::HighContrast => egui::Visuals::dark(),
+        ThemeChoice::Light => egui::Visuals::light(),
+    };
+    if theme == ThemeChoice::HighContrast {
+        visuals.window_stroke = egui::Stroke::new(1.5, palette.border);
+        visuals.selection.bg_fill = palette.selection;
+        visuals.selection.stroke = egui::Stroke::new(1.0, palette.text);
+    }
+    visuals.panel_fill = palette.panel;
+    visuals.window_fill = palette.panel;
+    visuals.extreme_bg_color = palette.bg;
+    visuals.widgets.noninteractive.bg_fill = palette.panel;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.border);
+    visuals.widgets.inactive.bg_fill = palette.surface;
+    visuals.widgets.hovered.bg_fill = palette.surface.gamma_multiply(1.12);
+    visuals.widgets.active.bg_fill = palette.surface.gamma_multiply(0.9);
+    visuals.widgets.inactive.weak_bg_fill = palette.surface;
+    visuals.widgets.hovered.weak_bg_fill = palette.surface.gamma_multiply(1.12);
+    visuals.widgets.active.weak_bg_fill = palette.surface.gamma_multiply(0.9);
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = egui::CornerRadius::same(6);
+        widget.bg_stroke = egui::Stroke::new(1.0, palette.border);
+    }
+    ctx.set_visuals(visuals);
 }
 
 fn settings_heading(ui: &mut egui::Ui, text: &str, palette: &Palette) {
@@ -1388,6 +1466,31 @@ impl EditorApp {
 
     pub(super) fn show_settings(&mut self, ctx: &egui::Context) {
         let mut visible = self.settings_open;
+        if visible {
+            let (preview_palette, preview_theme) = {
+                let manifests = self.active_extension_manifests();
+                let palette = palette_with_extension_theme(
+                    self.settings_draft.theme,
+                    &self.settings_draft.theme_overrides,
+                    &self.settings_draft.ui,
+                    &manifests,
+                );
+                let theme = if !self.settings_draft.ui.theme_extension.trim().is_empty()
+                    && let Some((_, contributed)) = crate::extensions::theme_contribution(
+                        &manifests,
+                        self.settings_draft.ui.theme_extension.trim(),
+                    )
+                {
+                    contributed.base
+                } else {
+                    self.settings_draft.theme
+                };
+                (palette, theme)
+            };
+            self.palette = preview_palette;
+            self.settings_preview_palette_active = true;
+            apply_palette_visuals(ctx, preview_theme, preview_palette);
+        }
         let mut save = false;
         let mut import_clicked = false;
         let mut export_clicked = false;
@@ -1464,6 +1567,8 @@ impl EditorApp {
                                 "Workspace",
                                 "Terminal",
                                 "Files & safety",
+                                "UI & icons",
+                                "Languages",
                             ]
                             .iter()
                             .enumerate()
@@ -2427,6 +2532,12 @@ impl EditorApp {
                     if section(8, "Files & safety", "files autosave watcher external reload backups history version large file safety chord") {
                         self.show_settings_safety(ui);
                     }
+                    if section(9, "UI & icons", "layout preset explorer dock docking panels right order panel order activity bar menu bar compact title bar traffic lights status bar status items icon icons icon theme mapping badges visibility theme preview theme editor import export") {
+                        self.show_settings_ui_icons(ui);
+                    }
+                    if section(10, "Languages", "languages language per-language tab size word wrap rulers formatter diagnostics format on save extension language override") {
+                        self.show_settings_languages(ui);
+                    }
                                 });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -2532,23 +2643,23 @@ impl EditorApp {
         self.settings_open = visible;
         if !visible {
             self.settings_binding_drafts.clear();
+            if self.settings_preview_palette_active {
+                self.settings_preview_palette_active = false;
+                self.apply_effective_config();
+                let _ = self.apply_config_visuals_and_fonts(ctx);
+            }
         }
     }
 
     fn apply_config_visuals_and_fonts(&mut self, ctx: &egui::Context) -> Option<String> {
-        let mut visuals = match self.config.theme {
-            ThemeChoice::Dark | ThemeChoice::HighContrast => egui::Visuals::dark(),
-            ThemeChoice::Light => egui::Visuals::light(),
+        let (theme, palette) = {
+            let manifests = self.active_extension_manifests();
+            (effective_theme_choice(&self.config, &manifests), self.palette)
         };
-        if self.config.theme == ThemeChoice::HighContrast {
-            visuals.window_stroke = egui::Stroke::new(1.5, self.palette.border);
-            visuals.selection.bg_fill = self.palette.selection;
-            visuals.selection.stroke = egui::Stroke::new(1.0, self.palette.text);
-        }
-        visuals.panel_fill = self.palette.panel;
-        visuals.window_fill = self.palette.panel;
-        visuals.extreme_bg_color = self.palette.bg;
-        ctx.set_visuals(visuals);
+        apply_palette_visuals(ctx, theme, palette);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(
+            !self.config.ui.title_bar.is_custom(),
+        ));
         configure_windows_fonts(ctx, &self.config.font_fallbacks, self.config.font_ligatures).err()
     }
 
@@ -2690,14 +2801,87 @@ impl EditorApp {
     }
 
     fn show_settings_appearance(&mut self, ui: &mut egui::Ui) {
+        let theme_options: Vec<(String, String, String)> = {
+            let manifests = self.active_extension_manifests();
+            let mut options = Vec::new();
+            for manifest in manifests {
+                for theme in &manifest.contributes.themes {
+                    options.push((
+                        format!("{}:{}", manifest.id(), theme.id),
+                        if theme.label.trim().is_empty() {
+                            theme.id.clone()
+                        } else {
+                            theme.label.clone()
+                        },
+                        manifest.display_name(),
+                    ));
+                }
+            }
+            options
+        };
         settings_heading(ui, "Theme", &self.palette);
         ui.horizontal_wrapped(|ui| {
             for theme in ThemeChoice::ALL {
                 ui.selectable_value(&mut self.settings_draft.theme, theme, theme.label());
             }
         });
-        let preview =
-            palette_with_overrides(self.settings_draft.theme, &self.settings_draft.theme_overrides);
+        ui.horizontal(|ui| {
+            ui.label("Extension theme");
+            let selected_label = if self.settings_draft.ui.theme_extension.trim().is_empty() {
+                "Base theme".to_owned()
+            } else {
+                theme_options
+                    .iter()
+                    .find(|(id, _, _)| id == self.settings_draft.ui.theme_extension.trim())
+                    .map(|(_, label, extension)| format!("{label} — {extension}"))
+                    .unwrap_or_else(|| {
+                        format!(
+                            "{} (not available)",
+                            self.settings_draft.ui.theme_extension.trim()
+                        )
+                    })
+            };
+            egui::ComboBox::from_id_salt("settings-theme-extension")
+                .selected_text(selected_label)
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.settings_draft.ui.theme_extension,
+                        String::new(),
+                        "Base theme",
+                    );
+                    for (id, label, extension) in &theme_options {
+                        ui.selectable_value(
+                            &mut self.settings_draft.ui.theme_extension,
+                            id.clone(),
+                            format!("{label} — {extension}"),
+                        );
+                    }
+                });
+        });
+        let appearance_palette = self.palette;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Import theme JSON...").clicked() {
+                self.import_theme_draft();
+            }
+            if ui.button("Export theme JSON...").clicked() {
+                self.export_theme_draft();
+            }
+            ui.label(
+                RichText::new("Colors and theme changes preview live in the editor; Save settings keeps them.")
+                    .small()
+                    .color(appearance_palette.muted),
+            );
+        });
+        let preview = {
+            let manifests = self.active_extension_manifests();
+            palette_with_extension_theme(
+                self.settings_draft.theme,
+                &self.settings_draft.theme_overrides,
+                &self.settings_draft.ui,
+                &manifests,
+            )
+        };
         ui.horizontal_wrapped(|ui| {
             for (name, color) in [
                 ("bg", preview.bg),
@@ -2996,6 +3180,374 @@ impl EditorApp {
             });
     }
 
+    fn show_settings_ui_icons(&mut self, ui: &mut egui::Ui) {
+        let icon_themes: Vec<(String, String, String)> = {
+            let manifests = self.active_extension_manifests();
+            let mut themes = Vec::new();
+            for manifest in manifests {
+                for theme in &manifest.contributes.icon_themes {
+                    themes.push((
+                        format!("{}:{}", manifest.id(), theme.id),
+                        if theme.label.trim().is_empty() {
+                            theme.id.clone()
+                        } else {
+                            theme.label.clone()
+                        },
+                        manifest.display_name(),
+                    ));
+                }
+            }
+            themes
+        };
+        let mut extension_status_entries: Vec<(String, String, String)> = Vec::new();
+        {
+            let manifests = self.active_extension_manifests();
+            for manifest in manifests {
+                let id = manifest.id();
+                for item in &manifest.contributes.status_bar {
+                    if item.text.trim().is_empty() {
+                        continue;
+                    }
+                    extension_status_entries.push((
+                        format!("{id}:{}", item.id),
+                        item.id.clone(),
+                        format!("{}: {}", manifest.display_name(), item.text),
+                    ));
+                }
+            }
+        }
+        settings_heading(ui, "Layout", &self.palette);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Preset");
+            for preset in settings::LayoutPreset::ALL {
+                let selected = self.settings_draft.ui.layout_preset == preset;
+                if ui.selectable_label(selected, preset.label()).clicked() {
+                    if preset == settings::LayoutPreset::Custom {
+                        self.settings_draft.ui.layout_preset = preset;
+                    } else {
+                        self.settings_draft.ui.apply_preset(preset);
+                    }
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.settings_draft.ui.show_explorer_panel,
+                "Show explorer panel",
+            );
+            ui.label("Explorer dock side");
+            for side in settings::PanelSide::ALL {
+                if ui
+                    .selectable_value(
+                        &mut self.settings_draft.ui.explorer_side,
+                        side,
+                        side.label(),
+                    )
+                    .changed()
+                {
+                    self.settings_draft.ui.layout_preset = settings::LayoutPreset::Custom;
+                }
+            }
+        });
+        ui.label(RichText::new("Right-side panel order").small().color(self.palette.muted));
+        let mut move_panel: Option<(settings::RightPanel, i32)> = None;
+        let order = self.settings_draft.ui.ordered_right_panels();
+        for (index, panel) in order.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(panel.label());
+                if index > 0 && ui.small_button("Up").clicked() {
+                    move_panel = Some((*panel, -1));
+                }
+                if index + 1 < order.len() && ui.small_button("Down").clicked() {
+                    move_panel = Some((*panel, 1));
+                }
+            });
+        }
+        if let Some((panel, delta)) = move_panel {
+            self.settings_draft.ui.move_right_panel(panel, delta);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Navigation");
+            for style in settings::NavigationStyle::ALL {
+                if ui
+                    .selectable_value(&mut self.settings_draft.ui.navigation, style, style.label())
+                    .changed()
+                {
+                    self.settings_draft.ui.layout_preset = settings::LayoutPreset::Custom;
+                    if style == settings::NavigationStyle::MenuBar {
+                        self.settings_draft.ui.menu_bar = true;
+                    }
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(&mut self.settings_draft.ui.compact_mode, "Compact mode")
+                .changed()
+            {
+                self.settings_draft.ui.layout_preset = settings::LayoutPreset::Custom;
+            }
+            ui.checkbox(
+                &mut self.settings_draft.ui.menu_bar,
+                "Show native-style menu bar",
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Title bar");
+            for style in settings::TitleBarStyle::ALL {
+                ui.selectable_value(&mut self.settings_draft.ui.title_bar, style, style.label());
+            }
+            ui.label(
+                RichText::new("Custom title bars render inside the app with window drag and controls.")
+                    .small()
+                    .color(self.palette.muted),
+            );
+        });
+        ui.separator();
+        settings_heading(ui, "Status bar", &self.palette);
+        let status_bar = &mut self.settings_draft.ui.status_bar;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut status_bar.show_language, "Language");
+            ui.checkbox(&mut status_bar.show_lsp, "LSP");
+            ui.checkbox(&mut status_bar.show_ts_stats, "Editor stats");
+            ui.checkbox(&mut status_bar.show_git, "Git");
+            ui.checkbox(&mut status_bar.show_tasks, "Tasks");
+            ui.checkbox(&mut status_bar.show_tests, "Tests");
+            ui.checkbox(&mut status_bar.show_debug, "Debug");
+            ui.checkbox(&mut status_bar.show_cursor, "Cursor position");
+            ui.checkbox(&mut status_bar.show_diagnostics, "Diagnostics");
+            ui.checkbox(&mut status_bar.show_status_text, "Status message");
+            ui.checkbox(&mut status_bar.show_trust, "Workspace trust");
+        });
+        if !extension_status_entries.is_empty() {
+            ui.label(
+                RichText::new("Extension status bar items")
+                    .small()
+                    .color(self.palette.muted),
+            );
+            for (qualified, raw, label) in &extension_status_entries {
+                let mut visible = !status_bar.hidden_extension_items.contains(qualified)
+                    && !status_bar.hidden_extension_items.contains(raw);
+                if ui.checkbox(&mut visible, label).changed() {
+                    if visible {
+                        status_bar.hidden_extension_items.remove(qualified);
+                        status_bar.hidden_extension_items.remove(raw);
+                    } else {
+                        status_bar.hidden_extension_items.insert(qualified.clone());
+                    }
+                }
+            }
+        }
+        if ui.button("Reset status bar visibility").clicked() {
+            *status_bar = settings::StatusBarConfig::default();
+        }
+        ui.separator();
+        settings_heading(ui, "File icons", &self.palette);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Icon style");
+            for style in settings::IconStyle::ALL {
+                ui.selectable_value(&mut self.settings_draft.ui.icon_style, style, style.label());
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Icon theme");
+            let selected_label = if self.settings_draft.ui.icon_theme.trim().is_empty() {
+                "Built-in file icons".to_owned()
+            } else {
+                icon_themes
+                    .iter()
+                    .find(|(id, _, _)| id == self.settings_draft.ui.icon_theme.trim())
+                    .map(|(_, label, extension)| format!("{label} — {extension}"))
+                    .unwrap_or_else(|| {
+                        format!("{} (not available)", self.settings_draft.ui.icon_theme.trim())
+                    })
+            };
+            egui::ComboBox::from_id_salt("settings-icon-theme")
+                .selected_text(selected_label)
+                .width(250.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.settings_draft.ui.icon_theme,
+                        String::new(),
+                        "Built-in file icons",
+                    );
+                    for (id, label, extension) in &icon_themes {
+                        ui.selectable_value(
+                            &mut self.settings_draft.ui.icon_theme,
+                            id.clone(),
+                            format!("{label} — {extension}"),
+                        );
+                    }
+                });
+        });
+        ui.label("Custom file-type icon mapping (one per line: pattern=badge)");
+        let response = ui.add(
+            egui::TextEdit::multiline(&mut self.settings_draft.custom_icons)
+                .desired_rows(4)
+                .desired_width(420.0)
+                .hint_text("*.rs=RS\nDockerfile=DK\n*.sql=SQL"),
+        );
+        add_text_edit_context_menu(&response, ui.ctx(), &self.settings_draft.custom_icons);
+        ui.label(
+            RichText::new(
+                "Patterns match exact names, extensions, or globs. Badges are drawn as 1-3 character labels; extension icon themes are merged after custom mappings. Built-in icons cover source code, web, data/config, lockfiles, Docker/Makefiles, docs, images, media, archives, fonts, binaries and shell scripts.",
+            )
+            .small()
+            .color(self.palette.muted),
+        );
+    }
+
+    fn show_settings_languages(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new(
+                "Per-language overrides use file extensions as keys (for example py, rs, md) or * for all files. Create, remove, and edit them here; new languages can also be registered by extensions.",
+            )
+            .small()
+            .color(self.palette.muted),
+        );
+        let default_tab = self.settings_draft.indent_size.clamp(1, 16);
+        let mut remove_key: Option<String> = None;
+        for (key, language) in self.settings_draft.language_settings.iter_mut() {
+            ui.push_id(key.as_str(), |ui| {
+                egui::Frame::NONE
+                    .fill(self.palette.bg)
+                    .stroke(egui::Stroke::new(1.0, self.palette.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(if key == "*" {
+                                    "All languages (*)".to_owned()
+                                } else {
+                                    format!("*.{key}")
+                                })
+                                .strong()
+                                .color(self.palette.text),
+                            );
+                            if ui.small_button("Remove").clicked() {
+                                remove_key = Some(key.clone());
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            let mut tab_enabled = language.tab_size.is_some();
+                            if ui.checkbox(&mut tab_enabled, "Tab size").changed() {
+                                language.tab_size = if tab_enabled {
+                                    Some(default_tab)
+                                } else {
+                                    None
+                                };
+                            }
+                            if let Some(size) = language.tab_size.as_mut() {
+                                ui.add(egui::DragValue::new(size).range(1..=16));
+                            }
+                            language_tristate_control(
+                                ui,
+                                &format!("lang-wrap-{key}"),
+                                "Word wrap",
+                                &mut language.word_wrap,
+                            );
+                            language_tristate_control(
+                                ui,
+                                &format!("lang-diagnostics-{key}"),
+                                "Diagnostics",
+                                &mut language.diagnostics,
+                            );
+                            language_tristate_control(
+                                ui,
+                                &format!("lang-format-save-{key}"),
+                                "Format on save",
+                                &mut language.format_on_save,
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Rulers");
+                            let mut rulers = language.rulers.clone().unwrap_or_default();
+                            let response = ui.add(
+                                egui::TextEdit::singleline(&mut rulers)
+                                    .hint_text("Inherit (e.g. 80, 120)")
+                                    .desired_width(150.0),
+                            );
+                            if response.changed() {
+                                language.rulers = if rulers.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(rulers.trim().to_owned())
+                                };
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Formatter");
+                            let mut formatter = language.formatter.clone().unwrap_or_default();
+                            let response = ui.add(
+                                egui::TextEdit::singleline(&mut formatter)
+                                    .hint_text("Inherit (lsp, extension, none, or id)")
+                                    .desired_width(220.0),
+                            );
+                            if response.changed() {
+                                language.formatter = if formatter.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(formatter.trim().to_owned())
+                                };
+                            }
+                            for preset in ["lsp", "extension", "none"] {
+                                let selected = language.formatter.as_deref() == Some(preset);
+                                if ui.selectable_label(selected, preset).clicked() {
+                                    language.formatter = Some(preset.to_owned());
+                                }
+                            }
+                            if language.formatter.is_some() && ui.small_button("Clear").clicked() {
+                                language.formatter = None;
+                            }
+                        });
+                    });
+            });
+        }
+        if let Some(key) = remove_key {
+            self.settings_draft.language_settings.remove(&key);
+        }
+        ui.add_space(6.0);
+        let mut add_clicked = false;
+        ui.horizontal(|ui| {
+            ui.label("Add language");
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.settings_new_language_key)
+                    .hint_text("py, rs, md, *")
+                    .desired_width(110.0),
+            );
+            add_text_edit_context_menu(&response, ui.ctx(), &self.settings_new_language_key);
+            if ui.button("Add language").clicked() {
+                add_clicked = true;
+            }
+        });
+        if add_clicked {
+            match settings::normalize_language_key(&self.settings_new_language_key) {
+                Some(key) => {
+                    if self.settings_draft.language_settings.contains_key(&key) {
+                        self.status = format!("Language settings for `{key}` already exist");
+                    } else {
+                        self.settings_draft
+                            .language_settings
+                            .insert(key.clone(), settings::LanguageSettings::default());
+                        self.settings_new_language_key.clear();
+                        self.status = format!("Added language settings for `{key}`");
+                    }
+                }
+                None => {
+                    self.status = "Enter a language key such as py, rs, md or *".to_owned();
+                }
+            }
+        }
+        ui.label(
+            RichText::new(
+                "Formatter routing: `lsp` uses the active language server, `extension` uses an extension formatter hook, `none` disables formatting, or enter an extension id. Diagnostics off hides LSP diagnostics for matching files.",
+            )
+            .small()
+            .color(self.palette.muted),
+        );
+    }
+
     fn show_settings_safety(&mut self, ui: &mut egui::Ui) {
         settings_heading(ui, "External files", &self.palette);
         ui.checkbox(
@@ -3044,10 +3596,29 @@ impl EditorApp {
     }
 
     pub(super) fn request_editor_action(&mut self, format: bool) {
+        if format {
+            match self.formatter_route() {
+                FormatterRoute::Disabled => {
+                    self.action_snapshot = None;
+                    self.format_on_save_pending = None;
+                    self.status = "Formatting is disabled for this language (formatter: none)".to_owned();
+                    return;
+                }
+                FormatterRoute::Extension(only) => {
+                    self.action_snapshot = None;
+                    self.format_on_save_pending = None;
+                    if let Err(error) = self.format_active_document_with_extension(only.as_deref()) {
+                        self.status = format!("Format failed: {error}");
+                    }
+                    return;
+                }
+                FormatterRoute::Lsp => {}
+            }
+        }
         self.action_snapshot = Some(self.document_snapshot());
         self.format_on_save_pending = None;
         let sent = if format {
-            let tab_size = self.config.indent_size.clamp(1, 16) as u32;
+            let tab_size = self.active_tab_size().clamp(1, 16) as u32;
             self.lsp.request_format_with_tab_size(tab_size)
         } else {
             self.lsp.request_quick_fix(self.lsp_cursor_position())
@@ -3167,6 +3738,40 @@ impl EditorApp {
             self.lsp_tools.pending_action_title = None;
         }
         self.quick_fixes_open = visible;
+    }
+}
+
+fn language_tristate_control(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    value: &mut Option<bool>,
+) {
+    let mut mode = match value {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    ui.label(label);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(match mode {
+            0 => "Inherit",
+            1 => "Off",
+            _ => "On",
+        })
+        .width(78.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut mode, 0, "Inherit");
+            ui.selectable_value(&mut mode, 1, "Off");
+            ui.selectable_value(&mut mode, 2, "On");
+        });
+    let next = match mode {
+        0 => None,
+        1 => Some(false),
+        _ => Some(true),
+    };
+    if next != *value {
+        *value = next;
     }
 }
 

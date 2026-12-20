@@ -274,6 +274,7 @@ impl EditorApp {
                 let root = self.workspace.root().map(Path::to_path_buf).unwrap_or(path);
                 remember_recent(&mut self.recent_workspaces, root.clone());
                 self.workspace_state.sync_workspace_tab(self.workspace.roots());
+                self.on_extensions_changed();
                 if !self.workspace_trusted() {
                     self.workspace_state.trust_prompt_root = Some(root.clone());
                     self.workspace_state.trust_prompt_open = true;
@@ -646,18 +647,54 @@ impl EditorApp {
                     format!("Saved {} ({})", path.display(), self.encoding.label())
                 };
                 if allow_format
-                    && self.config.format_on_save
+                    && self.config.format_on_save_for_path(Some(&path))
                     && self.file.as_ref() == Some(&path)
-                    && self.lsp.has_active_document()
                 {
-                    self.action_snapshot = Some(self.document_snapshot());
-                    let tab_size = self.config.indent_size.clamp(1, 16) as u32;
-                    if self.lsp.request_format_with_tab_size(tab_size) {
-                        self.format_on_save_pending = Some(path.clone());
-                        self.lsp_tools.format_purpose = lsp_state::FormatPurpose::Save;
-                        self.status = format!("Saved {} (formatting...)", path.display());
-                    } else {
-                        self.action_snapshot = None;
+                    match self.formatter_route() {
+                        FormatterRoute::Disabled => {}
+                        FormatterRoute::Extension(only) => {
+                            let source = self.lines.join("\n");
+                            match self.apply_extension_format(&source, only.as_deref()) {
+                                Ok(Some((extension_id, formatted))) if formatted != source => {
+                                    if self.replace_active_document_text(&formatted) {
+                                        let formatted_saved =
+                                            self.save_to_path_with_format(path.clone(), false);
+                                        if formatted_saved {
+                                            self.status = format!(
+                                                "Saved and formatted {} ({extension_id})",
+                                                path.display()
+                                            );
+                                        }
+                                    }
+                                }
+                                Ok(Some((extension_id, _))) => {
+                                    self.status = format!(
+                                        "Saved {} (already formatted by {extension_id})",
+                                        path.display()
+                                    );
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    self.status = format!(
+                                        "Saved {} (format failed: {error})",
+                                        path.display()
+                                    );
+                                }
+                            }
+                        }
+                        FormatterRoute::Lsp => {
+                            if self.lsp.has_active_document() {
+                                self.action_snapshot = Some(self.document_snapshot());
+                                let tab_size = self.active_tab_size().clamp(1, 16) as u32;
+                                if self.lsp.request_format_with_tab_size(tab_size) {
+                                    self.format_on_save_pending = Some(path.clone());
+                                    self.lsp_tools.format_purpose = lsp_state::FormatPurpose::Save;
+                                    self.status = format!("Saved {} (formatting...)", path.display());
+                                } else {
+                                    self.action_snapshot = None;
+                                }
+                            }
+                        }
                     }
                 }
                 if self
@@ -1792,6 +1829,13 @@ impl EditorApp {
             }
         };
         config.migrate();
+        if let Some(error) = super::dialogs::validate_settings_draft(
+            &config,
+            &settings::WorkspaceSettings::default(),
+        ) {
+            self.status = format!("Invalid settings: {error}");
+            return false;
+        }
         if let Some(directory) = self.config_dir.as_deref()
             && let Err(error) = save_editor_config(directory, &config)
         {
@@ -1833,6 +1877,140 @@ impl EditorApp {
                 self.status = error;
                 false
             }
+        }
+    }
+
+    pub(super) fn import_theme_draft_from_path(&mut self, path: &Path) -> bool {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = format!("Could not read theme file: {error}");
+                return false;
+            }
+        };
+        let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(error) => {
+                self.status = format!("Invalid theme JSON: {error}");
+                return false;
+            }
+        };
+        if !value.is_object() {
+            self.status = "Theme file must be a JSON object".to_owned();
+            return false;
+        }
+        if value.get("theme").is_none()
+            && value.get("theme_extension").is_none()
+            && value.get("theme_overrides").is_none()
+        {
+            match serde_json::from_value::<settings::ThemeOverrides>(value) {
+                Ok(overrides) => {
+                    self.settings_draft.theme_overrides = overrides;
+                    self.status = format!(
+                        "Imported theme colors {} (preview; Save settings to keep it)",
+                        path.display()
+                    );
+                    return true;
+                }
+                Err(error) => {
+                    self.status = format!("Invalid theme JSON: {error}");
+                    return false;
+                }
+            }
+        }
+        let theme = value
+            .get("theme")
+            .cloned()
+            .filter(|value| !value.is_null())
+            .map(serde_json::from_value::<ThemeChoice>);
+        let theme_extension = value
+            .get("theme_extension")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned);
+        let theme_overrides = value
+            .get("theme_overrides")
+            .cloned()
+            .filter(|value| !value.is_null())
+            .map(serde_json::from_value::<settings::ThemeOverrides>);
+        let theme = match theme {
+            Some(Ok(theme)) => Some(theme),
+            Some(Err(error)) => {
+                self.status = format!("Invalid theme choice: {error}");
+                return false;
+            }
+            None => None,
+        };
+        let theme_overrides = match theme_overrides {
+            Some(Ok(overrides)) => Some(overrides),
+            Some(Err(error)) => {
+                self.status = format!("Invalid theme color overrides: {error}");
+                return false;
+            }
+            None => None,
+        };
+        if let Some(theme) = theme {
+            self.settings_draft.theme = theme;
+        }
+        if let Some(theme_extension) = theme_extension {
+            self.settings_draft.ui.theme_extension = theme_extension;
+        }
+        if let Some(theme_overrides) = theme_overrides {
+            self.settings_draft.theme_overrides = theme_overrides;
+        }
+        self.status = format!(
+            "Imported theme {} (preview; Save settings to keep it)",
+            path.display()
+        );
+        true
+    }
+
+    pub(super) fn export_theme_draft_to_path(&mut self, path: &Path) -> bool {
+        let value = serde_json::json!({
+            "format": "nova-theme/v1",
+            "theme": self.settings_draft.theme,
+            "theme_extension": self.settings_draft.ui.theme_extension,
+            "theme_overrides": self.settings_draft.theme_overrides,
+        });
+        let contents = match serde_json::to_vec_pretty(&value) {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.status = format!("Could not serialize theme: {error}");
+                return false;
+            }
+        };
+        match fs::write(path, contents) {
+            Ok(()) => {
+                self.status = format!("Exported theme to {}", path.display());
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not export theme: {error}");
+                false
+            }
+        }
+    }
+
+    pub(super) fn import_theme_draft(&mut self) {
+        match choose_file(false, None) {
+            Ok(Some(path)) => {
+                self.import_theme_draft_from_path(&path);
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn export_theme_draft(&mut self) {
+        let default = self
+            .config_dir
+            .as_ref()
+            .map(|directory| directory.join("nova-theme.json"));
+        match choose_file(true, default.as_ref()) {
+            Ok(Some(path)) => {
+                self.export_theme_draft_to_path(&path);
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error,
         }
     }
 

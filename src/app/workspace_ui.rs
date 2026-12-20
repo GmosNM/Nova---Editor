@@ -261,6 +261,7 @@ impl EditorApp {
         self.workspace_state.trust_prompt_open = false;
         self.workspace_state.trust_prompt_root = None;
         self.status = format!("Trusted workspace {}", root.display());
+        self.on_extensions_changed();
     }
 
     pub(super) fn revoke_workspace_trust(&mut self) {
@@ -272,6 +273,7 @@ impl EditorApp {
             .trusted_workspaces
             .retain(|trusted| canonical_or_self(trusted) != canonical);
         self.status = "Workspace is now in restricted mode".to_owned();
+        self.on_extensions_changed();
     }
 
     pub(super) fn ensure_workspace_trusted(&mut self, feature: &str) -> bool {
@@ -708,11 +710,34 @@ impl EditorApp {
                 ui.text_edit_singleline(&mut self.workspace_state.template_name);
                 ui.separator();
                 for template in WorkspaceTemplate::ALL {
-                    ui.selectable_value(
-                        &mut self.workspace_state.template_selected,
-                        template,
-                        template.label(),
+                    let selected = self.extensions_ui.template_extension.is_none()
+                        && self.workspace_state.template_selected == template;
+                    if ui.selectable_label(selected, template.label()).clicked() {
+                        self.workspace_state.template_selected = template;
+                        self.extensions_ui.template_extension = None;
+                    }
+                }
+                let extension_templates = self.extension_templates();
+                if !extension_templates.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Extension templates")
+                            .strong()
+                            .size(11.0)
+                            .color(self.palette.muted),
                     );
+                    for (key, label, description, extension_id) in extension_templates {
+                        let selected = self.extensions_ui.template_extension.as_deref()
+                            == Some(key.as_str());
+                        let response = ui.selectable_label(
+                            selected,
+                            format!("{label} ({extension_id})"),
+                        );
+                        if response.clicked() {
+                            self.extensions_ui.template_extension = Some(key);
+                        }
+                        response.on_hover_text(description);
+                    }
                 }
                 ui.separator();
                 create = ui.button("Create project").clicked();
@@ -726,13 +751,35 @@ impl EditorApp {
                 self.status = "Enter a destination folder".to_owned();
             } else {
                 let path = PathBuf::from(path_text);
-                match workspace::create_template(&path, self.workspace_state.template_selected, &self.workspace_state.template_name) {
-                    Ok(()) => {
-                        self.workspace_state.templates_open = false;
-                        self.open_workspace_path(path);
-                        self.status = format!("Created project from {}", self.workspace_state.template_selected.label());
+                if let Some(key) = self.extensions_ui.template_extension.clone() {
+                    let Some(template) = self.extension_template_contribution(&key) else {
+                        self.status = "Selected extension template is no longer available".to_owned();
+                        self.workspace_state.templates_open = visible;
+                        return;
+                    };
+                    match crate::extensions::create_extension_template(&path, &template) {
+                        Ok(created) => {
+                            self.workspace_state.templates_open = false;
+                            self.open_workspace_path(path);
+                            self.status = format!(
+                                "Created {} file(s) from extension template {}",
+                                created.len(),
+                                template.label
+                            );
+                        }
+                        Err(error) => {
+                            self.status = format!("Could not create project: {error}");
+                        }
                     }
-                    Err(error) => self.status = format!("Could not create project: {error}"),
+                } else {
+                    match workspace::create_template(&path, self.workspace_state.template_selected, &self.workspace_state.template_name) {
+                        Ok(()) => {
+                            self.workspace_state.templates_open = false;
+                            self.open_workspace_path(path);
+                            self.status = format!("Created project from {}", self.workspace_state.template_selected.label());
+                        }
+                        Err(error) => self.status = format!("Could not create project: {error}"),
+                    }
                 }
             }
         }

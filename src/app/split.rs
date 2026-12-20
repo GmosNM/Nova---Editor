@@ -325,7 +325,7 @@ impl EditorApp {
             }
             let repaired;
             let preview_text = if repair_paste {
-                repaired = markdown::undo_paste_autoindent(&text, self.config.indent_size);
+                repaired = markdown::undo_paste_autoindent(&text, self.active_tab_size());
                 repaired.as_str()
             } else {
                 &text

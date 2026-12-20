@@ -22,6 +22,8 @@ impl Default for LspClient {
             root: None,
             server_program: None,
             server_name: None,
+            extension_servers: Vec::new(),
+            diagnostics_suppressed: false,
             configuration: LspConfiguration::default(),
             #[cfg(test)]
             server_override: None,
@@ -41,6 +43,7 @@ impl Default for LspClient {
             completions: Vec::new(),
             completion_prefix: String::new(),
             diagnostics: Vec::new(),
+            extension_diagnostics: None,
             workspace_diagnostics: HashMap::new(),
             diagnostic_revision: 0,
             diagnostics_token: 0,
@@ -97,6 +100,38 @@ impl Default for LspClient {
 impl LspClient {
     pub fn set_repaint_context(&mut self, context: eframe::egui::Context) {
         self.repaint_context = Some(context);
+    }
+
+    pub fn set_extension_servers(&mut self, mut servers: Vec<ExtensionLspServer>) -> bool {
+        servers.sort_by(|left, right| {
+            left.language
+                .cmp(&right.language)
+                .then(left.program.cmp(&right.program))
+        });
+        servers.dedup_by(|left, right| left.language == right.language);
+        if self.extension_servers == servers {
+            return false;
+        }
+        self.extension_servers = servers;
+        true
+    }
+
+    pub fn extension_servers(&self) -> &[ExtensionLspServer] {
+        &self.extension_servers
+    }
+
+    pub fn set_diagnostics_suppressed(&mut self, suppressed: bool) {
+        if self.diagnostics_suppressed == suppressed {
+            return;
+        }
+        self.diagnostics_suppressed = suppressed;
+        if suppressed {
+            if !self.diagnostics.is_empty() {
+                self.diagnostics.clear();
+                self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+            }
+            self.diagnostics_token = self.diagnostics_token.wrapping_add(1);
+        }
     }
 
     #[cfg(test)]
@@ -183,7 +218,24 @@ impl LspClient {
         let root = workspace_root
             .map(Path::to_path_buf)
             .or_else(|| path.parent().map(Path::to_path_buf));
-        let language = language_for_path(path);
+        let mut language = language_for_path(path);
+        if let Some(server) = self
+            .extension_servers
+            .iter()
+            .find(|server| extension_server_matches_path(server, path))
+        {
+            let unsupported_builtin = language
+                .as_deref()
+                .is_some_and(|language| server_spec(language).is_none());
+            let known_extension_language = language.as_deref().is_some_and(|language| {
+                self.extension_servers
+                    .iter()
+                    .any(|candidate| candidate.language.eq_ignore_ascii_case(language))
+            });
+            if language.is_none() || (unsupported_builtin && !known_extension_language) {
+                language = Some(server.language.clone());
+            }
+        }
         let mut configuration = configuration.clone();
         if language.as_deref() != Some("python") {
             configuration.python_environment = None;
@@ -207,22 +259,103 @@ impl LspClient {
             self.status = format!("No language server mapping for {}", path.display());
             return;
         };
-        let Some((language_id, candidates, install_hint)) = server_spec(&language) else {
+        let extension_server = self
+            .extension_servers
+            .iter()
+            .find(|server| server.language.eq_ignore_ascii_case(&language))
+            .cloned();
+        let builtin_spec = server_spec(&language).map(|(language_id, candidates, hint)| {
+            (
+                language_id,
+                candidates,
+                hint,
+                prioritize_candidates(candidates, configuration.preferred_server(&language)),
+            )
+        });
+        if extension_server.is_none() && builtin_spec.is_none() {
             self.deactivate_document();
             self.status = format!("No language server configured for {language}");
             return;
-        };
-        let ordered_candidates = prioritize_candidates(candidates, configuration.preferred_server(&language));
+        }
+        let language_id = builtin_spec
+            .as_ref()
+            .map(|(language_id, _, _, _)| *language_id)
+            .unwrap_or(language.as_str());
+        let install_hint = builtin_spec
+            .as_ref()
+            .map(|(_, _, hint, _)| *hint)
+            .unwrap_or("the extension language server");
         #[cfg(test)]
-        let resolved_server = self
-            .server_override
-            .clone()
-            .or_else(|| find_server(&ordered_candidates));
+        let resolved_server = if let Some(server) = extension_server.clone() {
+            find_extension_server(&server).map(|program| {
+                (
+                    program,
+                    server.args.clone(),
+                    server.name.clone(),
+                    server.install_hint.clone(),
+                )
+            })
+        } else {
+            self.server_override
+                .clone()
+                .map(|(program, args, name)| {
+                    (
+                        program,
+                        args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+                        name.to_owned(),
+                        String::new(),
+                    )
+                })
+                .or_else(|| {
+                    builtin_spec.as_ref().and_then(|(_, _, _, ordered)| {
+                        find_server(ordered).map(|(program, args, name)| {
+                            (
+                                program,
+                                args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+                                name.to_owned(),
+                                String::new(),
+                            )
+                        })
+                    })
+                })
+        };
         #[cfg(not(test))]
-        let resolved_server = find_server(&ordered_candidates);
-        let Some((program, args, server_name)) = resolved_server else {
+        let resolved_server = if let Some(server) = extension_server.as_ref() {
+            find_extension_server(server).map(|program| {
+                (
+                    program,
+                    server.args.clone(),
+                    server.name.clone(),
+                    server.install_hint.clone(),
+                )
+            })
+        } else {
+            builtin_spec.as_ref().and_then(|(_, _, _, ordered)| {
+                find_server(ordered).map(|(program, args, name)| {
+                    (
+                        program,
+                        args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+                        name.to_owned(),
+                        String::new(),
+                    )
+                })
+            })
+        };
+        let Some((program, args, server_name, _extension_hint)) = resolved_server else {
             self.deactivate_document();
-            self.status = format!("LSP: install {install_hint} and add it to PATH ({language})");
+            if let Some(server) = extension_server.as_ref() {
+                let hint = if server.install_hint.trim().is_empty() {
+                    server.name.as_str()
+                } else {
+                    server.install_hint.trim()
+                };
+                self.status = format!(
+                    "LSP: extension server `{}` command `{}` not found ({hint})",
+                    server.name, server.program
+                );
+            } else {
+                self.status = format!("LSP: install {install_hint} and add it to PATH ({language})");
+            }
             return;
         };
 
@@ -278,12 +411,13 @@ impl LspClient {
         let initial_text = source.to_owned();
         let worker_uri = uri.clone();
         let worker_program = program.clone();
+        let worker_server_name = server_name.clone();
         let worker_configuration = configuration.clone();
         thread::spawn(move || {
             run_lsp_worker(
                 worker_program,
                 args,
-                server_name.to_owned(),
+                worker_server_name,
                 file_path,
                 root,
                 worker_uri,
@@ -299,7 +433,7 @@ impl LspClient {
         self.sender = Some(sender);
         self.receiver = Some(receiver);
         self.server_program = Some(program);
-        self.server_name = Some(server_name.to_owned());
+        self.server_name = Some(server_name.clone());
         self.configuration = configuration;
         self.status = format!("LSP: starting {server_name}");
         self.state = LspStatus::Connecting;
@@ -366,8 +500,50 @@ impl LspClient {
         self.workspace_symbol_cache.len()
     }
 
+    pub fn set_extension_diagnostics(&mut self, path: Option<&Path>, mut items: Vec<Diagnostic>) {
+        items.sort_by(|left, right| {
+            left.line
+                .cmp(&right.line)
+                .then(left.start.cmp(&right.start))
+                .then(left.severity.cmp(&right.severity))
+                .then_with(|| left.message.cmp(&right.message))
+        });
+        let unchanged = match (&self.extension_diagnostics, &path) {
+            (Some((cached, existing)), Some(path)) => {
+                cached == path
+                    && existing.len() == items.len()
+                    && existing.iter().zip(items.iter()).all(|(left, right)| {
+                        left.line == right.line
+                            && left.end_line == right.end_line
+                            && left.start == right.start
+                            && left.end == right.end
+                            && left.severity == right.severity
+                            && left.message == right.message
+                            && left.raw == right.raw
+                    })
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        let next = path.map(|path| (path.to_path_buf(), items));
+        self.extension_diagnostics = next;
+        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+    }
+
+    pub fn extension_diagnostics_for_path(&self, path: &Path) -> &[Diagnostic] {
+        self.extension_diagnostics
+            .as_ref()
+            .filter(|(cached, _)| paths_match(cached, path))
+            .map(|(_, items)| items.as_slice())
+            .unwrap_or(&[])
+    }
+
     pub fn clear_diagnostics(&mut self) {
         self.diagnostics.clear();
+        self.extension_diagnostics = None;
         self.workspace_diagnostics.clear();
         self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
     }
@@ -762,7 +938,7 @@ impl LspClient {
     }
 
     pub fn request_diagnostics(&mut self) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.diagnostics_suppressed || self.uri.is_none() || self.sender.is_none() {
             return false;
         }
         self.diagnostics_token += 1;
@@ -1200,7 +1376,8 @@ impl LspClient {
                     version,
                     items,
                 }) => {
-                    if diagnostic_version_is_current(&self.document_versions, &uri, version)
+                    if !self.diagnostics_suppressed
+                        && diagnostic_version_is_current(&self.document_versions, &uri, version)
                         && (!self
                             .uri
                             .as_deref()
@@ -1229,7 +1406,8 @@ impl LspClient {
                     version,
                     items,
                 }) => {
-                    if token == self.diagnostics_token
+                    if !self.diagnostics_suppressed
+                        && token == self.diagnostics_token
                         && self
                             .uri
                             .as_deref()
@@ -1686,6 +1864,12 @@ impl LspClient {
     }
 
     pub fn diagnostics_for_path(&self, path: &Path) -> Vec<Diagnostic> {
+        let mut items = self.lsp_diagnostics_for_path(path);
+        items.extend(self.extension_diagnostics_for_path(path).iter().cloned());
+        items
+    }
+
+    fn lsp_diagnostics_for_path(&self, path: &Path) -> Vec<Diagnostic> {
         for entry in self.workspace_diagnostics.values() {
             if entry
                 .path
@@ -1740,6 +1924,10 @@ impl LspClient {
         let Some(active) = active else {
             return counts;
         };
+        if !self.extension_diagnostics_for_path(active).is_empty() {
+            counts
+                .add_all(self.extension_diagnostics_for_path(active));
+        }
         if let Some(active_counts) = active_counts {
             counts.add_counts(active_counts);
         } else {
@@ -1796,6 +1984,11 @@ impl LspClient {
             return Vec::new();
         }
         let mut results = Vec::new();
+        if let Some((path, items)) = &self.extension_diagnostics
+            && roots.iter().any(|root| path.starts_with(root))
+        {
+            results.extend(items.iter().cloned().map(|item| (path.clone(), item)));
+        }
         for entry in self.workspace_diagnostics.values() {
             let Some(path) = entry.path.as_ref() else {
                 continue;

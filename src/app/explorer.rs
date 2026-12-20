@@ -728,12 +728,25 @@ impl EditorApp {
             .workspace_state
             .explorer_hidden_override
             .unwrap_or(self.config.explorer_show_hidden);
+        let mut custom_icons = self.config.custom_icons.clone();
+        let extension_icons = self
+            .extensions
+            .icon_mappings(&self.config.ui.icon_theme, self.workspace_trusted());
+        for (pattern, badge) in extension_icons {
+            if pattern.trim().is_empty() || badge.trim().is_empty() {
+                continue;
+            }
+            if !custom_icons.is_empty() && !custom_icons.ends_with('\n') {
+                custom_icons.push('\n');
+            }
+            custom_icons.push_str(&format!("{pattern}={badge}"));
+        }
         self.explorer.configure(
             show_hidden,
             &self.config.explorer_include,
             &self.config.explorer_exclude,
             &self.config.file_nesting,
-            &self.config.custom_icons,
+            &custom_icons,
         );
         if self.workspace_state.explorer_follow_cursor {
             self.explorer.active_file = None;
@@ -893,6 +906,8 @@ impl EditorApp {
         };
 
         let rows = self.explorer.visible_rows(&self.workspace);
+        let explorer_extension_items = self.extension_menu_items("explorer/context");
+        let mut explorer_extension_command: Option<(String, String)> = None;
         let mut selected = None;
         let mut pending_workspace_action = None;
         let available = ui.available_rect_before_wrap();
@@ -921,6 +936,16 @@ impl EditorApp {
             if ui.button("Add folder to workspace...").clicked() {
                 pending_workspace_action = Some(WorkspaceTreeAction::AddFolder);
                 ui.close();
+            }
+            if !explorer_extension_items.is_empty() {
+                ui.separator();
+                for item in &explorer_extension_items {
+                    if ui.button(&item.label).clicked() {
+                        explorer_extension_command =
+                            Some((item.extension_id.clone(), item.command.clone()));
+                        ui.close();
+                    }
+                }
             }
         });
         let tree_salt = self.explorer.roots.clone();
@@ -1040,6 +1065,18 @@ impl EditorApp {
                                         Some(WorkspaceTreeAction::RemoveFolder(root_path.clone()));
                                     ui.close();
                                 }
+                                if !explorer_extension_items.is_empty() {
+                                    ui.separator();
+                                    for item in &explorer_extension_items {
+                                        if ui.button(&item.label).clicked() {
+                                            explorer_extension_command = Some((
+                                                item.extension_id.clone(),
+                                                item.command.clone(),
+                                            ));
+                                            ui.close();
+                                        }
+                                    }
+                                }
                             });
                             if root_response.clicked() {
                                 if *collapsed {
@@ -1145,6 +1182,18 @@ impl EditorApp {
                                     ));
                                     ui.close();
                                 }
+                                if !explorer_extension_items.is_empty() {
+                                    ui.separator();
+                                    for item in &explorer_extension_items {
+                                        if ui.button(&item.label).clicked() {
+                                            explorer_extension_command = Some((
+                                                item.extension_id.clone(),
+                                                item.command.clone(),
+                                            ));
+                                            ui.close();
+                                        }
+                                    }
+                                }
                             });
                             let painter = ui.painter().with_clip_rect(rect);
                             let row_background = Rect::from_min_max(
@@ -1201,18 +1250,38 @@ impl EditorApp {
                                     self.palette.accent,
                                 );
                             } else {
-                                let (icon, icon_color) =
-                                    if let Some(custom) = self.explorer.custom_icon(entry) {
-                                        (custom, self.palette.accent)
-                                    } else {
-                                        workspace_entry_icon(entry)
-                                    };
-                                draw_explorer_file_badge(
-                                    &painter,
-                                    Pos2::new(x + 24.5, y),
-                                    icon,
-                                    icon_color,
-                                );
+                                match self.config.ui.icon_style {
+                                    settings::IconStyle::Hidden => {
+                                        painter.circle_filled(
+                                            Pos2::new(x + 24.5, y),
+                                            1.5,
+                                            self.palette.muted,
+                                        );
+                                    }
+                                    style => {
+                                        let (icon, icon_color) = if let Some(custom) =
+                                            self.explorer.custom_icon(entry)
+                                        {
+                                            (custom, self.palette.accent)
+                                        } else {
+                                            workspace_entry_icon(entry)
+                                        };
+                                        let icon_color = if matches!(
+                                            style,
+                                            settings::IconStyle::Minimal
+                                        ) {
+                                            self.palette.muted
+                                        } else {
+                                            icon_color
+                                        };
+                                        draw_explorer_file_badge(
+                                            &painter,
+                                            Pos2::new(x + 24.5, y),
+                                            icon,
+                                            icon_color,
+                                        );
+                                    }
+                                }
                             }
                             let badge_width = if decoration.is_some() || unsaved {
                                 44.0
@@ -1421,6 +1490,11 @@ impl EditorApp {
                 self.remove_workspace_folder(&path)
             }
             None => {}
+        }
+        if let Some((extension_id, command)) = explorer_extension_command {
+            if let Err(error) = self.run_extension_command(&extension_id, &command) {
+                self.status = format!("{extension_id}: {error}");
+            }
         }
         if let Some(entry) = selected {
             if entry.is_dir {

@@ -63,6 +63,10 @@ pub struct EditorConfig {
     pub font_ligatures: bool,
     #[serde(default)]
     pub language_font_sizes: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub language_settings: BTreeMap<String, LanguageSettings>,
+    #[serde(default)]
+    pub ui: UiCustomization,
     #[serde(default = "default_large_file_mode_mb")]
     pub large_file_mode_mb: u64,
     #[serde(default = "default_true")]
@@ -116,7 +120,7 @@ fn default_chord_timeout_ms() -> u64 {
     1000
 }
 
-pub const CURRENT_SETTINGS_VERSION: u32 = 2;
+pub const CURRENT_SETTINGS_VERSION: u32 = 3;
 
 impl EditorConfig {
     pub fn migrate(&mut self) -> bool {
@@ -137,6 +141,18 @@ impl EditorConfig {
                 self.font_fallbacks = default_font_fallbacks();
             }
         }
+        if self.settings_version < 3 {
+            let keys: Vec<String> = self.language_settings.keys().cloned().collect();
+            for key in keys {
+                let normalized = normalize_language_key(&key);
+                if normalized.as_deref() != Some(key.as_str())
+                    && let Some(normalized) = normalized
+                    && let Some(value) = self.language_settings.remove(&key)
+                {
+                    self.language_settings.insert(normalized, value);
+                }
+            }
+        }
         self.settings_version = CURRENT_SETTINGS_VERSION;
         true
     }
@@ -147,6 +163,65 @@ impl EditorConfig {
             .filter_map(|part| part.trim().parse::<usize>().ok())
             .filter(|column| *column > 0)
             .collect()
+    }
+
+    pub fn language_settings_for_path(&self, path: Option<&Path>) -> Option<&LanguageSettings> {
+        let key = path
+            .and_then(|path| path.extension())
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.to_ascii_lowercase());
+        if let Some(key) = &key
+            && let Some(settings) = self.language_settings.get(key)
+        {
+            return Some(settings);
+        }
+        self.language_settings.get("*")
+    }
+
+    pub fn tab_size_for_path(&self, path: Option<&Path>) -> usize {
+        self.language_settings_for_path(path)
+            .and_then(|settings| settings.tab_size)
+            .map(|size| size.clamp(1, 16))
+            .unwrap_or_else(|| self.indent_size.clamp(1, 16))
+    }
+
+    pub fn word_wrap_for_path(&self, path: Option<&Path>) -> bool {
+        self.language_settings_for_path(path)
+            .and_then(|settings| settings.word_wrap)
+            .unwrap_or(self.word_wrap)
+    }
+
+    pub fn format_on_save_for_path(&self, path: Option<&Path>) -> bool {
+        self.language_settings_for_path(path)
+            .and_then(|settings| settings.format_on_save)
+            .unwrap_or(self.format_on_save)
+    }
+
+    pub fn diagnostics_enabled_for_path(&self, path: Option<&Path>) -> bool {
+        self.language_settings_for_path(path)
+            .and_then(|settings| settings.diagnostics)
+            .unwrap_or(true)
+    }
+
+    pub fn formatter_preference_for_path(&self, path: Option<&Path>) -> Option<&str> {
+        self.language_settings_for_path(path)
+            .and_then(|settings| settings.formatter.as_deref())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
+    pub fn ruler_columns_for_path(&self, path: Option<&Path>) -> Vec<usize> {
+        if let Some(rulers) = self
+            .language_settings_for_path(path)
+            .and_then(|settings| settings.rulers.as_deref())
+        {
+            return rulers
+                .split(|ch: char| matches!(ch, ',' | ' ' | ';'))
+                .filter_map(|part| part.trim().parse::<usize>().ok())
+                .filter(|column| *column > 0)
+                .collect();
+        }
+        self.ruler_columns()
     }
 
     pub fn font_size_for_path(&self, path: Option<&Path>) -> f32 {
@@ -203,6 +278,8 @@ impl Default for EditorConfig {
             font_fallbacks: default_font_fallbacks(),
             font_ligatures: true,
             language_font_sizes: BTreeMap::new(),
+            language_settings: BTreeMap::new(),
+            ui: UiCustomization::default(),
             large_file_mode_mb: default_large_file_mode_mb(),
             watch_external_files: true,
             auto_reload_external: true,

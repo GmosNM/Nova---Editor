@@ -2,6 +2,19 @@ use super::*;
 use super::editing_tools::CaseTransform;
 use super::snippets::SnippetTemplate;
 
+#[derive(Clone)]
+pub(super) enum PaletteCommand {
+    Builtin(Action),
+    ExtensionCommand {
+        extension_id: String,
+        command: String,
+    },
+    ExtensionSnippet {
+        extension_id: String,
+        body: String,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct CommandPalette {
     pub open: bool,
@@ -182,6 +195,12 @@ pub(super) enum Action {
     TestToggleCoverage,
     TestExportJunit,
     TestNextUncovered,
+    Extensions,
+    LayoutPreset(settings::LayoutPreset),
+    ToggleCompactMode,
+    CycleNavigationStyle,
+    CycleTitleBarStyle,
+    CycleIconStyle,
 }
 
 #[derive(Clone, Copy)]
@@ -368,6 +387,14 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "test_toggle_coverage", label: "Testing: Toggle coverage", default_shortcut: "", scope: Global, action: Action::TestToggleCoverage },
         CommandDef { id: "test_export_junit", label: "Testing: Export JUnit XML", default_shortcut: "", scope: Global, action: Action::TestExportJunit },
         CommandDef { id: "test_next_uncovered", label: "Testing: Go to next uncovered line", default_shortcut: "", scope: Global, action: Action::TestNextUncovered },
+        CommandDef { id: "extensions", label: "Extensions: Open Extension Manager", default_shortcut: "Ctrl+Shift+X", scope: Global, action: Action::Extensions },
+        CommandDef { id: "layout_preset_default", label: "View: Layout preset - Default", default_shortcut: "", scope: Global, action: Action::LayoutPreset(settings::LayoutPreset::Default) },
+        CommandDef { id: "layout_preset_focus", label: "View: Layout preset - Focus (compact, right panels first)", default_shortcut: "", scope: Global, action: Action::LayoutPreset(settings::LayoutPreset::Focus) },
+        CommandDef { id: "layout_preset_classic", label: "View: Layout preset - Classic (menu bar, explorer left)", default_shortcut: "", scope: Global, action: Action::LayoutPreset(settings::LayoutPreset::Classic) },
+        CommandDef { id: "toggle_compact_mode", label: "View: Toggle compact mode", default_shortcut: "", scope: Global, action: Action::ToggleCompactMode },
+        CommandDef { id: "cycle_navigation_style", label: "View: Cycle navigation style (top bar, activity bar, menu bar)", default_shortcut: "", scope: Global, action: Action::CycleNavigationStyle },
+        CommandDef { id: "cycle_title_bar_style", label: "View: Cycle title bar style", default_shortcut: "", scope: Global, action: Action::CycleTitleBarStyle },
+        CommandDef { id: "cycle_icon_style", label: "View: Cycle file icon style", default_shortcut: "", scope: Global, action: Action::CycleIconStyle },
     ];
     for &(label, kind) in CaseTransform::ALL {
         let id = match kind {
@@ -696,17 +723,101 @@ impl EditorApp {
         };
     }
 
+    pub(super) fn extension_keybinding_hint(
+        &self,
+        manifest: &crate::extensions::manifest::ExtensionManifest,
+        command: &str,
+        fallback: &str,
+    ) -> String {
+        let custom_id = format!("ext:{}:{command}", manifest.id());
+        if let Some(binding) = self.config.keys.custom.get(&custom_id) {
+            return binding.clone();
+        }
+        if let Some(binding) = self.config.keys.custom.get(command) {
+            return binding.clone();
+        }
+        manifest
+            .contributes
+            .keybindings
+            .iter()
+            .find(|binding| binding.command == command && !binding.key.trim().is_empty())
+            .map(|binding| binding.key.clone())
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
     pub(super) fn show_command_palette(&mut self, ctx: &egui::Context) {
-        let mut candidates: Vec<_> = palette_actions()
-            .into_iter()
-            .filter_map(|(label, action)| {
-                fuzzy_match_score(&self.commands.query, label).map(|score| (score, label, action))
-            })
-            .collect();
-        candidates.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(right.1)));
+        let query = self.commands.query.clone();
+        let mut candidates: Vec<(i64, String, PaletteCommand)> = Vec::new();
+        for (label, action) in palette_actions() {
+            if let Some(score) = fuzzy_match_score(&query, label) {
+                let shortcut = command_definitions()
+                    .into_iter()
+                    .find(|definition| definition.action == action)
+                    .map(|definition| self.shortcut_for_id(definition.id))
+                    .filter(|shortcut| !shortcut.trim().is_empty());
+                let display = shortcut.map_or_else(
+                    || label.to_owned(),
+                    |shortcut| format!("{label}    {shortcut}"),
+                );
+                candidates.push((score, display, PaletteCommand::Builtin(action)));
+            }
+        }
+        let language = self.editor_language_id().unwrap_or_default();
+        let manifests = self.active_extension_manifests();
+        for manifest in &manifests {
+            let extension_id = manifest.id();
+            for command in &manifest.contributes.commands {
+                let label = command.label();
+                let haystack = format!("{label} {extension_id}");
+                let Some(score) = fuzzy_match_score(&query, &haystack) else {
+                    continue;
+                };
+                let shortcut = self.extension_keybinding_hint(
+                    manifest,
+                    &command.command,
+                    &command.shortcut,
+                );
+                let display = if shortcut.trim().is_empty() {
+                    format!("{label}  [{extension_id}]")
+                } else {
+                    format!("{label}  [{extension_id}]    {shortcut}")
+                };
+                candidates.push((
+                    score,
+                    display,
+                    PaletteCommand::ExtensionCommand {
+                        extension_id: extension_id.clone(),
+                        command: command.command.clone(),
+                    },
+                ));
+            }
+        }
+        for (extension_id, snippet) in crate::extensions::extension_snippets(&manifests, &language) {
+            let title = if snippet.description.trim().is_empty() {
+                snippet.prefix.clone()
+            } else {
+                format!("{} - {}", snippet.prefix, snippet.description)
+            };
+            let label = format!("Snippet: {title} [{extension_id}]");
+            let best = fuzzy_match_score(&query, &label)
+                .or_else(|| fuzzy_match_score(&query, &snippet.prefix).map(|score| score + 10));
+            let Some(score) = best else {
+                continue;
+            };
+            candidates.push((
+                score,
+                label,
+                PaletteCommand::ExtensionSnippet {
+                    extension_id,
+                    body: snippet.body.text(),
+                },
+            ));
+        }
+        drop(manifests);
+        candidates.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
         self.commands.index = self.commands.index.min(candidates.len().saturating_sub(1));
         let mut visible = self.commands.open;
-        let mut selected = None;
+        let mut selected: Option<PaletteCommand> = None;
         egui::Window::new("Command palette")
             .open(&mut visible)
             .collapsible(false)
@@ -726,21 +837,12 @@ impl EditorApp {
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .show(ui, |ui| {
-                        for (index, (_, label, action)) in candidates.iter().enumerate() {
-                            let shortcut = command_definitions()
-                                .into_iter()
-                                .find(|definition| definition.action == *action)
-                                .map(|definition| self.shortcut_for_id(definition.id))
-                                .filter(|shortcut| !shortcut.trim().is_empty());
-                            let display = shortcut.map_or_else(
-                                || (*label).to_owned(),
-                                |shortcut| format!("{label}    {shortcut}"),
-                            );
+                        for (index, (_, display, command)) in candidates.iter().enumerate() {
                             if ui
                                 .selectable_label(index == self.commands.index, display)
                                 .clicked()
                             {
-                                selected = Some(*action);
+                                selected = Some(command.clone());
                             }
                         }
                     });
@@ -752,11 +854,24 @@ impl EditorApp {
         } else if ctx.input(|input| input.key_pressed(Key::ArrowUp)) && !candidates.is_empty() {
             self.commands.index = (self.commands.index + candidates.len() - 1) % candidates.len();
         } else if ctx.input(|input| input.key_pressed(Key::Enter)) {
-            selected = candidates.get(self.commands.index).map(|item| item.2);
+            selected = candidates.get(self.commands.index).map(|item| item.2.clone());
         }
         self.commands.open = visible && selected.is_none();
-        if let Some(action) = selected {
-            self.run_action(ctx, action);
+        if let Some(command) = selected {
+            match command {
+                PaletteCommand::Builtin(action) => self.run_action(ctx, action),
+                PaletteCommand::ExtensionCommand {
+                    extension_id,
+                    command,
+                } => {
+                    let _ = self.run_extension_command(&extension_id, &command);
+                }
+                PaletteCommand::ExtensionSnippet { extension_id, body } => {
+                    if self.insert_snippet(&body) {
+                        self.status = format!("Inserted snippet from {extension_id}");
+                    }
+                }
+            }
         }
     }
 
@@ -780,11 +895,7 @@ impl EditorApp {
                     self.lsp.request_signature_help(self.lsp_cursor_position());
                 }
                 Action::ToggleWrap => {
-                    self.base_config.word_wrap = !self.base_config.word_wrap;
-                    self.scroll_row = 0;
-                    self.scroll_col = 0;
-                    self.save_base_config();
-                    self.apply_effective_config();
+                    self.toggle_word_wrap();
                 }
                 Action::OpenFile => self.open_file(),
                 Action::OpenWorkspace => self.open_workspace(),
@@ -1094,6 +1205,58 @@ impl EditorApp {
                 Action::TestToggleCoverage => self.test_toggle_coverage(),
                 Action::TestExportJunit => self.test_export_junit(),
                 Action::TestNextUncovered => self.test_next_uncovered(),
+                Action::Extensions => self.open_extension_manager(None),
+                Action::LayoutPreset(preset) => {
+                    self.base_config.ui.apply_preset(preset);
+                    self.save_base_config();
+                    self.apply_effective_config();
+                    self.status = format!("Layout preset: {}", preset.label());
+                }
+                Action::ToggleCompactMode => {
+                    self.base_config.ui.compact_mode = !self.base_config.ui.compact_mode;
+                    self.save_base_config();
+                    self.apply_effective_config();
+                    self.status = format!(
+                        "Compact mode {}",
+                        if self.config.ui.compact_mode { "on" } else { "off" }
+                    );
+                }
+                Action::CycleNavigationStyle => {
+                    let next = match self.base_config.ui.navigation {
+                        settings::NavigationStyle::TopBar => settings::NavigationStyle::ActivityBar,
+                        settings::NavigationStyle::ActivityBar => settings::NavigationStyle::MenuBar,
+                        settings::NavigationStyle::MenuBar => settings::NavigationStyle::TopBar,
+                    };
+                    self.base_config.ui.navigation = next;
+                    self.base_config.ui.menu_bar = matches!(next, settings::NavigationStyle::MenuBar);
+                    self.base_config.ui.layout_preset = settings::LayoutPreset::Custom;
+                    self.save_base_config();
+                    self.apply_effective_config();
+                    self.status = format!("Navigation: {}", next.label());
+                }
+                Action::CycleTitleBarStyle => {
+                    let next = match self.base_config.ui.title_bar {
+                        settings::TitleBarStyle::Native => settings::TitleBarStyle::Integrated,
+                        settings::TitleBarStyle::Integrated => settings::TitleBarStyle::TrafficLights,
+                        settings::TitleBarStyle::TrafficLights => settings::TitleBarStyle::Native,
+                    };
+                    self.base_config.ui.title_bar = next;
+                    self.save_base_config();
+                    self.apply_effective_config();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!next.is_custom()));
+                    self.status = format!("Title bar: {}", next.label());
+                }
+                Action::CycleIconStyle => {
+                    let next = match self.base_config.ui.icon_style {
+                        settings::IconStyle::Badges => settings::IconStyle::Minimal,
+                        settings::IconStyle::Minimal => settings::IconStyle::Hidden,
+                        settings::IconStyle::Hidden => settings::IconStyle::Badges,
+                    };
+                    self.base_config.ui.icon_style = next;
+                    self.save_base_config();
+                    self.apply_effective_config();
+                    self.status = format!("File icons: {}", next.label());
+                }
             }
         }
 
@@ -1105,7 +1268,7 @@ impl EditorApp {
                     .is_none_or(|id| Some(id) == self.editor_widget_id)
             });
         let text_input_focused = ctx.memory(|memory| memory.focused().is_some()) && !editor_focused;
-        let mut eligible: Vec<(CommandDef, String)> = Vec::new();
+        let mut eligible: Vec<(PaletteCommand, String)> = Vec::new();
         for definition in command_definitions() {
             let scope = self
                 .config
@@ -1160,7 +1323,64 @@ impl EditorApp {
             if handled_in_editor && editor_focused && single_step {
                 continue;
             }
-            eligible.push((definition, binding));
+            eligible.push((PaletteCommand::Builtin(definition.action), binding));
+        }
+        let manifests = self.active_extension_manifests();
+        let extension_bindings: Vec<(String, String, String)> = manifests
+            .iter()
+            .flat_map(|manifest| {
+                let extension_id = manifest.id();
+                let mut entries = Vec::new();
+                for binding in &manifest.contributes.keybindings {
+                    let key = binding.key.trim();
+                    if key.is_empty() || binding.command.trim().is_empty() {
+                        continue;
+                    }
+                    let trimmed_when = binding.when.trim();
+                    if let Some(rest) = trimmed_when.strip_prefix('!') {
+                        if rest.contains("editorTextFocus") && editor_focused {
+                            continue;
+                        }
+                    } else if trimmed_when.contains("editorTextFocus") && !editor_focused {
+                        continue;
+                    }
+                    entries.push((extension_id.clone(), binding.command.clone(), key.to_owned()));
+                }
+                for command in &manifest.contributes.commands {
+                    if command.shortcut.trim().is_empty() {
+                        continue;
+                    }
+                    if entries.iter().any(|(_, name, _)| name == &command.command) {
+                        continue;
+                    }
+                    entries.push((
+                        extension_id.clone(),
+                        command.command.clone(),
+                        command.shortcut.clone(),
+                    ));
+                }
+                entries
+            })
+            .collect();
+        drop(manifests);
+        for (extension_id, command, fallback) in extension_bindings {
+            let manifest_hint = self
+                .config
+                .keys
+                .custom
+                .get(&format!("ext:{extension_id}:{command}"))
+                .or_else(|| self.config.keys.custom.get(&command))
+                .cloned()
+                .unwrap_or(fallback);
+            if !manifest_hint.trim().is_empty() {
+                eligible.push((
+                    PaletteCommand::ExtensionCommand {
+                        extension_id,
+                        command,
+                    },
+                    manifest_hint,
+                ));
+            }
         }
         let timeout = Duration::from_millis(self.config.chord_timeout_ms.clamp(100, 10_000));
         let events: Vec<(Key, egui::Modifiers)> = ctx.input(|input| {
@@ -1178,7 +1398,7 @@ impl EditorApp {
                 })
                 .collect()
         });
-        let mut chosen: Option<Action> = None;
+        let mut chosen: Option<PaletteCommand> = None;
         for (key, modifiers) in events {
             let now = Instant::now();
             if self
@@ -1192,7 +1412,7 @@ impl EditorApp {
                 let mut matched = false;
                 let mut next_pending = None;
                 let prefix_steps = prefix.split_whitespace().count();
-                for (definition, binding) in &eligible {
+                for (command, binding) in &eligible {
                     let steps = shortcut_steps(binding);
                     if prefix_steps >= steps.len() {
                         continue;
@@ -1208,7 +1428,7 @@ impl EditorApp {
                     if shortcut_matches_step(key, modifiers, &steps[prefix_steps]) {
                         matched = true;
                         if prefix_steps + 1 == steps.len() {
-                            chosen = Some(definition.action);
+                            chosen = Some(command.clone());
                         } else {
                             next_pending =
                                 Some(format!("{prefix} {}", normalized[prefix_steps]));
@@ -1239,10 +1459,10 @@ impl EditorApp {
                 ctx.request_repaint_after(timeout);
                 continue;
             }
-            for (definition, binding) in &eligible {
+            for (command, binding) in &eligible {
                 let steps = shortcut_steps(binding);
                 if steps.len() == 1 && shortcut_matches_step(key, modifiers, steps[0]) {
-                    chosen = Some(definition.action);
+                    chosen = Some(command.clone());
                     break;
                 }
             }
@@ -1250,9 +1470,22 @@ impl EditorApp {
                 break;
             }
         }
-        if let Some(action) = chosen {
+        if let Some(command) = chosen {
             self.pending_chord = None;
-            self.run_action(ctx, action);
+            match command {
+                PaletteCommand::Builtin(action) => self.run_action(ctx, action),
+                PaletteCommand::ExtensionCommand {
+                    extension_id,
+                    command,
+                } => {
+                    let _ = self.run_extension_command(&extension_id, &command);
+                }
+                PaletteCommand::ExtensionSnippet { extension_id, body } => {
+                    if self.insert_snippet(&body) {
+                        self.status = format!("Inserted snippet from {extension_id}");
+                    }
+                }
+            }
         }
     }
 }

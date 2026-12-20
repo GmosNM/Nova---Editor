@@ -1,0 +1,13 @@
+{
+  "iconDefinitions": {
+    "_demo": { "iconPath": "./demo.svg" },
+    "_config": { "iconPath": "./config.svg" }
+  },
+  "fileExtensions": {
+    "demo": "_demo",
+    "json": "_config"
+  },
+  "fileNames": {
+    "DemoFile": "_demo"
+  }
+}

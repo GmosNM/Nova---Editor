@@ -1,0 +1,165 @@
+{
+  "name": "nova-samples",
+  "displayName": "Nova Samples",
+  "publisher": "nova",
+  "version": "1.0.0",
+  "description": "First-party example extension demonstrating Nova's sandboxed guest ABI, language, theme, icon, snippet, settings and template contributions.",
+  "apiVersion": 1,
+  "main": "guest.wat",
+  "capabilities": ["ui"],
+  "networkAllowlist": [],
+  "activationEvents": [
+    "onCommand:samples.hello",
+    "onCommand:samples.about",
+    "onLanguage:sample"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "samples.hello",
+        "title": "Say Hello",
+        "category": "Nova Samples",
+        "shortcut": "ctrl+alt+h"
+      },
+      {
+        "command": "samples.about",
+        "title": "About Sample Extension",
+        "category": "Nova Samples",
+        "shortcut": "ctrl+alt+a"
+      }
+    ],
+    "keybindings": [
+      { "command": "samples.hello", "key": "ctrl+alt+h" },
+      { "command": "samples.about", "key": "ctrl+alt+a" }
+    ],
+    "menus": [
+      {
+        "command": "samples.hello",
+        "menu": "editor/context",
+        "group": "1_sample"
+      },
+      {
+        "command": "samples.about",
+        "menu": "commandPalette",
+        "group": "9_sample"
+      }
+    ],
+    "statusBar": [
+      {
+        "id": "samples-hello",
+        "text": "Samples",
+        "tooltip": "Run Nova Samples command",
+        "alignment": "right",
+        "command": "samples.hello",
+        "priority": 20
+      }
+    ],
+    "configuration": [
+      {
+        "title": "Nova Samples",
+        "properties": {
+          "greeting": {
+            "type": "string",
+            "default": "Hello from Nova Samples",
+            "description": "Message echoed by the sample command."
+          },
+          "verbose": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include extra detail in sample output."
+          },
+          "limit": {
+            "type": "integer",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Sample numeric setting."
+          },
+          "mode": {
+            "type": "string",
+            "default": "sample",
+            "enum": ["sample", "compact", "verbose"],
+            "description": "Sample enum setting."
+          }
+        }
+      }
+    ],
+    "languages": [
+      {
+        "id": "sample",
+        "label": "Nova Sample",
+        "extensions": [".sample", ".smp"],
+        "filenames": ["Samplefile"],
+        "lineComment": "#",
+        "blockComment": { "start": "/*", "end": "*/" },
+        "tabSize": 2,
+        "indentSize": 2,
+        "formatter": "extension"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "sample",
+        "scopeName": "source.nova-sample",
+        "path": "./samples.tmLanguage.json"
+      }
+    ],
+    "formatters": [
+      { "language": "sample", "export": "nova_format" }
+    ],
+    "linters": [
+      { "language": "sample", "export": "nova_lint" }
+    ],
+    "themes": [
+      {
+        "id": "nova-samples-dark",
+        "label": "Nova Samples Dark",
+        "base": "dark",
+        "colors": {
+          "background": "#12161f",
+          "foreground": "#d7e1f2",
+          "accent": "#7aa2ff",
+          "selection": "#28406e",
+          "comment": "#7d8aa5",
+          "keyword": "#ff8fb3",
+          "string": "#a7e08a",
+          "number": "#ffc27a",
+          "function": "#7fd8ff",
+          "error": "#ff6b6b",
+          "warning": "#ffd166"
+        }
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "nova-samples-icons",
+        "label": "Nova Samples Icons",
+        "mappings": {
+          "sample": "SMP",
+          "smp": "SMP",
+          "Samplefile": "SPL"
+        }
+      }
+    ],
+    "snippets": [
+      {
+        "language": "sample",
+        "prefix": "hello",
+        "description": "Print a sample greeting",
+        "body": ["print(\"Hello from Nova Samples\")", "$0"]
+      }
+    ],
+    "workspaceTemplates": [
+      {
+        "id": "sample-project",
+        "label": "Sample Extension Project",
+        "description": "Minimal project with a sample language file.",
+        "folders": ["src"],
+        "files": {
+          "README.md": "# Sample Project\n\nCreated from the Nova Samples extension template.\n",
+          "src/main.sample": "# Sample file for the Nova Samples language contribution\nprint(\"hello\")\n"
+        }
+      }
+    ]
+  }
+}

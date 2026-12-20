@@ -647,7 +647,7 @@ impl EditorApp {
     pub(super) fn change_selected_indent(&mut self, dedent: bool) {
         let (start, end) = self.selected_line_range();
         let anchor = self.selection_anchor;
-        let indent_size = self.config.indent_size.clamp(1, 8);
+        let indent_size = self.active_tab_size().clamp(1, 8);
         let profile = language::profile_for_path(self.file.as_deref());
         let indent = profile.indent_unit(indent_size);
         let indent_width = indent.chars().count();
@@ -811,7 +811,7 @@ impl EditorApp {
         let (opens_block, closes_block) =
             profile.newline_indent(&self.lines[self.row][..index], &self.lines[self.row][index..]);
         let mut indent = base_indent.clone();
-        let indent_unit = profile.indent_unit(self.config.indent_size);
+        let indent_unit = profile.indent_unit(self.active_tab_size());
         if opens_block {
             indent.push_str(&indent_unit);
         }
@@ -859,7 +859,7 @@ impl EditorApp {
             let current_byte = self.byte_index(self.row, self.col);
             let prefix = &self.lines[self.row][..current_byte];
             if prefix.chars().all(|ch| ch == ' ' || ch == '\t') {
-                let indent_size = self.config.indent_size.clamp(1, 8);
+                let indent_size = self.active_tab_size().clamp(1, 8);
                 let trailing_indent = prefix
                     .chars()
                     .rev()

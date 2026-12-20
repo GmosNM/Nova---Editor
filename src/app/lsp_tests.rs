@@ -347,15 +347,22 @@ fn language_profiles_drive_comments_indentation_brackets_and_word_selection() {
         assert!(profile.formatter.is_some(), "{path:?} needs a formatter hint");
         let syntax = comment_syntax_for_path(Some(path));
         assert_eq!(syntax.language, *label, "{path:?}");
-        assert_eq!(syntax.line, *line, "{path:?}");
-        assert_eq!(syntax.block, *block, "{path:?}");
+        assert_eq!(syntax.line.as_deref(), *line, "{path:?}");
+        assert_eq!(
+            syntax.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str())),
+            *block,
+            "{path:?}"
+        );
     }
     assert_eq!(language::profile_for_path(None).id, "plaintext");
     let xml = comment_syntax_for_path(Some(Path::new("layout.xml")));
-    assert_eq!((xml.language, xml.line, xml.block), ("Markup", None, Some(("<!--", "-->"))));
+    assert_eq!(
+        (xml.language.as_str(), xml.line.as_deref(), xml.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
+        ("Markup", None, Some(("<!--", "-->")))
+    );
     let unknown = comment_syntax_for_path(Some(Path::new("notes.xyz")));
     assert_eq!(
-        (unknown.language, unknown.line, unknown.block),
+        (unknown.language.as_str(), unknown.line.as_deref(), unknown.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
         ("Default", Some("//"), Some(("/*", "*/")))
     );
     assert!(language::profile_for_path(Some(Path::new("style.css")))

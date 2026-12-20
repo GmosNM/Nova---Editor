@@ -188,6 +188,16 @@ pub struct WorkspaceDiagnosticEntry {
     items: Vec<Diagnostic>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionLspServer {
+    pub language: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub name: String,
+    pub install_hint: String,
+    pub file_extensions: Vec<String>,
+}
+
 struct ActiveDocumentRequest {
     path: PathBuf,
     workspace_root: Option<PathBuf>,
@@ -200,6 +210,8 @@ pub struct LspClient {
     root: Option<PathBuf>,
     server_program: Option<PathBuf>,
     server_name: Option<String>,
+    extension_servers: Vec<ExtensionLspServer>,
+    diagnostics_suppressed: bool,
     configuration: LspConfiguration,
     #[cfg(test)]
     server_override: Option<(PathBuf, &'static [&'static str], &'static str)>,
@@ -219,6 +231,7 @@ pub struct LspClient {
     completions: Vec<CompletionItem>,
     completion_prefix: String,
     diagnostics: Vec<Diagnostic>,
+    extension_diagnostics: Option<(PathBuf, Vec<Diagnostic>)>,
     workspace_diagnostics: HashMap<(Option<PathBuf>, String), WorkspaceDiagnosticEntry>,
     diagnostic_revision: u64,
     diagnostics_token: u64,

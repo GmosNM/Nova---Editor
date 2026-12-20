@@ -455,7 +455,7 @@ fn expire_pending(
 
 pub(super) fn run_lsp_worker(
     program: PathBuf,
-    args: &'static [&'static str],
+    args: Vec<String>,
     server_name: String,
     file_path: PathBuf,
     root_path: Option<PathBuf>,
@@ -467,7 +467,7 @@ pub(super) fn run_lsp_worker(
     commands: Receiver<ClientCommand>,
     events: WakingEventSender,
 ) {
-    let mut process = server_process(&program, args);
+    let mut process = server_process(&program, &args);
     process
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1450,7 +1450,51 @@ pub(super) fn run_lsp_worker(
     }
 }
 
-fn server_process(program: &Path, args: &[&str]) -> Command {
+pub(super) fn extension_server_matches_path(server: &ExtensionLspServer, path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.trim_start_matches('.').to_ascii_lowercase());
+    if let Some(extension) = extension.as_deref()
+        && server
+            .file_extensions
+            .iter()
+            .any(|candidate| candidate.trim_start_matches('.').eq_ignore_ascii_case(extension))
+    {
+        return true;
+    }
+    false
+}
+
+pub(super) fn find_extension_server(server: &ExtensionLspServer) -> Option<PathBuf> {
+    let command = server.program.trim();
+    if command.is_empty()
+        || command.contains(['\r', '\n', '\0', '"'])
+        || command.chars().any(|ch| ch.is_control())
+    {
+        return None;
+    }
+    let direct = PathBuf::from(command);
+    if Path::new(command).is_absolute() {
+        return direct.is_file().then_some(direct);
+    }
+    let output = Command::new("where.exe")
+        .arg(command)
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(PathBuf::from)
+}
+
+fn server_process(program: &Path, args: &[String]) -> Command {
     let is_script = program.extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
     });

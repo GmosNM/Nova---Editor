@@ -140,15 +140,391 @@ impl EditorApp {
     }
 }
 
+fn menu_action(ui: &mut egui::Ui, label: &str, action: commands::Action, pending: &mut Option<commands::Action>) {
+    if ui.button(label).clicked() {
+        *pending = Some(action);
+        ui.close();
+    }
+}
+
+fn activity_bar_button(ui: &mut egui::Ui, glyph: &str, active: bool, palette: &Palette) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::click());
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, egui::CornerRadius::same(8), topbar_alpha(palette.accent, 40));
+        painter.rect_filled(
+            egui::Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 7.0), egui::vec2(2.5, rect.height() - 14.0)),
+            egui::CornerRadius::same(1),
+            palette.accent,
+        );
+    } else if response.hovered() {
+        painter.rect_filled(rect, egui::CornerRadius::same(8), topbar_alpha(palette.surface, 170));
+    }
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::proportional(13.0),
+        if active { palette.accent } else { palette.muted },
+    );
+    response
+}
+
 impl EditorApp {
+    fn show_custom_title_bar(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
+        let style = self.config.ui.title_bar;
+        let palette = self.palette;
+        let title = self
+            .workspace
+            .root()
+            .and_then(|root| root.file_name())
+            .or_else(|| self.file.as_deref().and_then(|path| path.file_name()))
+            .map(|name| format!("{} - Nova", name.to_string_lossy()))
+            .unwrap_or_else(|| "Nova".to_owned());
+        egui::Panel::top("custom-titlebar")
+            .exact_size(34.0)
+            .min_size(34.0)
+            .max_size(34.0)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(palette.panel))
+            .show(root_ui, |ui| {
+                let rect = ui.max_rect();
+                let center_y = rect.center().y;
+                ui.painter().rect_filled(rect, 0, palette.panel);
+                ui.painter().line_segment(
+                    [
+                        egui::Pos2::new(rect.left(), rect.bottom() - 0.5),
+                        egui::Pos2::new(rect.right(), rect.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(1.0, palette.border),
+                );
+                let drag_left;
+                let drag_right;
+                if style == settings::TitleBarStyle::TrafficLights {
+                    let controls = [
+                        ("close", Color32::from_rgb(255, 95, 86), "Close"),
+                        ("minimize", Color32::from_rgb(255, 189, 46), "Minimize"),
+                        ("maximize", Color32::from_rgb(39, 201, 63), "Maximize"),
+                    ];
+                    for (index, (id, color, tip)) in controls.into_iter().enumerate() {
+                        let center = egui::Pos2::new(rect.left() + 18.0 + index as f32 * 18.0, center_y);
+                        let hit = egui::Rect::from_center_size(center, egui::Vec2::splat(16.0));
+                        let response = ui
+                            .interact(hit, egui::Id::unique(("nova-title-light", id)), egui::Sense::click())
+                            .on_hover_text(tip);
+                        let fill = if response.hovered() {
+                            color
+                        } else {
+                            color.gamma_multiply(0.82)
+                        };
+                        ui.painter().circle_filled(center, 5.6, fill);
+                        if response.clicked() {
+                            match id {
+                                "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                                "minimize" => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                                _ => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)),
+                            }
+                        }
+                    }
+                    ui.painter().text(
+                        egui::Pos2::new(rect.left() + 78.0, center_y),
+                        egui::Align2::LEFT_CENTER,
+                        &title,
+                        egui::FontId::proportional(12.5),
+                        palette.muted,
+                    );
+                    drag_left = rect.left() + 72.0;
+                    drag_right = rect.right() - 8.0;
+                } else {
+                    let buttons = [
+                        ("minimize", "–", "Minimize"),
+                        ("maximize", "□", "Maximize"),
+                        ("close", "×", "Close"),
+                    ];
+                    for (index, (id, glyph, tip)) in buttons.into_iter().enumerate() {
+                        let button_rect = egui::Rect::from_min_max(
+                            egui::Pos2::new(rect.right() - (3 - index) as f32 * 42.0, rect.top()),
+                            egui::Pos2::new(rect.right() - (2 - index) as f32 * 42.0, rect.bottom()),
+                        );
+                        let response = ui
+                            .interact(
+                                button_rect,
+                                egui::Id::unique(("nova-titlebar-button", id)),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_text(tip);
+                        if response.hovered() {
+                            let fill = if id == "close" {
+                                Color32::from_rgb(196, 43, 28)
+                            } else {
+                                palette.surface.gamma_multiply(1.2)
+                            };
+                            ui.painter().rect_filled(button_rect, 0, fill);
+                        }
+                        ui.painter().text(
+                            button_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            glyph,
+                            egui::FontId::proportional(14.0),
+                            palette.text,
+                        );
+                        if response.clicked() {
+                            match id {
+                                "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                                "minimize" => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                                _ => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)),
+                            }
+                        }
+                    }
+                    ui.painter().text(
+                        egui::Pos2::new(rect.left() + 12.0, center_y),
+                        egui::Align2::LEFT_CENTER,
+                        &title,
+                        egui::FontId::proportional(12.5),
+                        palette.text,
+                    );
+                    drag_left = rect.left();
+                    drag_right = rect.right() - 126.0;
+                }
+                let drag_rect = egui::Rect::from_min_max(
+                    egui::Pos2::new(drag_left, rect.top()),
+                    egui::Pos2::new(drag_right.max(drag_left + 8.0), rect.bottom()),
+                );
+                let drag = ui.interact(
+                    drag_rect,
+                    egui::Id::unique("nova-titlebar-drag"),
+                    egui::Sense::click_and_drag(),
+                );
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                } else if drag.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                }
+            });
+    }
+
+    fn show_native_menu_bar(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut pending: Option<commands::Action> = None;
+        let palette = self.palette;
+        egui::Panel::top("menubar")
+            .exact_size(27.0)
+            .min_size(27.0)
+            .max_size(27.0)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(palette.panel))
+            .show(root_ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::new(2.0, 0.0);
+                    ui.add_space(6.0);
+                    ui.menu_button("File", |ui| {
+                        menu_action(ui, "New Tab", commands::Action::NewTab, &mut pending);
+                        menu_action(ui, "Open File...", commands::Action::OpenFile, &mut pending);
+                        menu_action(ui, "Open Workspace...", commands::Action::OpenWorkspace, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Save", commands::Action::Save, &mut pending);
+                        menu_action(ui, "Save As...", commands::Action::SaveAs, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Recent Files", commands::Action::Recent, &mut pending);
+                        menu_action(ui, "Local History", commands::Action::LocalHistory, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Settings", commands::Action::Settings, &mut pending);
+                        menu_action(ui, "Close Tab", commands::Action::CloseTab, &mut pending);
+                    });
+                    ui.menu_button("Edit", |ui| {
+                        menu_action(ui, "Undo", commands::Action::Undo, &mut pending);
+                        menu_action(ui, "Redo", commands::Action::Redo, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Find in File", commands::Action::Find, &mut pending);
+                        menu_action(ui, "Find in Files", commands::Action::FindFiles, &mut pending);
+                        menu_action(ui, "Quick Open", commands::Action::QuickOpen, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Format Document", commands::Action::Format, &mut pending);
+                        menu_action(ui, "Format Selection", commands::Action::FormatSelection, &mut pending);
+                        menu_action(ui, "Toggle Word Wrap", commands::Action::ToggleWrap, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Toggle Comment", commands::Action::ToggleComment, &mut pending);
+                        menu_action(ui, "Duplicate Line", commands::Action::DuplicateLine, &mut pending);
+                        menu_action(ui, "Move Line Up", commands::Action::MoveLineUp, &mut pending);
+                        menu_action(ui, "Move Line Down", commands::Action::MoveLineDown, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Command Palette...", commands::Action::CommandPalette, &mut pending);
+                    });
+                    ui.menu_button("View", |ui| {
+                        menu_action(ui, "Command Palette...", commands::Action::CommandPalette, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Layout Preset: Default", commands::Action::LayoutPreset(settings::LayoutPreset::Default), &mut pending);
+                        menu_action(ui, "Layout Preset: Focus", commands::Action::LayoutPreset(settings::LayoutPreset::Focus), &mut pending);
+                        menu_action(ui, "Layout Preset: Classic", commands::Action::LayoutPreset(settings::LayoutPreset::Classic), &mut pending);
+                        menu_action(ui, "Toggle Compact Mode", commands::Action::ToggleCompactMode, &mut pending);
+                        menu_action(ui, "Cycle Navigation Style", commands::Action::CycleNavigationStyle, &mut pending);
+                        menu_action(ui, "Cycle Title Bar Style", commands::Action::CycleTitleBarStyle, &mut pending);
+                        menu_action(ui, "Cycle File Icon Style", commands::Action::CycleIconStyle, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Single Editor", commands::Action::LayoutSingle, &mut pending);
+                        menu_action(ui, "Split Vertically", commands::Action::LayoutVertical, &mut pending);
+                        menu_action(ui, "Split Horizontally", commands::Action::LayoutHorizontal, &mut pending);
+                        menu_action(ui, "Markdown Preview", commands::Action::MarkdownPreview, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Toggle Outline", commands::Action::ToggleOutline, &mut pending);
+                        menu_action(ui, "Toggle AI Chat", commands::Action::AiChat, &mut pending);
+                        menu_action(ui, "Toggle Terminal", commands::Action::Terminal, &mut pending);
+                    });
+                    ui.menu_button("Go", |ui| {
+                        menu_action(ui, "Go to Line...", commands::Action::Goto, &mut pending);
+                        menu_action(ui, "Go to Definition", commands::Action::Definition, &mut pending);
+                        menu_action(ui, "Find References", commands::Action::References, &mut pending);
+                        menu_action(ui, "Rename Symbol", commands::Action::Rename, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Document Symbols", commands::Action::DocumentSymbols, &mut pending);
+                        menu_action(ui, "Workspace Symbols", commands::Action::WorkspaceSymbols, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Next Problem", commands::Action::NextProblem, &mut pending);
+                        menu_action(ui, "Previous Problem", commands::Action::PreviousProblem, &mut pending);
+                    });
+                    ui.menu_button("Run", |ui| {
+                        menu_action(ui, "Run Project", commands::Action::Run, &mut pending);
+                        menu_action(ui, "Run Tests", commands::Action::Test, &mut pending);
+                        menu_action(ui, "Run Task...", commands::Action::RunTask, &mut pending);
+                        menu_action(ui, "Task Center", commands::Action::TaskCenter, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Start / Continue Debugging", commands::Action::DebugStartContinue, &mut pending);
+                        menu_action(ui, "Toggle Debug Sidebar", commands::Action::DebugToggleSidebar, &mut pending);
+                        menu_action(ui, "Test Explorer", commands::Action::TestExplorer, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Terminal", commands::Action::Terminal, &mut pending);
+                    });
+                    ui.menu_button("Extensions", |ui| {
+                        menu_action(ui, "Extension Manager...", commands::Action::Extensions, &mut pending);
+                        menu_action(ui, "UI & Icons Settings", commands::Action::Settings, &mut pending);
+                    });
+                    ui.menu_button("Help", |ui| {
+                        menu_action(ui, "Welcome", commands::Action::Welcome, &mut pending);
+                        menu_action(ui, "Workspace Health", commands::Action::WorkspaceHealth, &mut pending);
+                        menu_action(ui, "Language Status", commands::Action::LanguageStatus, &mut pending);
+                        menu_action(ui, "Workspace Trust", commands::Action::TrustWorkspace, &mut pending);
+                        ui.separator();
+                        menu_action(ui, "Import Settings...", commands::Action::ImportSettings, &mut pending);
+                        menu_action(ui, "Export Settings...", commands::Action::ExportSettings, &mut pending);
+                    });
+                });
+                let bar_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::Pos2::new(bar_rect.left(), bar_rect.bottom() - 0.5),
+                        egui::Pos2::new(bar_rect.right(), bar_rect.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(1.0, palette.border),
+                );
+            });
+        if let Some(action) = pending {
+            self.run_action(ctx, action);
+        }
+    }
+
+    fn show_activity_bar(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
+        let palette = self.palette;
+        let mut pending: Option<commands::Action> = None;
+        let mut toggle_explorer = false;
+        let explorer_open = self.config.ui.show_explorer_panel;
+        let debug_open = self.debug.sidebar_open;
+        let ai_open = self.ai_chat.open;
+        let outline_open = self.symbols_open;
+        egui::Panel::left("activitybar")
+            .exact_size(44.0)
+            .min_size(44.0)
+            .max_size(44.0)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(palette.panel))
+            .show(root_ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::new(0.0, 4.0);
+                    ui.add_space(8.0);
+                    if activity_bar_button(ui, "E", explorer_open, &palette)
+                        .on_hover_text("Explorer")
+                        .clicked()
+                    {
+                        toggle_explorer = true;
+                    }
+                    if activity_bar_button(ui, "F", self.find_files_open, &palette)
+                        .on_hover_text("Search / Find in files")
+                        .clicked()
+                    {
+                        pending = Some(commands::Action::FindFiles);
+                    }
+                    if activity_bar_button(ui, "G", self.git_panel.open, &palette)
+                        .on_hover_text("Source control")
+                        .clicked()
+                    {
+                        pending = Some(commands::Action::Git);
+                    }
+                    if activity_bar_button(ui, "D", debug_open, &palette)
+                        .on_hover_text("Run and debug")
+                        .clicked()
+                    {
+                        pending = Some(commands::Action::DebugToggleSidebar);
+                    }
+                    if activity_bar_button(ui, "T", false, &palette)
+                        .on_hover_text("Test explorer")
+                        .clicked()
+                    {
+                        pending = Some(commands::Action::TestExplorer);
+                    }
+                    if activity_bar_button(ui, "O", outline_open, &palette)
+                        .on_hover_text("Outline")
+                        .clicked()
+                    {
+                        pending = Some(commands::Action::ToggleOutline);
+                    }
+                    if activity_bar_button(ui, "A", ai_open, &palette)
+                        .on_hover_text("AI chat")
+                        .clicked()
+                    {
+                        pending = Some(commands::Action::AiChat);
+                    }
+                    ui.add_space(8.0);
+                    if activity_bar_button(ui, "X", self.extensions_ui.open, &palette)
+                        .on_hover_text("Extensions")
+                        .clicked()
+                    {
+                        pending = Some(commands::Action::Extensions);
+                    }
+                    if activity_bar_button(ui, "S", self.settings_open, &palette)
+                        .on_hover_text("Settings")
+                        .clicked()
+                    {
+                        pending = Some(commands::Action::Settings);
+                    }
+                });
+                let bar_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::Pos2::new(bar_rect.right() - 0.5, bar_rect.top()),
+                        egui::Pos2::new(bar_rect.right() - 0.5, bar_rect.bottom()),
+                    ],
+                    egui::Stroke::new(1.0, palette.border),
+                );
+            });
+        if toggle_explorer {
+            self.base_config.ui.show_explorer_panel = !self.base_config.ui.show_explorer_panel;
+            self.save_base_config();
+            self.apply_effective_config();
+        }
+        if let Some(action) = pending {
+            self.run_action(ctx, action);
+        }
+    }
+
+
     pub(super) fn show_ui(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
         let ctx = ctx.clone();
+        self.sync_language_view_settings();
         self.flush_lsp_document_sync();
         self.poll_ai_chat();
         self.poll_ai_workspace(&ctx);
         self.poll_ai_validation();
         self.poll_ai_run();
         self.poll_task_runs(&ctx);
+        self.poll_extensions(&ctx);
         self.ai_chat.login.poll();
         self.ai_chat.qoder.poll();
         if let Some(command) = self.ai_chat.login.take_qoder_success() {
@@ -220,6 +596,7 @@ impl EditorApp {
                     .unwrap_or(Duration::ZERO),
             );
         }
+        self.run_extension_linter_if_due();
         self.sync_lsp_diagnostics();
         self.poll_git_panel(&ctx);
         self.poll_git_overview(&ctx);
@@ -417,6 +794,8 @@ impl EditorApp {
             || self.debug.pending_install.is_some()
             || self.debug_ui.editing_breakpoint.is_some()
             || self.debug_ui.variable_edit.is_some()
+            || self.extensions_ui.open
+            || self.extensions_ui.review.is_some()
             || self.task_center.modal_open();
         if !modal_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
             if self.explorer.has_keyboard_focus(&ctx) {
@@ -453,6 +832,14 @@ impl EditorApp {
 
         let mut open_workspace_requested = false;
         let mut open_file_requested = false;
+        if self.config.ui.title_bar.is_custom() {
+            self.show_custom_title_bar(root_ui, &ctx);
+        }
+        if self.config.ui.menu_bar
+            || self.config.ui.navigation == settings::NavigationStyle::MenuBar
+        {
+            self.show_native_menu_bar(root_ui, &ctx);
+        }
         egui::Panel::top("topbar")
             .default_size(46.0)
             .min_size(46.0)
@@ -461,7 +848,7 @@ impl EditorApp {
             .frame(egui::Frame::NONE.fill(self.palette.panel))
             .show(root_ui, |ui| {
                 let window_width = ctx.content_rect().width();
-                let compact = window_width < 980.0;
+                let compact = window_width < 980.0 || self.config.ui.compact_mode;
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 4.0);
                     ui.add_space(10.0);
@@ -1035,33 +1422,63 @@ impl EditorApp {
             self.focus_initialized = false;
         }
 
-        egui::Panel::left("explorer")
-            .default_size(if ctx.content_rect().width() < 900.0 {
-                180.0
-            } else {
-                235.0
-            })
-            .min_size(if ctx.content_rect().width() < 900.0 {
-                120.0
-            } else {
-                150.0
-            })
-            .resizable(true)
-            .frame(egui::Frame::NONE.fill(self.palette.panel))
-            .show(root_ui, |ui| {
-                let (workspace, file) = self.show_explorer(ui);
-                open_workspace_requested |= workspace;
-                open_file_requested |= file;
-            });
+        if self.config.ui.navigation == settings::NavigationStyle::ActivityBar {
+            self.show_activity_bar(root_ui, &ctx);
+        }
+        let explorer_size = if ctx.content_rect().width() < 900.0 {
+            180.0
+        } else {
+            235.0
+        };
+        let explorer_min = if ctx.content_rect().width() < 900.0 {
+            120.0
+        } else {
+            150.0
+        };
+        if self.config.ui.show_explorer_panel {
+            match self.config.ui.explorer_side {
+                settings::PanelSide::Left => {
+                    egui::Panel::left("explorer")
+                        .default_size(explorer_size)
+                        .min_size(explorer_min)
+                        .resizable(true)
+                        .frame(egui::Frame::NONE.fill(self.palette.panel))
+                        .show(root_ui, |ui| {
+                            let (workspace, file) = self.show_explorer(ui);
+                            open_workspace_requested |= workspace;
+                            open_file_requested |= file;
+                        });
+                }
+                settings::PanelSide::Right => {
+                    egui::Panel::right("explorer")
+                        .default_size(explorer_size)
+                        .min_size(explorer_min)
+                        .resizable(true)
+                        .frame(egui::Frame::NONE.fill(self.palette.panel))
+                        .show(root_ui, |ui| {
+                            let (workspace, file) = self.show_explorer(ui);
+                            open_workspace_requested |= workspace;
+                            open_file_requested |= file;
+                        });
+                }
+            }
+        }
         if open_workspace_requested {
             self.open_workspace();
         }
         if open_file_requested {
             self.open_file();
         }
-        self.show_outline_panel(root_ui, &ctx);
-        self.show_ai_chat(root_ui, &ctx);
-        self.show_debug_side_panel(root_ui);
+        for panel in self.config.ui.ordered_right_panels() {
+            match panel {
+                settings::RightPanel::Outline => self.show_outline_panel(root_ui, &ctx),
+                settings::RightPanel::AiChat => self.show_ai_chat(root_ui, &ctx),
+                settings::RightPanel::Debug => self.show_debug_side_panel(root_ui),
+            }
+        }
+        let status_bar_config = self.config.ui.status_bar.clone();
+        let extension_status_items = self.extension_status_items();
+        let mut extension_status_clicked: Option<extensions_ui::ExtensionStatusItem> = None;
         egui::Panel::bottom("status")
             .default_size(28.0)
             .min_size(28.0)
@@ -1094,7 +1511,8 @@ impl EditorApp {
                     } else {
                         "LSP".to_owned()
                     };
-                    if status_bar_button(
+                    if status_bar_config.show_lsp
+                        && status_bar_button(
                         ui,
                         &lsp_label,
                         StatusBarIcon::Dot(lsp_color),
@@ -1118,7 +1536,8 @@ impl EditorApp {
                     {
                         self.lsp_setup_open = true;
                     }
-                    if status_window_width >= 980.0
+                    if status_bar_config.show_language
+                        && status_window_width >= 980.0
                         && status_bar_button(
                             ui,
                             "Language",
@@ -1151,7 +1570,29 @@ impl EditorApp {
                         .on_hover_text(error_label);
                         ui.add_space(4.0);
                     }
-                    if status_window_width >= 720.0 {
+                    for item in extension_status_items
+                        .iter()
+                        .filter(|item| item.alignment == crate::extensions::manifest::StatusAlignment::Left)
+                    {
+                        if status_bar_button(
+                            ui,
+                            &item.text,
+                            StatusBarIcon::Dot(self.palette.accent),
+                            None,
+                            true,
+                            &self.palette,
+                        )
+                        .on_hover_text(if item.tooltip.trim().is_empty() {
+                            format!("{}: {}", item.extension_id, item.id)
+                        } else {
+                            item.tooltip.clone()
+                        })
+                        .clicked()
+                        {
+                            extension_status_clicked = Some(item.clone());
+                        }
+                    }
+                    if status_bar_config.show_ts_stats && status_window_width >= 720.0 {
                         let state = if self.syntax_stats.in_flight > 0 {
                             format!("TS: parsing {}", self.syntax_stats.in_flight)
                         } else if self.large_document_mode {
@@ -1189,8 +1630,13 @@ impl EditorApp {
                     } else {
                         300.0
                     };
-                    let status_width = (ui.available_width() - reserve).max(0.0);
-                    if self.mode == Mode::Command {
+                    let status_width = if status_bar_config.show_status_text {
+                        (ui.available_width() - reserve).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    if !status_bar_config.show_status_text {
+                    } else if self.mode == Mode::Command {
                         ui.add_sized([status_width, 20.0], egui::Label::new(RichText::new(format!(":{}", self.command)).size(11.5).color(self.palette.text)).truncate());
                     } else {
                         let status_text = display_status(&self.status);
@@ -1199,7 +1645,32 @@ impl EditorApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::new(5.0, 2.0);
                         ui.add_space(10.0);
-                        if self.workspace.root().is_some() && !self.workspace_trusted() {
+                        for item in extension_status_items
+                            .iter()
+                            .filter(|item| item.alignment == crate::extensions::manifest::StatusAlignment::Right)
+                        {
+                            if status_bar_button(
+                                ui,
+                                &item.text,
+                                StatusBarIcon::Dot(self.palette.accent),
+                                None,
+                                true,
+                                &self.palette,
+                            )
+                            .on_hover_text(if item.tooltip.trim().is_empty() {
+                                format!("{}: {}", item.extension_id, item.id)
+                            } else {
+                                item.tooltip.clone()
+                            })
+                            .clicked()
+                            {
+                                extension_status_clicked = Some(item.clone());
+                            }
+                        }
+                        if status_bar_config.show_trust
+                            && self.workspace.root().is_some()
+                            && !self.workspace_trusted()
+                        {
                             if status_bar_button(
                                 ui,
                                 "RESTRICTED",
@@ -1216,11 +1687,19 @@ impl EditorApp {
                                 self.open_trust_prompt();
                             }
                         }
-                        self.show_git_status_buttons(ui, &ctx);
-                        self.show_task_status_buttons(ui, &ctx);
-                        self.show_test_status_buttons(ui);
-                        self.show_debug_status_button(ui);
-                        if status_window_width >= 720.0 {
+                        if status_bar_config.show_git {
+                            self.show_git_status_buttons(ui, &ctx);
+                        }
+                        if status_bar_config.show_tasks {
+                            self.show_task_status_buttons(ui, &ctx);
+                        }
+                        if status_bar_config.show_tests {
+                            self.show_test_status_buttons(ui);
+                        }
+                        if status_bar_config.show_debug {
+                            self.show_debug_status_button(ui);
+                        }
+                        if status_bar_config.show_cursor && status_window_width >= 720.0 {
                             ui.label(
                                 RichText::new(format!("Ln {}, Col {}", self.row + 1, self.col + 1))
                                     .size(11.0)
@@ -1257,7 +1736,8 @@ impl EditorApp {
                             self.workspace.roots(),
                             self.file.as_deref(),
                         );
-                        if status_diagnostics_button(ui, diagnostic_counts, &self.palette)
+                        if status_bar_config.show_diagnostics
+                            && status_diagnostics_button(ui, diagnostic_counts, &self.palette)
                             .on_hover_text(format!(
                                 "Diagnostics\nErrors: {}\nWarnings: {}\nInfo: {}\nHints: {}\nClick to open Problems",
                                 diagnostic_counts.errors,
@@ -1280,6 +1760,9 @@ impl EditorApp {
                     egui::Stroke::new(1.0, topbar_alpha(self.palette.border, 200)),
                 );
             });
+        if let Some(item) = extension_status_clicked {
+            self.run_extension_status_item(&item);
+        }
 
         self.flush_lsp_document_sync();
         let editor_width = egui::CentralPanel::default()
@@ -1408,6 +1891,7 @@ impl EditorApp {
         self.show_task_ui(&ctx);
         self.show_debug_windows(&ctx);
         self.show_test_explorer(&ctx);
+        self.show_extensions_window(&ctx);
         self.schedule_pending_work(&ctx, Instant::now());
         if ctx.input(|input| !input.events.is_empty()) {
             ctx.request_repaint();

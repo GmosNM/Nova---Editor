@@ -1294,6 +1294,25 @@ pub(super) fn workspace_entry_icon(entry: &WorkspaceEntry) -> (&'static str, Col
         return ("▸", ACCENT);
     }
 
+    let file_name = entry.name.to_ascii_lowercase();
+    if matches!(
+        file_name.as_str(),
+        "dockerfile" | "containerfile"
+    ) {
+        return ("DKR", Color32::from_rgb(90, 165, 235));
+    }
+    if matches!(file_name.as_str(), "makefile" | "gnumakefile") {
+        return ("MK", Color32::from_rgb(215, 145, 90));
+    }
+    if matches!(file_name.as_str(), "license" | "licence") {
+        return ("LIC", Color32::from_rgb(190, 175, 110));
+    }
+    if file_name == ".gitignore" || file_name == ".gitattributes" || file_name == ".gitmodules" {
+        return ("GIT", Color32::from_rgb(235, 130, 90));
+    }
+    if file_name == ".env" || file_name.starts_with(".env.") {
+        return ("ENV", Color32::from_rgb(220, 190, 95));
+    }
     match entry
         .path
         .extension()
@@ -1313,16 +1332,50 @@ pub(super) fn workspace_entry_icon(entry: &WorkspaceEntry) -> (&'static str, Col
         "css" | "scss" | "sass" => ("CSS", Color32::from_rgb(100, 160, 235)),
         "go" => ("GO", Color32::from_rgb(95, 205, 210)),
         "java" => ("JV", Color32::from_rgb(225, 125, 105)),
+        "kt" | "kts" => ("KT", Color32::from_rgb(155, 135, 235)),
+        "scala" | "sc" => ("SC", Color32::from_rgb(225, 105, 105)),
+        "groovy" | "gradle" => ("GRV", Color32::from_rgb(115, 180, 165)),
         "c" => ("C", Color32::from_rgb(115, 160, 220)),
         "h" => ("H", Color32::from_rgb(115, 160, 220)),
-        "cc" | "cpp" | "cxx" | "hpp" => ("C++", Color32::from_rgb(115, 160, 220)),
-        "ps1" | "psm1" => ("PS", Color32::from_rgb(100, 155, 225)),
-        "sh" | "bash" => ("$>", Color32::from_rgb(130, 195, 140)),
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => {
+            ("C++", Color32::from_rgb(115, 160, 220))
+        }
+        "cs" => ("C#", Color32::from_rgb(130, 175, 110)),
+        "fs" | "fsx" => ("FS", Color32::from_rgb(110, 165, 210)),
+        "vb" => ("VB", Color32::from_rgb(135, 155, 215)),
+        "rb" => ("RB", Color32::from_rgb(225, 105, 115)),
+        "php" => ("PHP", Color32::from_rgb(145, 145, 205)),
+        "swift" => ("SW", Color32::from_rgb(240, 140, 95)),
+        "dart" => ("DA", Color32::from_rgb(85, 195, 205)),
+        "lua" => ("LUA", Color32::from_rgb(90, 120, 225)),
+        "r" => ("R", Color32::from_rgb(95, 155, 225)),
+        "ex" | "exs" => ("EX", Color32::from_rgb(165, 120, 200)),
+        "erl" | "hrl" => ("ERL", Color32::from_rgb(205, 115, 155)),
+        "hs" => ("HS", Color32::from_rgb(170, 140, 220)),
+        "clj" | "cljs" | "cljc" | "edn" => ("CLJ", Color32::from_rgb(125, 195, 125)),
+        "vue" => ("VUE", Color32::from_rgb(95, 195, 145)),
+        "svelte" => ("SV", Color32::from_rgb(235, 115, 85)),
+        "astro" => ("AS", Color32::from_rgb(215, 130, 190)),
+        "zig" => ("ZIG", Color32::from_rgb(235, 190, 90)),
+        "nim" => ("NIM", Color32::from_rgb(235, 200, 115)),
+        "ps1" | "psm1" | "psd1" => ("PS", Color32::from_rgb(100, 155, 225)),
+        "sh" | "bash" | "zsh" | "fish" => ("$>", Color32::from_rgb(130, 195, 140)),
+        "bat" | "cmd" => ("BAT", Color32::from_rgb(150, 185, 140)),
         "sql" => ("DB", Color32::from_rgb(185, 145, 225)),
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" => {
+        "xml" | "xsd" | "xsl" => ("XML", Color32::from_rgb(215, 145, 100)),
+        "ini" | "cfg" | "conf" | "properties" => ("CFG", Color32::from_rgb(190, 145, 225)),
+        "env" => ("ENV", Color32::from_rgb(220, 190, 95)),
+        "lock" => ("LCK", Color32::from_rgb(165, 165, 175)),
+        "wasm" | "wat" => ("WASM", Color32::from_rgb(155, 125, 215)),
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "ico" => {
             ("IMG", Color32::from_rgb(185, 145, 225))
         }
-        "txt" | "log" => ("TXT", MUTED),
+        "pdf" => ("PDF", Color32::from_rgb(225, 105, 95)),
+        "zip" | "gz" | "tar" | "7z" | "rar" => ("ZIP", Color32::from_rgb(205, 175, 105)),
+        "mp3" | "wav" | "flac" | "ogg" => ("AUD", Color32::from_rgb(150, 195, 130)),
+        "mp4" | "mov" | "mkv" | "webm" => ("VID", Color32::from_rgb(145, 155, 225)),
+        "ttf" | "otf" | "woff" | "woff2" => ("FNT", Color32::from_rgb(185, 150, 205)),
+        "txt" | "log" | "text" => ("TXT", MUTED),
         _ => ("FILE", MUTED),
     }
 }

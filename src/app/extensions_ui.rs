@@ -1,0 +1,1357 @@
+use super::*;
+use crate::extensions::manifest::{
+    ConfigPropertySchema, ExtensionManifest, LanguageContribution, PackageFormat, StatusAlignment,
+};
+use crate::extensions::registry::{MarketplaceScan, PackageReview};
+use crate::extensions::{LintDiagnostic, extension_templates};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct ExtensionsUiState {
+    pub open: bool,
+    pub tab: usize,
+    pub query: String,
+    pub scan: Option<MarketplaceScan>,
+    pub scan_revision: u64,
+    pub review: Option<PackageReview>,
+    pub trust_signer: bool,
+    pub dev_path: String,
+    pub log_extension: String,
+    pub config_drafts: BTreeMap<(String, String), String>,
+    pub config_errors: BTreeMap<(String, String), String>,
+    pub template_extension: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ExtensionStatusItem {
+    pub extension_id: String,
+    pub id: String,
+    pub text: String,
+    pub tooltip: String,
+    pub alignment: StatusAlignment,
+    pub command: String,
+    pub priority: i32,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ExtensionMenuItem {
+    pub extension_id: String,
+    pub command: String,
+    pub label: String,
+    pub group: String,
+}
+
+impl EditorApp {
+    pub(super) fn open_extension_manager(&mut self, tab: Option<usize>) {
+        self.extensions_ui.open = true;
+        if let Some(tab) = tab {
+            self.extensions_ui.tab = tab.min(3);
+        }
+        self.refresh_extensions_scan();
+    }
+
+    pub(super) fn active_extension_manifests(&self) -> Vec<&ExtensionManifest> {
+        self.extensions
+            .registry()
+            .active_manifests(self.workspace_trusted())
+    }
+
+    pub(super) fn refresh_extensions_scan(&mut self) {
+        let revision = self.extensions.revision;
+        self.extensions_ui.scan = Some(self.extensions.scan_marketplace());
+        self.extensions_ui.scan_revision = revision;
+    }
+
+    pub(super) fn poll_extensions(&mut self, ctx: &egui::Context) {
+        if !self.extensions.dev_links().is_empty() {
+            let changed = self.extensions.poll_dev_reload();
+            if !changed.is_empty() {
+                self.on_extensions_changed();
+                if let Some(message) = self.extensions.status_message.clone() {
+                    self.status = message;
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(750));
+        }
+        if self.extensions_ui.open {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if self.extension_revision_seen != self.extensions.revision {
+            self.on_extensions_changed();
+        }
+    }
+
+    pub(super) fn on_extensions_changed(&mut self) {
+        self.extension_revision_seen = self.extensions.revision;
+        let manifests = self.active_extension_manifests();
+        self.palette = palette_with_extension_theme(
+            self.config.theme,
+            &self.config.theme_overrides,
+            &self.config.ui,
+            &manifests,
+        );
+        if !self.extensions_ui.open {
+            self.refresh_extensions_scan();
+        }
+        self.extension_lint_dirty = true;
+        self.extension_lint_ready = Some(Instant::now() + Duration::from_millis(350));
+        self.lsp_document_sync_needed = true;
+        self.invalidate_wrapped_lines_cache();
+        let grammars = self.extensions.loaded_grammars(self.workspace_trusted());
+        self.syntax_highlighter.set_extension_grammars(grammars);
+        if self.syntax_cache_in_flight {
+            self.syntax_stats.in_flight = self.syntax_stats.in_flight.saturating_sub(1);
+            self.syntax_cache_in_flight = false;
+            self.syntax_cache_receiver = None;
+        }
+        self.tab_syntax.clear();
+        self.syntax_dirty = true;
+    }
+
+    pub(super) fn extension_language_contribution_for_path(
+        &self,
+        path: &Path,
+    ) -> Option<LanguageContribution> {
+        let manifests = self.active_extension_manifests();
+        let contributions = crate::extensions::language_contributions(&manifests);
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_ascii_lowercase);
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.trim_start_matches('.').to_ascii_lowercase());
+        for (_, language) in &contributions {
+            if language.id.trim().is_empty() {
+                continue;
+            }
+            if let Some(file_name) = &file_name
+                && language
+                    .filenames
+                    .iter()
+                    .any(|candidate| candidate.eq_ignore_ascii_case(file_name))
+            {
+                return Some(language.clone());
+            }
+            if let Some(extension) = &extension
+                && language.extensions.iter().any(|candidate| {
+                    candidate.trim_start_matches('.').eq_ignore_ascii_case(extension)
+                })
+            {
+                return Some(language.clone());
+            }
+        }
+        None
+    }
+
+    pub(super) fn active_extension_language(&self) -> Option<LanguageContribution> {
+        let path = self.file.as_deref()?;
+        self.extension_language_contribution_for_path(path)
+    }
+
+    pub(super) fn extension_language_for_path(&self, path: &Path) -> Option<String> {
+        self.extension_language_contribution_for_path(path)
+            .map(|language| language.id)
+    }
+
+    pub(super) fn extension_menu_items(&self, menu_name: &str) -> Vec<ExtensionMenuItem> {
+        let mut items = Vec::new();
+        for manifest in self.active_extension_manifests() {
+            let extension_id = manifest.id();
+            for menu in &manifest.contributes.menus {
+                if !menu.menu.eq_ignore_ascii_case(menu_name) {
+                    continue;
+                }
+                let command = menu.command.trim();
+                if command.is_empty() {
+                    continue;
+                }
+                let label = manifest
+                    .contributes
+                    .commands
+                    .iter()
+                    .find(|contribution| contribution.command == command)
+                    .map(|contribution| {
+                        if contribution.category.trim().is_empty() {
+                            contribution.title.trim().to_owned()
+                        } else {
+                            format!(
+                                "{}: {}",
+                                contribution.category.trim(),
+                                contribution.title.trim()
+                            )
+                        }
+                    })
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| command.to_owned());
+                items.push(ExtensionMenuItem {
+                    extension_id: extension_id.clone(),
+                    command: command.to_owned(),
+                    label,
+                    group: menu.group.clone(),
+                });
+            }
+        }
+        items.sort_by(|left, right| {
+            left.group.cmp(&right.group).then_with(|| {
+                left.label
+                    .to_ascii_lowercase()
+                    .cmp(&right.label.to_ascii_lowercase())
+            })
+        });
+        items.dedup_by(|left, right| {
+            left.extension_id == right.extension_id && left.command == right.command
+        });
+        items
+    }
+
+    pub(super) fn editor_language_id(&self) -> Option<String> {
+        let path = self.file.as_deref()?;
+        self.extension_language_for_path(path)
+            .or_else(|| syntax::language_for_path(path))
+            .or_else(|| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .map(|extension| extension.to_ascii_lowercase())
+            })
+    }
+
+    pub(super) fn extension_status_items(&self) -> Vec<ExtensionStatusItem> {
+        let hidden = &self.config.ui.status_bar.hidden_extension_items;
+        let mut items = Vec::new();
+        for manifest in self.active_extension_manifests() {
+            let extension_id = manifest.id();
+            for item in &manifest.contributes.status_bar {
+                let qualified = format!("{extension_id}:{}", item.id);
+                if item.text.trim().is_empty()
+                    || hidden.contains(&item.id)
+                    || hidden.contains(&qualified)
+                {
+                    continue;
+                }
+                items.push(ExtensionStatusItem {
+                    extension_id: extension_id.clone(),
+                    id: item.id.clone(),
+                    text: item.text.clone(),
+                    tooltip: item.tooltip.clone(),
+                    alignment: item.alignment,
+                    command: item.command.clone(),
+                    priority: item.priority,
+                });
+            }
+        }
+        items.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
+        items
+    }
+
+    fn has_external_formatters(&self, extension_id: &str) -> bool {
+        self.active_extension_manifests()
+            .into_iter()
+            .any(|manifest| {
+                manifest.id() == extension_id && !manifest.contributes.external_formatters.is_empty()
+            })
+    }
+
+    fn run_native_extension_command(
+        &mut self,
+        extension_id: &str,
+        command: &str,
+    ) -> Option<Result<String, String>> {
+        if command == "prettier.forceFormatDocument" && self.has_external_formatters(extension_id) {
+            let result = self
+                .format_active_document_with_extension(Some(extension_id))
+                .map(|_| self.status.clone());
+            return Some(result);
+        }
+        if command == "prettier.createConfigFile" && self.has_external_formatters(extension_id) {
+            return Some(self.create_prettier_config());
+        }
+        None
+    }
+
+    fn create_prettier_config(&mut self) -> Result<String, String> {
+        let folder = self
+            .workspace
+            .root()
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                self.file
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+            })
+            .ok_or_else(|| "Open a workspace or file before creating a Prettier config".to_owned())?;
+        let target = folder.join(".prettierrc");
+        let existed = target.exists();
+        if !existed {
+            use std::io::Write as _;
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+            {
+                Ok(mut file) => file
+                    .write_all(b"{ \"tabWidth\": 2, \"useTabs\": false }")
+                    .map_err(|error| {
+                        format!("Could not write {}: {error}", target.display())
+                    })?,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(format!("Could not create {}: {error}", target.display()));
+                }
+            }
+        }
+        self.open_path(target.clone());
+        Ok(if existed {
+            format!("Opened {}", target.display())
+        } else {
+            format!("Created {}", target.display())
+        })
+    }
+
+    pub(super) fn run_extension_command(
+        &mut self,
+        extension_id: &str,
+        command: &str,
+    ) -> Result<String, String> {
+        let result = if let Some(result) = self.run_native_extension_command(extension_id, command) {
+            result
+        } else {
+            let root = self.workspace.root().map(Path::to_path_buf);
+            let trusted = self.workspace_trusted();
+            self.extensions
+                .run_command(extension_id, command, root.as_deref(), trusted)
+        };
+        match &result {
+            Ok(output) => {
+                let trimmed = output.trim();
+                self.status = if trimmed.is_empty() {
+                    format!("Ran {command}")
+                } else {
+                    trimmed.lines().next().unwrap_or(trimmed).to_owned()
+                };
+                self.extensions.status_message = Some(self.status.clone());
+                self.extensions.last_error = None;
+            }
+            Err(error) => {
+                self.status = format!("Extension command failed: {error}");
+                self.extensions.last_error = Some(error.clone());
+            }
+        }
+        result
+    }
+
+    pub(super) fn run_extension_status_item(&mut self, item: &ExtensionStatusItem) {
+        if item.command.trim().is_empty() {
+            self.status = if item.tooltip.trim().is_empty() {
+                format!("{}: {}", item.extension_id, item.text)
+            } else {
+                item.tooltip.clone()
+            };
+            return;
+        }
+        if let Err(error) = self.run_extension_command(&item.extension_id, &item.command) {
+            self.status = format!("{}: {error}", item.extension_id);
+        }
+    }
+
+    pub(super) fn extension_templates(&self) -> Vec<(String, String, String, String)> {
+        let manifests = self.active_extension_manifests();
+        extension_templates(&manifests)
+            .into_iter()
+            .map(|(extension_id, template)| {
+                (
+                    format!("{extension_id}:{}", template.id),
+                    template.label.clone(),
+                    template.description.clone(),
+                    extension_id,
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn extension_template_contribution(
+        &self,
+        key: &str,
+    ) -> Option<crate::extensions::manifest::WorkspaceTemplateContribution> {
+        let manifests = self.active_extension_manifests();
+        extension_templates(&manifests)
+            .into_iter()
+            .find(|(extension_id, template)| format!("{extension_id}:{}", template.id) == key)
+            .map(|(_, template)| template)
+    }
+
+    pub(super) fn apply_extension_format(
+        &mut self,
+        source: &str,
+        only_extension: Option<&str>,
+    ) -> Result<Option<(String, String)>, String> {
+        let Some(language) = self.editor_language_id() else {
+            return Ok(None);
+        };
+        let root = self.workspace.root().map(Path::to_path_buf);
+        let trusted = self.workspace_trusted();
+        let file = self.file.clone();
+        self.extensions.format_document(
+            &language,
+            source,
+            file.as_deref(),
+            root.as_deref(),
+            trusted,
+            only_extension,
+        )
+    }
+
+    pub(super) fn replace_active_document_text(&mut self, text: &str) -> bool {
+        let normalized: Vec<String> = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .split('\n')
+            .map(str::to_owned)
+            .collect();
+        if normalized == self.lines {
+            return false;
+        }
+        self.record_undo();
+        self.lines = normalized;
+        self.row = self.row.min(self.lines.len().saturating_sub(1));
+        self.col = self.col.min(self.lines[self.row].len());
+        self.selection_anchor = None;
+        self.extra_cursors.clear();
+        self.extra_selections.clear();
+        self.box_selection = None;
+        self.changed();
+        self.sync_lsp_document();
+        true
+    }
+
+    fn extension_lint_due(&mut self) -> bool {
+        if !self.extension_lint_dirty {
+            return false;
+        }
+        if let Some(ready) = self.extension_lint_ready
+            && Instant::now() < ready
+        {
+            return false;
+        }
+        self.extension_lint_dirty = false;
+        self.extension_lint_ready = None;
+        true
+    }
+
+    pub(super) fn run_extension_linter_if_due(&mut self) {
+        if !self.extension_lint_due() {
+            return;
+        }
+        let Some(path) = self.file.clone() else {
+            self.lsp.set_extension_diagnostics(None, Vec::new());
+            self.extension_lint_key = None;
+            return;
+        };
+        if !self.config.diagnostics_enabled_for_path(Some(&path)) {
+            self.lsp.set_extension_diagnostics(Some(&path), Vec::new());
+            self.extension_lint_key = None;
+            return;
+        }
+        let Some(language) = self.editor_language_id() else {
+            return;
+        };
+        let trusted = self.workspace_trusted();
+        let has_linter = self
+            .active_extension_manifests()
+            .into_iter()
+            .any(|manifest| {
+                manifest
+                    .contributes
+                    .linters
+                    .iter()
+                    .any(|linter| linter.language.eq_ignore_ascii_case(&language))
+            });
+        if !has_linter {
+            self.lsp.set_extension_diagnostics(Some(&path), Vec::new());
+            self.extension_lint_key = None;
+            return;
+        }
+        let source = self.lines.join("\n");
+        let key = format!(
+            "{}:{}:{}",
+            path.display(),
+            self.language_version_for_lint(),
+            source.len()
+        );
+        let root = self.workspace.root().map(Path::to_path_buf);
+        let (parsed, errors) = self
+            .extensions
+            .lint_document(&language, &source, root.as_deref(), trusted);
+        let diagnostics: Vec<Diagnostic> = parsed
+            .into_iter()
+            .map(|item| {
+                let mut diagnostic = lint_to_diagnostic(&item);
+                diagnostic.raw = serde_json::json!({ "source": "extension" });
+                diagnostic
+            })
+            .collect();
+        self.lsp.set_extension_diagnostics(Some(&path), diagnostics);
+        self.extension_lint_key = Some(key);
+        if !errors.is_empty() {
+            self.status = format!("Extension linter: {}", errors.join("; "));
+        }
+    }
+
+    fn language_version_for_lint(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub(super) fn show_extensions_window(&mut self, ctx: &egui::Context) {
+        if !self.extensions_ui.open {
+            return;
+        }
+        if self.extensions_ui.scan.is_none()
+            || self.extensions_ui.scan_revision != self.extensions.revision
+        {
+            self.refresh_extensions_scan();
+        }
+        let mut open = self.extensions_ui.open;
+        egui::Window::new("Extensions")
+            .open(&mut open)
+            .default_size([880.0, 620.0])
+            .min_width(680.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(self.palette.panel)
+                    .stroke(Stroke::new(1.0, self.palette.border))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ctx, |ui| {
+                self.show_extensions_contents(ui);
+            });
+        self.extensions_ui.open = open;
+        if self.extensions_ui.review.is_some() {
+            self.show_extension_review_window(ctx);
+        }
+    }
+
+    fn show_extensions_contents(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (index, label) in ["Marketplace", "Installed", "Logs", "Developer"].iter().enumerate()
+            {
+                if ui
+                    .selectable_label(self.extensions_ui.tab == index, *label)
+                    .clicked()
+                {
+                    self.extensions_ui.tab = index;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Refresh").clicked() {
+                    self.extensions.reload();
+                    self.refresh_extensions_scan();
+                }
+                let mut allow = self.extensions.allow_unsigned();
+                if ui
+                    .checkbox(&mut allow, "Allow unsigned packages")
+                    .on_hover_text(
+                        "Unsigned packages run sandboxed but are not authenticated. Invalid or untrusted signatures are always rejected.",
+                    )
+                    .changed()
+                {
+                    self.extensions.set_allow_unsigned(allow);
+                }
+            });
+        });
+        if !self.workspace_trusted() {
+            ui.label(
+                RichText::new(
+                    "Workspace is untrusted: extensions requesting workspace or process capabilities are restricted until you trust the workspace.",
+                )
+                .color(self.palette.warning),
+            );
+        }
+        if let Some(error) = self.extensions.last_error.clone() {
+            ui.label(RichText::new(error).color(self.palette.error));
+        }
+        if let Some(message) = self.extensions.status_message.clone() {
+            ui.label(RichText::new(message).color(self.palette.muted));
+        }
+        ui.separator();
+        match self.extensions_ui.tab {
+            0 => self.show_marketplace_tab(ui),
+            1 => self.show_installed_tab(ui),
+            2 => self.show_extension_logs_tab(ui),
+            _ => self.show_extension_developer_tab(ui),
+        }
+    }
+
+    fn show_marketplace_tab(&mut self, ui: &mut egui::Ui) {
+        let registry_root = self.extensions.registry().root().to_path_buf();
+        ui.horizontal(|ui| {
+            ui.label("Search");
+            ui.text_edit_singleline(&mut self.extensions_ui.query);
+            ui.label(
+                RichText::new(format!("Registry: {}", registry_root.display()))
+                    .color(self.palette.muted),
+            );
+        });
+        let query = self.extensions_ui.query.trim().to_ascii_lowercase();
+        let scan = self.extensions_ui.scan.clone();
+        let mut review_request: Option<PackageReview> = None;
+        let mut install_request: Option<(PathBuf, bool)> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if let Some(scan) = &scan {
+                for error in &scan.errors {
+                    ui.label(RichText::new(error).color(self.palette.error));
+                }
+                ui.label(RichText::new("Local marketplace packages").strong());
+                let mut shown = 0usize;
+                for entry in &scan.entries {
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        entry.id(),
+                        entry.manifest.display_name(),
+                        entry.manifest.description,
+                        entry.manifest.publisher
+                    )
+                    .to_ascii_lowercase();
+                    if !query.is_empty() && !haystack.contains(&query) {
+                        continue;
+                    }
+                    shown += 1;
+                    egui::Frame::NONE
+                        .fill(self.palette.surface)
+                        .stroke(Stroke::new(1.0, self.palette.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} v{}",
+                                        entry.manifest.display_name(),
+                                        entry.manifest.version
+                                    ))
+                                    .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(format!("by {}", entry.manifest.publisher))
+                                        .color(self.palette.muted),
+                                );
+                                let format = match entry.format {
+                                    PackageFormat::Nova => "Nova",
+                                    PackageFormat::VsCode => "VS Code declarative",
+                                };
+                                ui.label(RichText::new(format).color(self.palette.accent));
+                                if self.extensions.registry().update_available(entry) {
+                                    ui.label(
+                                        RichText::new("Update available").color(self.palette.warning),
+                                    );
+                                } else if self.extensions.registry().get(&entry.id()).is_some() {
+                                    ui.label(RichText::new("Installed").color(self.palette.insert));
+                                }
+                            });
+                            if !entry.manifest.description.trim().is_empty() {
+                                ui.label(&entry.manifest.description);
+                            }
+                            let signature = entry.signature.label();
+                            let signature_color = if entry.signature.installable(false) {
+                                self.palette.insert
+                            } else if matches!(
+                                entry.signature,
+                                crate::extensions::signature::SignatureStatus::Invalid(_)
+                            ) {
+                                self.palette.error
+                            } else {
+                                self.palette.warning
+                            };
+                            ui.label(
+                                RichText::new(signature)
+                                    .size(11.0)
+                                    .color(signature_color),
+                            );
+                            if !entry.capabilities.is_empty() {
+                                let caps = entry
+                                    .capabilities
+                                    .iter()
+                                    .map(|capability| capability.label())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.label(
+                                    RichText::new(format!("Capabilities: {caps}"))
+                                        .size(11.0)
+                                        .color(self.palette.muted),
+                                );
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("Review").clicked() {
+                                    review_request = Some(entry.clone());
+                                }
+                                let can_install =
+                                    entry.installable(self.extensions.allow_unsigned());
+                                let response =
+                                    ui.add_enabled(can_install, egui::Button::new("Install"));
+                                if !can_install {
+                                    response.on_hover_text(
+                                        "Installation is blocked by signature policy. Review the package to inspect its signature.",
+                                    );
+                                } else if response.clicked() {
+                                    install_request = Some((
+                                        entry.path.clone(),
+                                        self.extensions.allow_unsigned(),
+                                    ));
+                                }
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+                if shown == 0 {
+                    ui.label(
+                        RichText::new("No matching extensions in local marketplace packages.")
+                            .color(self.palette.muted),
+                    );
+                }
+            }
+        });
+        if let Some(review) = review_request {
+            self.extensions_ui.review = Some(review);
+            self.extensions_ui.trust_signer = false;
+        }
+        if let Some((path, allow)) = install_request {
+            match self.extensions.install(&path, allow, false) {
+                Ok(message) => {
+                    self.status = message;
+                    self.on_extensions_changed();
+                }
+                Err(error) => {
+                    self.status = format!("Extension install failed: {error}");
+                }
+            }
+            self.refresh_extensions_scan();
+        }
+    }
+
+    fn show_extension_review_window(&mut self, ctx: &egui::Context) {
+        let Some(review) = self.extensions_ui.review.clone() else {
+            return;
+        };
+        let mut review_open = self.extensions_ui.review.is_some();
+        let mut install = false;
+        let mut close = false;
+        egui::Window::new("Extension review")
+            .open(&mut review_open)
+            .collapsible(false)
+            .default_width(520.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(self.palette.panel)
+                    .stroke(Stroke::new(1.0, self.palette.border))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(460.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(crate::extensions::package_summary(&review)).strong());
+                        ui.label(review.path.display().to_string());
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Signature").strong());
+                        ui.label(review.signature.label());
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Requested capabilities").strong());
+                        for line in crate::extensions::capability_review_lines(&review) {
+                            ui.label(format!("- {line}"));
+                        }
+                        if !review.capabilities.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "Workspace/process capabilities require an explicitly trusted workspace and are stripped while it is untrusted.",
+                                )
+                                .size(11.0)
+                                .color(self.palette.muted),
+                            );
+                        }
+                        if !review.manifest.network_allowlist.is_empty() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Network allowlist: {}",
+                                    review.manifest.network_allowlist.join(", ")
+                                ))
+                                .size(11.0),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Contributions").strong());
+                        for line in crate::extensions::contribution_list(&review.manifest) {
+                            ui.label(format!("- {line}"));
+                        }
+                        if !review.warnings.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Warnings").strong().color(self.palette.warning));
+                            for warning in &review.warnings {
+                                ui.label(
+                                    RichText::new(format!("- {warning}"))
+                                        .color(self.palette.warning),
+                                );
+                            }
+                        }
+                        if !review.manifest.contributes.configuration.properties.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Configuration schema").strong());
+                            for (key, schema) in &review.manifest.contributes.configuration.properties {
+                                let mut line = format!("- {key}: {}", schema.kind);
+                                if let Some(default) = &schema.default {
+                                    line.push_str(&format!(" (default {default})"));
+                                }
+                                if !schema.enum_values.is_empty() {
+                                    line.push_str(&format!(" (allowed: {:?})", schema.enum_values));
+                                }
+                                if !schema.description.trim().is_empty() {
+                                    line.push_str(&format!(" - {}", schema.description));
+                                }
+                                ui.label(line);
+                            }
+                        }
+                        if let Some(theme) = review.manifest.contributes.themes.first() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("Theme preview: {}", theme.label)).strong());
+                            let mut manifest = review.manifest.clone();
+                            manifest.contributes.themes = vec![theme.clone()];
+                            let preview = palette_with_extension_theme(
+                                theme.base,
+                                &theme.colors,
+                                &settings::UiCustomization::default(),
+                                &[&manifest],
+                            );
+                            show_palette_preview(ui, &preview);
+                        }
+                    });
+                ui.add_space(6.0);
+                if matches!(
+                    review.signature,
+                    crate::extensions::signature::SignatureStatus::SignedUntrusted { .. }
+                ) {
+                    ui.checkbox(
+                        &mut self.extensions_ui.trust_signer,
+                        "Trust this signer key before installing",
+                    );
+                }
+                if matches!(
+                    review.signature,
+                    crate::extensions::signature::SignatureStatus::Unsigned
+                ) {
+                    let mut allow_unsigned = self.extensions.allow_unsigned();
+                    if ui
+                        .checkbox(&mut allow_unsigned, "Allow unsigned packages")
+                        .on_hover_text(
+                            "Unsigned packages are not authenticated. They still run sandboxed with declared capabilities and workspace confinement.",
+                        )
+                        .changed()
+                    {
+                        self.extensions.set_allow_unsigned(allow_unsigned);
+                    }
+                }
+                let trust_signer = self.extensions_ui.trust_signer;
+                let allow_unsigned = self.extensions.allow_unsigned();
+                let effective_signature_ok = review.signature.installable(allow_unsigned)
+                    || (trust_signer
+                        && matches!(
+                            review.signature,
+                            crate::extensions::signature::SignatureStatus::SignedUntrusted { .. }
+                        ));
+                ui.horizontal(|ui| {
+                    let response = ui.add_enabled(
+                        effective_signature_ok,
+                        egui::Button::new("Install extension"),
+                    );
+                    if !effective_signature_ok {
+                        response.on_hover_text(
+                            "Signature policy blocks this package. Trust the signer, or allow unsigned packages for unsigned packages.",
+                        );
+                    } else if response.clicked() {
+                        install = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if install {
+            match self.extensions.install(
+                &review.path,
+                self.extensions.allow_unsigned(),
+                self.extensions_ui.trust_signer,
+            ) {
+                Ok(message) => {
+                    self.status = message;
+                    self.on_extensions_changed();
+                }
+                Err(error) => {
+                    self.status = format!("Extension install failed: {error}");
+                }
+            }
+            self.extensions_ui.review = None;
+            self.refresh_extensions_scan();
+            return;
+        }
+        if close || !review_open {
+            self.extensions_ui.review = None;
+        }
+    }
+
+    fn show_installed_tab(&mut self, ui: &mut egui::Ui) {
+        let installed: Vec<crate::extensions::registry::InstalledExtension> =
+            self.extensions.registry().installed().cloned().collect();
+        let query = self.extensions_ui.query.trim().to_ascii_lowercase();
+        let mut set_enabled: Option<(String, bool)> = None;
+        let mut uninstall: Option<String> = None;
+        let mut config_update: Option<(String, String, serde_json::Value)> = None;
+        let mut config_reset: Option<String> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            if installed.is_empty() {
+                ui.label(
+                    RichText::new("No extensions installed. Use the Marketplace tab or Developer tab to install or link one.")
+                        .color(self.palette.muted),
+                );
+                return;
+            }
+            for ext in &installed {
+                let id = ext.id();
+                let haystack = format!(
+                    "{} {} {}",
+                    id,
+                    ext.manifest.display_name(),
+                    ext.manifest.description
+                )
+                .to_ascii_lowercase();
+                if !query.is_empty() && !haystack.contains(&query) {
+                    continue;
+                }
+                egui::Frame::NONE
+                    .fill(self.palette.surface)
+                    .stroke(Stroke::new(1.0, self.palette.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} v{}",
+                                    ext.manifest.display_name(),
+                                    ext.version()
+                                ))
+                                .strong(),
+                            );
+                            ui.label(RichText::new(&id).color(self.palette.muted));
+                            if ext.dev {
+                                ui.label(RichText::new("dev link").color(self.palette.accent));
+                            }
+                            if self.workspace_trusted() {
+                                if ext.enabled {
+                                    ui.label(RichText::new("enabled").color(self.palette.insert));
+                                } else {
+                                    ui.label(RichText::new("disabled").color(self.palette.muted));
+                                }
+                            } else if ext.enabled && !ext.manifest.activation_allowed(false) {
+                                ui.label(
+                                    RichText::new("restricted: workspace untrusted")
+                                        .color(self.palette.warning),
+                                );
+                            } else if ext.enabled {
+                                ui.label(RichText::new("enabled").color(self.palette.insert));
+                            } else {
+                                ui.label(RichText::new("disabled").color(self.palette.muted));
+                            }
+                        });
+                        if !ext.manifest.description.trim().is_empty() {
+                            ui.label(&ext.manifest.description);
+                        }
+                        ui.label(
+                            RichText::new(ext.signature.label())
+                                .size(11.0)
+                                .color(self.palette.muted),
+                        );
+                        if !ext.warnings.is_empty() {
+                            for warning in &ext.warnings {
+                                ui.label(
+                                    RichText::new(format!("warning: {warning}"))
+                                        .size(11.0)
+                                        .color(self.palette.warning),
+                                );
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            let label = if ext.enabled { "Disable" } else { "Enable" };
+                            if ui.button(label).clicked() {
+                                set_enabled = Some((id.clone(), !ext.enabled));
+                            }
+                            if ui.button("Uninstall").clicked() {
+                                uninstall = Some(id.clone());
+                            }
+                        });
+                        if !ext.manifest.contributes.configuration.properties.is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new("Settings").strong());
+                            let values = self.extensions.configuration_values(&id);
+                            for (key, schema) in &ext.manifest.contributes.configuration.properties {
+                                let value = values.get(key).cloned().unwrap_or(serde_json::Value::Null);
+                                let draft_key = (id.clone(), key.clone());
+                                let initial = config_draft_text(schema, &value);
+                                let draft = self
+                                    .extensions_ui
+                                    .config_drafts
+                                    .entry(draft_key.clone())
+                                    .or_insert(initial);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(key)
+                                            .size(12.0)
+                                            .color(self.palette.text),
+                                    );
+                                    if schema.kind == "boolean" {
+                                        let mut checked = value.as_bool().unwrap_or(false);
+                                        if ui.checkbox(&mut checked, "").changed() {
+                                            config_update = Some((
+                                                id.clone(),
+                                                key.clone(),
+                                                serde_json::Value::Bool(checked),
+                                            ));
+                                        }
+                                    } else if !schema.enum_values.is_empty() {
+                                        let current_text =
+                                            draft.trim_matches('"').to_string();
+                                        egui::ComboBox::from_id_salt((
+                                            "ext-config-enum",
+                                            id.clone(),
+                                            key.clone(),
+                                        ))
+                                        .selected_text(current_text)
+                                        .show_ui(ui, |ui| {
+                                            for option in &schema.enum_values {
+                                                let option_text = match option {
+                                                    serde_json::Value::String(text) => {
+                                                        text.clone()
+                                                    }
+                                                    other => other.to_string(),
+                                                };
+                                                if ui
+                                                    .selectable_label(
+                                                        draft.trim_matches('"') == option_text,
+                                                        &option_text,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    *draft = option_text.clone();
+                                                    config_update = Some((
+                                                        id.clone(),
+                                                        key.clone(),
+                                                        option.clone(),
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                    } else {
+                                        ui.add(egui::TextEdit::singleline(draft).desired_width(220.0));
+                                        if ui.button("Apply").clicked() {
+                                            match parse_config_draft(schema, draft) {
+                                                Ok(value) => {
+                                                    self.extensions_ui
+                                                        .config_errors
+                                                        .remove(&draft_key);
+                                                    config_update =
+                                                        Some((id.clone(), key.clone(), value));
+                                                }
+                                                Err(error) => {
+                                                    self.extensions_ui
+                                                        .config_errors
+                                                        .insert(draft_key.clone(), error);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !schema.description.trim().is_empty() {
+                                        ui.label(
+                                            RichText::new(&schema.description)
+                                                .size(11.0)
+                                                .color(self.palette.muted),
+                                        );
+                                    }
+                                });
+                                if let Some(error) =
+                                    self.extensions_ui.config_errors.get(&draft_key)
+                                {
+                                    ui.label(
+                                        RichText::new(error).size(11.0).color(self.palette.error),
+                                    );
+                                }
+                            }
+                            if ui.button("Reset settings").clicked() {
+                                config_reset = Some(id.clone());
+                            }
+                        }
+                    });
+                ui.add_space(6.0);
+            }
+        });
+        if let Some((id, enabled)) = set_enabled {
+            if let Err(error) = self.extensions.set_enabled(&id, enabled) {
+                self.status = format!("Could not update extension: {error}");
+            } else {
+                self.on_extensions_changed();
+                self.status = format!("{} {id}", if enabled { "Enabled" } else { "Disabled" });
+            }
+        }
+        if let Some(id) = uninstall {
+            match self.extensions.uninstall(&id) {
+                Ok(()) => {
+                    self.on_extensions_changed();
+                    self.status = format!("Uninstalled {id}");
+                }
+                Err(error) => self.status = format!("Uninstall failed: {error}"),
+            }
+            self.refresh_extensions_scan();
+        }
+        if let Some((id, key, value)) = config_update {
+            if let Err(error) = self.extensions.set_configuration_value(&id, &key, value) {
+                self.status = format!("Setting rejected: {error}");
+            } else {
+                self.on_extensions_changed();
+            }
+        }
+        if let Some(id) = config_reset {
+            if let Err(error) = self.extensions.reset_configuration(&id) {
+                self.status = format!("Could not reset settings: {error}");
+            } else {
+                self.extensions_ui
+                    .config_drafts
+                    .retain(|(extension, _), _| extension != &id);
+                self.on_extensions_changed();
+            }
+        }
+    }
+
+    fn show_extension_logs_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Log");
+            ui.add(egui::TextEdit::singleline(&mut self.extensions_ui.log_extension).desired_width(220.0));
+            if ui.button("Clear logs").clicked() {
+                self.extensions.clear_logs();
+            }
+        });
+        let text = if self.extensions_ui.log_extension.trim().is_empty() {
+            self.extensions
+                .registry()
+                .recent_logs()
+                .iter()
+                .rev()
+                .take(300)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            self.extensions
+                .registry()
+                .logs_for(self.extensions_ui.log_extension.trim())
+        };
+        egui::ScrollArea::both().show(ui, |ui| {
+            if text.trim().is_empty() {
+                ui.label(RichText::new("No extension logs yet.").color(self.palette.muted));
+            } else {
+                ui.add(
+                    egui::Label::new(RichText::new(text).monospace().size(11.0)).wrap(),
+                );
+            }
+        });
+    }
+
+    fn show_extension_developer_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Development links (hot reload)").strong());
+        ui.horizontal(|ui| {
+            ui.label("Extension folder");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.extensions_ui.dev_path)
+                    .desired_width(340.0)
+                    .hint_text("C:\\path\\to\\extension"),
+            );
+            if ui.button("Link").clicked() {
+                let path = PathBuf::from(self.extensions_ui.dev_path.trim());
+                if path.as_os_str().is_empty() {
+                    self.status = "Enter an extension folder to link".to_owned();
+                } else {
+                    match self.extensions.link_dev(&path) {
+                        Ok(message) => {
+                            self.status = message;
+                            self.on_extensions_changed();
+                        }
+                        Err(error) => self.status = format!("Link failed: {error}"),
+                    }
+                }
+            }
+        });
+        let mut unlink: Option<String> = None;
+        for (id, path) in self.extensions.dev_links() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&id).strong());
+                ui.label(RichText::new(path.display().to_string()).color(self.palette.muted));
+                if ui.button("Unlink").clicked() {
+                    unlink = Some(id.clone());
+                }
+            });
+        }
+        if let Some(id) = unlink {
+            if let Err(error) = self.extensions.unlink_dev(&id) {
+                self.status = format!("Unlink failed: {error}");
+            } else {
+                self.status = format!("Unlinked {id}");
+                self.on_extensions_changed();
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Marketplace sources").strong());
+        for source in self.extensions.extra_marketplace_sources() {
+            ui.label(format!("- {}", source.display()));
+        }
+        if ui.button("Add package folder or folder of packages").clicked() {
+            match workspace::pick_folder() {
+                Ok(Some(path)) => {
+                    match self.extensions.review(&path) {
+                        Ok(review) => {
+                            self.extensions.add_marketplace_source(path);
+                            self.refresh_extensions_scan();
+                            self.extensions_ui.review = Some(review);
+                            self.extensions_ui.trust_signer = false;
+                            self.extensions_ui.tab = 0;
+                        }
+                        Err(_) => {
+                            self.extensions.add_marketplace_source(path);
+                            self.refresh_extensions_scan();
+                            self.extensions_ui.tab = 0;
+                        }
+                    }
+                    self.status = "Marketplace source updated".to_owned();
+                }
+                Ok(None) => {}
+                Err(error) => self.status = error,
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Scaffolding and signing CLI").strong());
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Nova.exe extension scaffold <name> --dir <parent>\nNova.exe extension keygen --out <file>\nNova.exe extension sign <package-dir> --key <private-key-file>\nNova.exe extension verify <package-dir> --trusted-keys <trusted-keys-file>\nNova.exe extension list",
+                )
+                .monospace()
+                .size(11.0)
+                .color(self.palette.muted),
+            )
+            .wrap(),
+        );
+        ui.label(
+            RichText::new(format!(
+                "Logs: {}",
+                self.extensions.registry().root().join("logs").display()
+            ))
+            .size(11.0)
+            .color(self.palette.muted),
+        );
+    }
+}
+
+fn config_draft_text(schema: &ConfigPropertySchema, value: &serde_json::Value) -> String {
+    if schema.kind == "string" {
+        if let Some(text) = value.as_str() {
+            return text.to_string();
+        }
+    }
+    match value {
+        serde_json::Value::String(text) if schema.kind == "string" => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_config_draft(
+    schema: &ConfigPropertySchema,
+    draft: &str,
+) -> Result<serde_json::Value, String> {
+    match schema.kind.as_str() {
+        "string" => match serde_json::from_str::<serde_json::Value>(draft) {
+            Ok(serde_json::Value::String(text)) => Ok(serde_json::Value::String(text)),
+            _ => Ok(serde_json::Value::String(draft.to_string())),
+        },
+        "boolean" => match draft.trim().to_ascii_lowercase().as_str() {
+            "true" => Ok(serde_json::Value::Bool(true)),
+            "false" => Ok(serde_json::Value::Bool(false)),
+            _ => Err("Expected true or false".to_owned()),
+        },
+        "number" => {
+            let parsed: f64 = draft
+                .trim()
+                .parse()
+                .map_err(|_| "Expected a number".to_owned())?;
+            serde_json::Number::from_f64(parsed)
+                .map(serde_json::Value::Number)
+                .ok_or_else(|| "Number is not finite".to_owned())
+        }
+        "integer" => {
+            let parsed: i64 = draft
+                .trim()
+                .parse()
+                .map_err(|_| "Expected an integer".to_owned())?;
+            Ok(serde_json::Value::Number(serde_json::Number::from(parsed)))
+        }
+        _ => serde_json::from_str(draft.trim()).map_err(|error| format!("Invalid JSON: {error}")),
+    }
+}
+
+fn show_palette_preview(ui: &mut egui::Ui, palette: &Palette) {
+    ui.horizontal_wrapped(|ui| {
+        for color in [
+            palette.bg,
+            palette.panel,
+            palette.surface,
+            palette.border,
+            palette.text,
+            palette.accent,
+            palette.keyword,
+            palette.string,
+            palette.comment,
+            palette.number,
+            palette.error,
+            palette.warning,
+        ] {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            ui.painter().rect_filled(rect, 3, color);
+            ui.painter().rect_stroke(
+                rect,
+                3,
+                Stroke::new(1.0, palette.border),
+                egui::StrokeKind::Inside,
+            );
+        }
+    });
+}
+
+fn lint_to_diagnostic(item: &LintDiagnostic) -> Diagnostic {
+    let severity = match item.severity.trim().to_ascii_lowercase().as_str() {
+        "error" => 1,
+        "warning" | "warn" => 2,
+        "information" | "info" => 3,
+        _ => 4,
+    };
+    let line = item.line.saturating_sub(1) as u32;
+    let start = item.column.saturating_sub(1) as u32;
+    Diagnostic {
+        line,
+        end_line: line,
+        start,
+        end: start.saturating_add(1),
+        severity,
+        message: item.message.clone(),
+        raw: serde_json::Value::Null,
+    }
+}

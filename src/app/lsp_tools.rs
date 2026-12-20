@@ -4,6 +4,19 @@ use similar::ChangeTag;
 
 impl EditorApp {
     pub(super) fn format_selection(&mut self) {
+        match self.formatter_route() {
+            FormatterRoute::Disabled => {
+                self.status = "Formatting is disabled for this language (formatter: none)".to_owned();
+                return;
+            }
+            FormatterRoute::Extension(only) => {
+                if let Err(error) = self.format_active_document_with_extension(only.as_deref()) {
+                    self.status = format!("Format failed: {error}");
+                }
+                return;
+            }
+            FormatterRoute::Lsp => {}
+        }
         if !self.lsp.has_active_document() {
             self.status = "Format selection requires an active language server".to_owned();
             return;
@@ -32,7 +45,7 @@ impl EditorApp {
         let end = self.lsp_position_at(end_cursor);
         self.action_snapshot = Some(self.document_snapshot());
         self.lsp_tools.format_purpose = FormatPurpose::Selection;
-        let tab_size = self.config.indent_size.clamp(1, 16) as u32;
+        let tab_size = self.active_tab_size().clamp(1, 16) as u32;
         if self.lsp.request_format_range(start, end, tab_size) {
             self.status = "Formatting selection...".to_owned();
         } else {
@@ -63,7 +76,7 @@ impl EditorApp {
             return;
         }
         let position = self.lsp_cursor_position();
-        let tab_size = self.config.indent_size.clamp(1, 16) as u32;
+        let tab_size = self.active_tab_size().clamp(1, 16) as u32;
         let snapshot = self.document_snapshot();
         if self
             .lsp
@@ -86,7 +99,7 @@ impl EditorApp {
         {
             return;
         }
-        let tab_size = self.config.indent_size.clamp(1, 16) as u32;
+        let tab_size = self.active_tab_size().clamp(1, 16) as u32;
         let snapshot = self.document_snapshot();
         if self.lsp.request_format_with_tab_size(tab_size) {
             self.action_snapshot = Some(snapshot);

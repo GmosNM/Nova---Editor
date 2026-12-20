@@ -1,0 +1,19 @@
+{
+  "name": "Demo Ocean",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#0b1c2c",
+    "editor.foreground": "#d6e4f0",
+    "editor.selectionBackground": "#264b6e",
+    "editorLineNumber.foreground": "#64809a",
+    "editorError.foreground": "#ff6b6b",
+    "editorWarning.foreground": "#ffd166"
+  },
+  "tokenColors": [
+    { "scope": "comment", "settings": { "foreground": "#7898b5" } },
+    { "scope": "keyword", "settings": { "foreground": "#7fd8ff" } },
+    { "scope": "string", "settings": { "foreground": "#a7e08a" } },
+    { "scope": "constant.numeric", "settings": { "foreground": "#ffc27a" } },
+    { "scope": "entity.name.function", "settings": { "foreground": "#ffb86c" } }
+  ]
+}

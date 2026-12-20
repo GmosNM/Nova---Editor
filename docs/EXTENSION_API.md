@@ -1,0 +1,200 @@
+# Nova Extension API (v1) and UI Customization
+
+Nova extensions are declarative packages plus optional sandboxed WebAssembly modules. They run in-process in a fresh `wasmi` sandbox per invocation with explicit capabilities, workspace confinement, resource limits, and signature verification. A crashing, trapping, or runaway extension returns an error to Nova and cannot crash the editor process.
+
+## Package layout and manifest
+
+An extension is a directory containing either:
+
+- `extension.json` - native Nova manifest, or
+- `package.json` - VS Code-style package manifest converted by the declarative importer.
+
+For native manifests, `extension.json` fields use camelCase:
+
+```json
+{
+  "name": "my-extension",
+  "publisher": "acme",
+  "displayName": "My Extension",
+  "description": "Example",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "guest.wat",
+  "capabilities": ["ui", "workspaceRead"],
+  "networkAllowlist": [],
+  "activationEvents": ["onCommand:acme.hello", "onLanguage:foo"],
+  "contributes": {}
+}
+```
+
+### Versioned API contract
+
+- `apiVersion` must be `1` (`EXTENSION_API_VERSION`). Unknown versions are rejected during review/install and manifest loading.
+- `main` must be a relative path inside the package and point to `.wasm` or `.wat` text format. The guest is validated when invoked.
+- `name` and `publisher` form the extension id `<publisher>.<name>` (lowercase). Versions are numeric `x.y.z` and compared numerically for update detection.
+- Snake_case aliases are accepted for manifest fields for compatibility, but new packages should use camelCase.
+
+### Capabilities
+
+Capabilities are displayed during review before install and enforced by the host at runtime.
+
+| Capability | Grants | Trust requirement |
+| --- | --- | --- |
+| `ui` | Commands, keybindings, menus, status bar items, configuration schema, themes, icon themes, snippets, workspace templates | Works in untrusted workspaces |
+| `workspaceRead` | `nova_fs_read` and `nova_fs_list` inside trusted workspace roots | Workspace must be trusted |
+| `workspaceWrite` | `nova_fs_write` inside trusted workspace roots (requires `workspaceRead`) | Workspace must be trusted |
+| `network` | `nova_http_get` to hosts on the non-empty `networkAllowlist` | Workspace must be trusted |
+| `process` | Register external LSP servers/formatters run as separate processes | Workspace must be trusted |
+
+Validation rules enforced by `ExtensionManifest::validate`:
+
+- `workspaceWrite` without `workspaceRead` is rejected.
+- `network` without `networkAllowlist` is rejected; allowlist entries must be host names (exact, `*.suffix`, or `.suffix`), with no scheme, path, whitespace, or `@`.
+- LSP contributions and external language formatters require `process`.
+- External formatter commands are spawned directly without a shell; package-relative scripts resolve inside the installed extension directory, input/output/error sizes and a 20 s timeout are enforced.
+- Declarative contributions alone need no process capability.
+- In an untrusted workspace, privileged capabilities are stripped and extensions that require them are not activated. Only `ui`-only extensions remain active.
+
+### Contributions
+
+`contributes` supports:
+
+- `commands`: `command`, `title`, `category`, `shortcut`
+- `keybindings`: `command`, `key`, `when`
+- `menus`: `command`, `menu`, `group`, `when`
+- `statusBar`: `id`, `text`, `tooltip`, `alignment` (`left`/`right`), `command`, `priority`
+- `configuration`: object or array of `{ "title", "properties": { "<key>": { "type", "default", "description", "enum", "minimum", "maximum" } } }`
+- `languages`: `id`, `label`, `extensions`, `filenames`, `lineComment`, `blockComment`, `tabSize`, `indentSize`, `formatter`
+- `grammars`: `language`, `scopeName`, `path` (validated relative package file). Grammars are parsed at runtime by Nova's bounded TextMate JSON subset engine: `match`, `begin`/`end` with nested `patterns`, `repository` `#include` (cycle/depth guarded), `name`/`contentName`, and `captures`/`endCaptures`. Trailing positive lookahead `(?=...)` on `match` patterns is supported; invalid or unsupported patterns are skipped, files are capped at 1 MiB and patterns at 8192 bytes. Contributions take precedence over built-in tree-sitter/token highlighting for matching files, and the syntax cache key includes the grammar fingerprint.
+- `lsp`: `language`, `command`, `args`, `fileExtensions`, `installHint` (requires `process`)
+- `formatters`: `language`, `export` (WASM guest export, default `nova_format`)
+- `externalFormatters` (or VS Code opt-in `"nova": { "externalFormatters": [...] }`): `language`, `command`, `args` with `{file}`/`{language}`/`{workspace}` placeholders. Requires the `process` capability and a trusted workspace; the command receives the document on stdin and returns formatted text on stdout (8 MiB input cap, 16 MiB output cap, 20 s timeout). Package-relative executables/arguments are resolved inside the package.
+- `linters`: `language`, `export` (WASM guest export, default `nova_lint`)
+- `themes`: `id`, `label`, `base` (`dark`/`light`/`highContrast`), `colors` (validated `#rgb`/`#rrggbb`/`#rrggbbaa` overrides)
+- `iconThemes`: `id`, `label`, `mappings` (`pattern -> badge`, badges max 4 printable characters)
+- `snippets`: `language`, `prefix`, `description`, `body`
+- `workspaceTemplates`: `id`, `label`, `description`, `files`, `folders` (paths validated inside workspace, size/count capped)
+
+Invalid manifests are rejected with all validation errors listed. Reviews show signature status, requested capabilities, warnings, configuration schema, and theme color preview.
+
+## Guest WASM ABI v1
+
+Guest modules are instantiated fresh for every command/format/lint invocation.
+
+### Required exports
+
+- `memory` - linear memory.
+- `nova_alloc(len: i32) -> i32` - allocate `len` bytes for host input.
+- `nova_run(ptr: i32, len: i32) -> i64` - default command handler. Input is a JSON envelope:
+  `{"apiVersion":1,"extension":"publisher.name","command":"...","workspace":"...","args":[],"settings":{...}}`.
+  Output is plain text (shown to the user/logged).
+- `nova_format(ptr, len) -> i64` - formatter hook (language contribution / formatter export). Input source text, output formatted text.
+- `nova_lint(ptr, len) -> i64` - linter hook. Output must be a JSON array of `{ "line": 1, "column": 1, "severity": "warning", "message": "..." }` (max 500 diagnostics).
+
+Return values pack output pointer and length into an `i64` as `(ptr << 32) | len`; return `0` for empty output.
+
+### Host imports
+
+- `env.nova_log(level, ptr, len)` - always allowed. Level 0 debug, 1 info, 2 warn, 3 error. Logs go to the extension log view/file and are capped.
+- `env.nova_fs_read(path_ptr, path_len, out_ptr, out_cap) -> i32` - requires `workspaceRead` and trusted workspace. Relative paths only, canonicalized inside workspace roots; traversal, absolute paths, drive letters, `..` escape, and NUL bytes are rejected.
+- `env.nova_fs_list(path_ptr, path_len, out_ptr, out_cap) -> i32` - requires `workspaceRead`; returns a JSON array of names.
+- `env.nova_fs_write(path_ptr, path_len, data_ptr, data_len) -> i32` - requires `workspaceWrite` and trusted workspace, confined to workspace roots.
+- `env.nova_http_get(url_ptr, url_len, out_ptr, out_cap) -> i32` - requires `network` and trusted workspace. Only plain `http://` URLs to allowlisted hosts are permitted; response size is capped.
+
+Host functions return `0` on success, a byte count for reads/list/HTTP, or negative error codes:
+
+- `-1` invalid arguments
+- `-2` permission denied / capability or trust missing
+- `-3` IO or host failure
+- `-4` resource limit exceeded
+- `-5` unsupported (for example HTTPS or non-allowlisted host)
+
+### Sandbox limits and isolation
+
+Enforced per invocation: WASM fuel metering (runaway loops trap and are reported), linear memory limit, table/element limits, cumulative filesystem/network I/O budget, response size cap, HTTP timeout, and capped log buffer. Each call uses a fresh engine/module/store so guests cannot retain state across invocations. Traps, panics in host binding, OOM, and timeouts are returned as `Err(String)` to the caller; tests verify crashes/traps/out-of-fuel do not panic the host.
+
+## Signing and trust
+
+Packages can be signed with Ed25519 (`ring`):
+
+```bash
+Nova extension keygen --out nova-key.txt
+Nova extension sign ./my-extension --key nova-key.txt
+Nova extension verify ./my-extension --trusted-keys trusted_keys.json
+```
+
+Signature metadata is stored in `extension.sig` as JSON `{ "algorithm": "ed25519", "key_id", "public_key", "signature" }`. The signature covers the SHA-256 digest of all package files sorted by relative path, excluding root `extension.sig`, `.git`, `target`, and `node_modules`.
+
+Trust statuses:
+
+- `SignedTrusted` - installable by default.
+- `SignedUntrusted` - never installed unless the user explicitly trusts that signer during review (or trust key beforehand).
+- `Invalid` - tampered or malformed signature; rejected.
+- `Unsigned` - installable only when "Allow unsigned packages" is enabled in the extension manager review/developer flow.
+
+Registry data lives under `<Nova data dir>/extensions`:
+
+- `installed/<publisher.name>` - installed packages
+- `marketplace/` - local marketplace packages
+- `logs/<id>.log` - extension logs
+- `state.json` - disabled ids, saved extension configuration, and persisted dev-link paths
+- `trusted_keys.json` - trusted Ed25519 public keys
+
+Updates preserve disabled state and configuration. Uninstall removes the installed directory and cleans state/dev links. Dev-linked extensions support hot reload polling (~750 ms), and the Developer tab shows logs, marketplace sources, dev links, and CLI usage.
+
+## VS Code compatibility
+
+Nova imports VS Code-style `package.json` packages on a best-effort declarative basis:
+
+- Converted: `name`, `displayName`, `publisher`, `version`, `description` (with `package.nls.json` `%key%` localization), `activationEvents`, `contributes.commands`, `keybindings`, `menus`, `configuration` (object or array), `languages` + language configuration (`lineComment`/`blockComment`/`tabSize`), `grammars` (file must exist), `snippets` (JSON files), `themes` (converted to Nova palette overrides), `iconThemes` (converted to file-icon badge mappings), and declarative status bar items.
+- Nova-specific opt-ins live under `"nova"`: `capabilities`, `networkAllowlist`, `main` (`.wasm`/`.wat`), and `externalFormatters` (process-backed stdin/stdout formatters).
+- A VS Code `main` JavaScript/Node entry point is **not executed**; the package is imported with a warning for its declarative contributions only. Declarative-only VS Code themes/extensions do not require `process` and work without code execution.
+- Unsupported platform `when` clauses are imported with a warning, and contributions outside Nova's API (for example arbitrary `workbench.*` commands) are skipped with warnings.
+- Contributed `editor/context` and `explorer/context` menu items appear in Nova's context menus and execute their contributed commands; `when` clauses are currently ignored for extension menu items.
+- Extension theme and icon-theme ids are qualified as `<extension_id>:<theme_id>` (legacy bare ids are still accepted when unambiguous).
+
+## Developer mode and CLI
+
+```bash
+Nova extension scaffold my-extension --dir ./extensions
+Nova extension keygen --out nova-key.txt
+Nova extension sign ./my-extension --key nova-key.txt
+Nova extension verify ./my-extension --trusted-keys trusted_keys.json
+```
+
+Scaffold creates `extension.json`, `guest.wat`, and `README.md` with a valid ABI v1 starter. Link the folder from the Extensions > Developer tab to enable hot reload while editing; view logs and clear them from the Logs tab. The bundled first-party examples live in:
+
+- `examples/extensions/nova-samples` - runnable WAT extension with commands, keybinding, menu, status bar, configuration schema, `sample` language with grammar/formatter/linter hooks, theme, icon theme, snippet, and workspace template.
+- `examples/extensions/vscode-declarative` - VS Code-style declarative package.json with JS entry-point warning, theme, icon theme, language config, TextMate grammar, explorer context menu, and snippets.
+
+## UI customization
+
+Settings includes two dedicated sections:
+
+### UI & icons
+
+- Layout presets: Default, Focus (compact, right panels first), Classic (menu bar, explorer left), Custom.
+- Explorer panel show/hide and dock side (left/right).
+- Right-panel ordering (Outline, AI chat, Debug) with Up/Down controls.
+- Navigation style: top bar buttons, activity bar, or menu bar. Menu bar can also be enabled independently.
+- Compact mode and custom title bar styles: native, integrated custom title bar (drag + minimize/maximize/close), traffic-light buttons.
+- Status bar item visibility toggles for all built-in items plus extension status bar contributions, with reset.
+- Icon style: colored badges, minimal monochrome, hidden; extension icon themes dropdown; custom `pattern=badge` file-type icon mappings; built-in icon coverage for common source, config, doc, media, archive, font, lockfile and Docker/Make files.
+- Theme editor: base theme, extension themes, per-token color overrides, live preview while editing, and theme-only JSON import/export (`nova-theme.json` format `nova-theme/v1`) in addition to full settings import/export.
+
+### Languages
+
+Per-language overrides keyed by file extension (for example `py`, `rs`, `md`) or `*` for all files:
+
+- Tab size (1-16)
+- Word wrap (inherit/on/off)
+- Rulers (comma-separated columns 1-2000)
+- Formatter (`lsp`, `extension`, `none`, or an extension id)
+- Diagnostics enabled (inherit/on/off)
+- Format on save (inherit/on/off)
+
+Formatter routing at document format, selection format, and format-on-save: `none` disables formatting, `lsp` uses the active language server, `extension` uses a contributed extension formatter hook, and extension ids target a specific extension formatter. Diagnostics off suppresses LSP and extension diagnostics for matching files.
+
+## First-party tests and compatibility gates
+
+The test suite covers API contract validation (version acceptance/rejection, manifest schema, camelCase fields), sandbox permission enforcement (filesystem capability, traversal/escape rejection, write confinement, network allowlist/capability, memory/fuel limits, trapped/crashing extensions), signature tampering/trust policy, registry install/update/disable/uninstall/dev reload, VS Code declarative import and theme/icon validation, and settings validation for customizations and language overrides.

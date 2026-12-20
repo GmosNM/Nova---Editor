@@ -11,15 +11,7 @@ impl EditorApp {
             }
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("toggle_wrap")) {
-            self.base_config.word_wrap = !self.base_config.word_wrap;
-            self.scroll_row = 0;
-            self.scroll_col = 0;
-            if let Some(directory) = self.config_dir.as_deref()
-                && let Err(error) = save_editor_config(directory, &self.base_config)
-            {
-                self.status = format!("Could not save settings: {error}");
-            }
-            self.apply_effective_config();
+            self.toggle_word_wrap();
             return;
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("toggle_comment")) {
@@ -289,7 +281,7 @@ impl EditorApp {
                     if key == Key::Enter {
                         self.insert_text("\n");
                     } else {
-                        self.insert_text(&" ".repeat(self.config.indent_size.clamp(1, 8)));
+                        self.insert_text(&" ".repeat(self.active_tab_size().clamp(1, 8)));
                     }
                     if refresh_signature {
                         self.lsp.request_signature_help(self.lsp_cursor_position());
