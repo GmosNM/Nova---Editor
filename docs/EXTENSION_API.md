@@ -166,6 +166,7 @@ Scaffold creates `extension.json`, `guest.wat`, and `README.md` with a valid ABI
 
 - `examples/extensions/nova-samples` - runnable WAT extension with commands, keybinding, menu, status bar, configuration schema, `sample` language with grammar/formatter/linter hooks, theme, icon theme, snippet, and workspace template.
 - `examples/extensions/vscode-declarative` - VS Code-style declarative package.json with JS entry-point warning, theme, icon theme, language config, TextMate grammar, explorer context menu, and snippets.
+- `examples/extensions/prettier-vscode` - official Prettier VS Code extension (`esbenp.prettier-vscode` v12.4.0, downloaded from <https://github.com/prettier/prettier-vscode/releases/download/v12.4.0/prettier-vscode-12.4.0.vsix>, marketplace page <https://marketplace.visualstudio.com/items?itemName=esbenp.prettier-vscode>) with a `nova` external-formatter bridge to its bundled `prettier.cjs` CLI. Requires Node.js on `PATH` and a trusted workspace; it formats JavaScript, TypeScript, TSX/JSX, JSON/JSONC, CSS/SCSS/Less, HTML, Vue, Markdown, YAML, GraphQL, and Handlebars through Nova's normal Format Document / format-on-save pipeline; its Format Document (Forced) and Create Configuration File commands are handled natively by Nova.
 
 ## UI customization
 
