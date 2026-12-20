@@ -250,7 +250,10 @@ described above.
   stable release and falls back to the newest prerelease only while no stable
   release exists; `beta` accepts both), verifies the matching x64 executable
   against `SHA256SUMS.txt` and the GitHub asset digest when present, and stages
-  it with the normal size/SHA-256/health-check/rollback pipeline.
+  it with the normal size/SHA-256/health-check/rollback pipeline. If the
+  unauthenticated API is rate-limited or unavailable, Nova falls back to the
+  public `releases.atom` feed and direct release asset URLs with the same
+  `SHA256SUMS.txt`, size, and SHA-256 checks.
 - Automatic update checks are on by default in new configs and can be disabled
   in Settings > Updates. The installer writes the chosen `updates.auto_check`
   preference into `config.json`.

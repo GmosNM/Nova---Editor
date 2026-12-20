@@ -104,14 +104,17 @@ untrusted signer.
 
 An attacker could serve a forged manifest or downgraded/replayed executable.
 
-- The default GitHub Releases path requires HTTPS to `api.github.com` and
-  `github.com`, selects a release from `GmosNM/Nova---Editor`, checks the
-  version against the configured channel, downloads `SHA256SUMS.txt` and the
-  matching `Nova-<version>-x64.exe`, and verifies the package size and SHA-256
-  (cross-checking the GitHub asset digest when present) before staging. It
-  trusts GitHub repository control and TLS for the release metadata; compromise
-  of the GitHub repository/account could publish a malicious update, as with
-  any GitHub-hosted release channel.
+- The default GitHub Releases path requires HTTPS to `api.github.com`/`github.com`,
+  selects a release from `GmosNM/Nova---Editor`, checks the version against the
+  configured channel, downloads `SHA256SUMS.txt` and the matching
+  `Nova-<version>-x64.exe`, and verifies the package size and SHA-256
+  (cross-checking the GitHub asset digest when using the API) before staging.
+  If the GitHub API is unavailable or rate-limited, it falls back to the
+  public `releases.atom` feed and direct HTTPS release asset URLs, still
+  verifying the package against `SHA256SUMS.txt`, size limits, and the staged
+  package SHA-256. It trusts GitHub repository control and TLS for the release
+  metadata; compromise of the GitHub repository/account could publish a
+  malicious update, as with any GitHub-hosted release channel.
 - Custom update manifests require HTTPS and Ed25519 signatures from configured
   trusted keys.
 - Channel, version, package size, and SHA-256 are verified before staging.

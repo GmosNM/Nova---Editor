@@ -343,7 +343,9 @@ detection, reset-to-default, and per-command reset.
   release and falls back to the newest prerelease only while no stable release
   exists; `beta` accepts both), verifies `SHA256SUMS.txt` and the
   GitHub asset digest when present, and stages the x64 executable for
-  installation on the next restart. The previous executable is retained and
+  installation on the next restart. Nova checks the GitHub Releases API and
+  automatically falls back to the public `releases.atom` feed with direct
+  release asset downloads if the API is unavailable or rate-limited. The previous executable is retained and
   restored if the staged build fails its startup health check. Custom
   Ed25519-signed manifests remain available under **Custom signed update
   manifest (optional)** for operators who prefer a private update endpoint

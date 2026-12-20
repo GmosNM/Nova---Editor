@@ -199,7 +199,11 @@ For tasks after trust:
   `api.github.com` and `github.com` are reachable, the release has a matching
   `Nova-<version>-x64.exe` and `SHA256SUMS.txt`, and the selected channel
   matches the release type (stable prefers stable releases and falls back to
-  prereleases only while no stable release exists; beta accepts both).
+  prereleases only while no stable release exists; beta accepts both). If the
+  public GitHub API is unavailable or rate-limited (HTTP 403), Nova
+  automatically retries through the public `releases.atom` feed and direct
+  release asset URLs; check the updater log line for both errors if it still
+  fails.
 - Verify a custom manifest URL is HTTPS, the channel matches, the version is
   newer, and the trusted public key matches the manifest signer. Wrong channel,
   tampered package digest, wrong size, or untrusted keys are rejected before

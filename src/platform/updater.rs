@@ -17,6 +17,9 @@ const UPDATE_STATE_FILE: &str = "state.json";
 pub(crate) const GITHUB_REPOSITORY: &str = "GmosNM/Nova---Editor";
 const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/GmosNM/Nova---Editor/releases?per_page=30";
+const GITHUB_RELEASES_FEED: &str = "https://github.com/GmosNM/Nova---Editor/releases.atom";
+const GITHUB_RELEASES_DOWNLOAD_BASE: &str =
+    "https://github.com/GmosNM/Nova---Editor/releases/download";
 const CHECKSUM_ASSET_NAME: &str = "SHA256SUMS.txt";
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -467,12 +470,8 @@ pub(crate) fn download_and_stage(
     download_and_stage_checksum(data_dir, manifest, target_exe)
 }
 
-fn download_and_stage_checksum(
-    data_dir: &Path,
-    manifest: &UpdateManifest,
-    target_exe: &Path,
-) -> Result<UpdateState, String> {
-    validate_manifest_fields(manifest)?;
+fn download_package_to_temp(data_dir: &Path, url: &str) -> Result<PathBuf, String> {
+    validate_https_url(url)?;
     let downloads = updates_dir(data_dir).join("downloads");
     fs::create_dir_all(&downloads).map_err(|error| error.to_string())?;
     let temp = downloads.join(format!("Nova-{}.exe.download", std::process::id()));
@@ -487,7 +486,7 @@ fn download_and_stage_checksum(
             "-o",
         ])
         .arg(&temp)
-        .arg(&manifest.url)
+        .arg(url)
         .output()
         .map_err(|error| format!("could not start curl: {error}"))?;
     if !output.status.success() {
@@ -495,7 +494,39 @@ fn download_and_stage_checksum(
         let stderr = logging::redact_text(&String::from_utf8_lossy(&output.stderr));
         return Err(format!("update download failed: {stderr}"));
     }
+    Ok(temp)
+}
+
+fn download_and_stage_checksum(
+    data_dir: &Path,
+    manifest: &UpdateManifest,
+    target_exe: &Path,
+) -> Result<UpdateState, String> {
+    validate_manifest_fields(manifest)?;
+    let temp = download_package_to_temp(data_dir, &manifest.url)?;
     let result = stage_package_file(data_dir, manifest, &temp, target_exe);
+    let _ = fs::remove_file(&temp);
+    result
+}
+
+fn download_and_stage_feed_checksum(
+    data_dir: &Path,
+    manifest: &mut UpdateManifest,
+    target_exe: &Path,
+) -> Result<UpdateState, String> {
+    let temp = download_package_to_temp(data_dir, &manifest.url)?;
+    let result = (|| {
+        let size = fs::metadata(&temp)
+            .map_err(|error| format!("could not read downloaded update: {error}"))?
+            .len();
+        if size == 0 || size > MAX_PACKAGE_BYTES {
+            return Err(format!(
+                "downloaded update size {size} is outside the allowed range"
+            ));
+        }
+        manifest.size = size;
+        stage_package_file(data_dir, manifest, &temp, target_exe)
+    })();
     let _ = fs::remove_file(&temp);
     result
 }
@@ -642,7 +673,185 @@ fn github_release_manifest(
     })
 }
 
+fn decode_xml_entities(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find('&') {
+        output.push_str(&rest[..index]);
+        let after = &rest[index..];
+        let Some(semicolon) = after.find(';') else {
+            output.push_str(after);
+            return output;
+        };
+        let entity = &after[1..semicolon];
+        let decoded = match entity {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" | "#39" => Some('\''),
+            _ => {
+                let code = entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse::<u32>().ok()));
+                code.and_then(char::from_u32)
+            }
+        };
+        match decoded {
+            Some(character) => output.push(character),
+            None => output.push_str(&after[..=semicolon]),
+        }
+        rest = &after[semicolon + 1..];
+    }
+    output.push_str(rest);
+    output
+}
+
+fn xml_tag_content<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}");
+    let start = block.find(&open)?;
+    let after_open = &block[start + open.len()..];
+    let content_start = start + open.len() + after_open.find('>')? + 1;
+    let close = format!("</{tag}>");
+    let content_end = block[content_start..].find(&close)? + content_start;
+    Some(&block[content_start..content_end])
+}
+
+fn xml_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!("{name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let rest = &tag[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn github_feed_download_url(tag: &str, asset_name: &str) -> Result<String, String> {
+    let tag = tag.trim();
+    if tag.is_empty()
+        || !tag
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+    {
+        return Err("GitHub release tag contains unsupported characters".to_owned());
+    }
+    let url = format!("{GITHUB_RELEASES_DOWNLOAD_BASE}/{tag}/{asset_name}");
+    validate_https_url(&url)?;
+    Ok(url)
+}
+
+fn parse_github_feed_entry(block: &str) -> Option<GitHubRelease> {
+    let link_start = block.find("<link")?;
+    let link_after = &block[link_start..];
+    let link_tag = &link_after[..link_after.find('>')?];
+    let href = xml_attribute(link_tag, "href")?;
+    let tag_name = href
+        .split_once("/releases/tag/")?
+        .1
+        .split(['?', '#'])
+        .next()?
+        .trim_end_matches('/');
+    if tag_name.is_empty()
+        || !tag_name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+    {
+        return None;
+    }
+    let version = tag_name.trim_start_matches(['v', 'V']);
+    let parsed = parse_version(version)?;
+    let mut body = xml_tag_content(block, "content")
+        .map(str::trim)
+        .map(|content| {
+            content
+                .strip_prefix("<![CDATA[")
+                .and_then(|inner| inner.strip_suffix("]]>"))
+                .unwrap_or(content)
+        })
+        .map(decode_xml_entities)
+        .unwrap_or_default();
+    if body.trim().is_empty()
+        && let Some(title) = xml_tag_content(block, "title")
+    {
+        body = decode_xml_entities(title);
+    }
+    Some(GitHubRelease {
+        tag_name: tag_name.to_owned(),
+        prerelease: parsed.3.is_some(),
+        draft: false,
+        body,
+        assets: Vec::new(),
+    })
+}
+
+fn parse_github_releases_feed(xml: &str) -> Vec<GitHubRelease> {
+    let mut releases = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<entry>") {
+        let after = &rest[start + "<entry>".len()..];
+        let Some(end) = after.find("</entry>") else {
+            break;
+        };
+        if let Some(release) = parse_github_feed_entry(&after[..end]) {
+            releases.push(release);
+        }
+        rest = &after[end + "</entry>".len()..];
+    }
+    releases
+}
+
+fn github_feed_manifest(
+    release: &GitHubRelease,
+    version: &str,
+    channel: UpdateChannel,
+) -> Result<UpdateManifest, String> {
+    let asset_name = format!("Nova-{version}-x64.exe");
+    let url = github_feed_download_url(&release.tag_name, &asset_name)?;
+    Ok(UpdateManifest {
+        version: version.to_owned(),
+        channel,
+        notes: release.body.clone(),
+        url,
+        sha256: String::new(),
+        size: 0,
+        signature: String::new(),
+        key_id: String::new(),
+        public_key: String::new(),
+    })
+}
+
 pub(crate) fn check_github_for_update(
+    data_dir: &Path,
+    channel: UpdateChannel,
+    target_exe: &Path,
+) -> Result<UpdateManifest, String> {
+    let manifest = match check_github_api_for_update(data_dir, channel, target_exe) {
+        Ok(manifest) => manifest,
+        Err(api_error) => {
+            logging::warn(
+                "updater",
+                &format!("GitHub Releases API check failed ({api_error}); trying the releases feed"),
+            );
+            check_github_feed_for_update(data_dir, channel, target_exe).map_err(|feed_error| {
+                format!("{feed_error} (GitHub Releases API also failed: {api_error})")
+            })?
+        }
+    };
+    if is_newer(&manifest.version, current_version()) {
+        logging::info(
+            "updater",
+            &format!(
+                "staged update {} from GitHub Releases ({} channel)",
+                manifest.version,
+                manifest.channel.label()
+            ),
+        );
+    }
+    Ok(manifest)
+}
+
+fn check_github_api_for_update(
     data_dir: &Path,
     channel: UpdateChannel,
     target_exe: &Path,
@@ -691,14 +900,33 @@ pub(crate) fn check_github_for_update(
     }
     manifest.sha256 = checksum;
     download_and_stage_checksum(data_dir, &manifest, target_exe)?;
-    logging::info(
-        "updater",
-        &format!(
-            "staged update {} from GitHub Releases ({} channel)",
-            manifest.version,
-            manifest.channel.label()
-        ),
-    );
+    Ok(manifest)
+}
+
+fn check_github_feed_for_update(
+    data_dir: &Path,
+    channel: UpdateChannel,
+    target_exe: &Path,
+) -> Result<UpdateManifest, String> {
+    let xml = fetch_https(GITHUB_RELEASES_FEED, MAX_MANIFEST_BYTES, 25)?;
+    let releases = parse_github_releases_feed(&String::from_utf8_lossy(&xml));
+    let (release, version) = select_github_release(&releases, channel).ok_or_else(|| {
+        format!(
+            "no published Nova releases were found for the {} channel in the GitHub releases feed",
+            channel.label()
+        )
+    })?;
+    let mut manifest = github_feed_manifest(release, &version, channel)?;
+    if !is_newer(&manifest.version, current_version()) {
+        return Ok(manifest);
+    }
+    let asset_name = format!("Nova-{version}-x64.exe");
+    let checksum_url = github_feed_download_url(&release.tag_name, CHECKSUM_ASSET_NAME)?;
+    let checksums = fetch_https(&checksum_url, MAX_MANIFEST_BYTES, 20)?;
+    let checksum = parse_checksum_file(&String::from_utf8_lossy(&checksums), &asset_name)
+        .ok_or_else(|| format!("{CHECKSUM_ASSET_NAME} does not list {asset_name}"))?;
+    manifest.sha256 = checksum;
+    download_and_stage_feed_checksum(data_dir, &mut manifest, target_exe)?;
     Ok(manifest)
 }
 
@@ -1531,6 +1759,63 @@ mod tests {
             select_github_release(&prerelease_only, UpdateChannel::Stable).unwrap();
         assert_eq!(fallback_version, "1.0.0-rc.2");
         assert_eq!(fallback.tag_name, "v1.0.0-rc.2");
+    }
+
+    #[test]
+    fn github_releases_feed_parser_selects_channels_and_synthesizes_download_urls() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.2.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/GmosNM/Nova---Editor/releases/tag/v1.2.0"/>
+    <title>Nova 1.2.0</title>
+    <content type="html">&lt;h1&gt;Nova 1.2.0&lt;/h1&gt;&lt;p&gt;Stable &amp;amp; ready&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/GmosNM/Nova---Editor/releases/tag/v1.3.0-beta.1"/>
+    <title>Nova 1.3.0-beta.1</title>
+    <content type="html">&lt;p&gt;Beta notes&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/GmosNM/Nova---Editor/releases/tag/v9.0.0-bad%20tag"/>
+    <title>Ignored</title>
+    <content type="html">ignored</content>
+  </entry>
+</feed>"#;
+        let releases = parse_github_releases_feed(xml);
+        assert_eq!(releases.len(), 2);
+        assert_eq!(releases[0].tag_name, "v1.2.0");
+        assert!(!releases[0].prerelease);
+        assert_eq!(
+            releases[0].body,
+            "<h1>Nova 1.2.0</h1><p>Stable &amp; ready</p>"
+        );
+        assert_eq!(releases[1].tag_name, "v1.3.0-beta.1");
+        assert!(releases[1].prerelease);
+
+        let (stable, stable_version) =
+            select_github_release(&releases, UpdateChannel::Stable).unwrap();
+        assert_eq!(stable_version, "1.2.0");
+        let manifest = github_feed_manifest(stable, &stable_version, UpdateChannel::Stable).unwrap();
+        assert_eq!(manifest.version, "1.2.0");
+        assert_eq!(
+            manifest.url,
+            "https://github.com/GmosNM/Nova---Editor/releases/download/v1.2.0/Nova-1.2.0-x64.exe"
+        );
+        assert_eq!(manifest.notes, releases[0].body);
+        assert_eq!(manifest.size, 0);
+
+        let (beta, beta_version) =
+            select_github_release(&releases, UpdateChannel::Beta).unwrap();
+        assert_eq!(beta_version, "1.3.0-beta.1");
+        assert_eq!(
+            github_feed_manifest(beta, &beta_version, UpdateChannel::Beta)
+                .unwrap()
+                .url,
+            "https://github.com/GmosNM/Nova---Editor/releases/download/v1.3.0-beta.1/Nova-1.3.0-beta.1-x64.exe"
+        );
+        assert!(github_feed_download_url("v1.2.0?bad", CHECKSUM_ASSET_NAME).is_err());
+        assert_eq!(decode_xml_entities("a &lt; b &#x26; &#39;c&#39;"), "a < b & 'c'");
     }
 
     #[test]
