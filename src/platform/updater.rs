@@ -14,6 +14,10 @@ use crate::platform::{logging, paths};
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const UPDATE_STATE_FILE: &str = "state.json";
+pub(crate) const GITHUB_REPOSITORY: &str = "GmosNM/Nova---Editor";
+const GITHUB_RELEASES_API: &str =
+    "https://api.github.com/repos/GmosNM/Nova---Editor/releases?per_page=30";
+const CHECKSUM_ASSET_NAME: &str = "SHA256SUMS.txt";
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -272,15 +276,28 @@ fn hidden_command(program: &str) -> Command {
 }
 
 fn fetch_https(url: &str, max_bytes: usize, timeout_secs: u64) -> Result<Vec<u8>, String> {
+    fetch_https_with_headers(url, max_bytes, timeout_secs, &[])
+}
+
+fn fetch_https_with_headers(
+    url: &str,
+    max_bytes: usize,
+    timeout_secs: u64,
+    headers: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     validate_https_url(url)?;
-    let output = hidden_command("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            &timeout_secs.to_string(),
-            "--max-filesize",
-            &max_bytes.to_string(),
-        ])
+    let mut command = hidden_command("curl");
+    command.args([
+        "-fsSL",
+        "--max-time",
+        &timeout_secs.to_string(),
+        "--max-filesize",
+        &max_bytes.to_string(),
+    ]);
+    for (name, value) in headers {
+        command.args(["-H", &format!("{name}: {value}")]);
+    }
+    let output = command
         .arg(url)
         .output()
         .map_err(|error| format!("could not start curl: {error}"))?;
@@ -408,7 +425,7 @@ pub(crate) fn stage_package_file(
     }
     let digest = signature::encode_hex(&Sha256::digest(&bytes));
     if !digest.eq_ignore_ascii_case(manifest.sha256.trim()) {
-        return Err("downloaded update checksum does not match the signed manifest".to_owned());
+        return Err("downloaded update checksum does not match the expected checksum".to_owned());
     }
     let staged = staged_path(data_dir);
     if let Some(parent) = staged.parent() {
@@ -447,6 +464,15 @@ pub(crate) fn download_and_stage(
     target_exe: &Path,
 ) -> Result<UpdateState, String> {
     verify_manifest(manifest, trusted_keys)?;
+    download_and_stage_checksum(data_dir, manifest, target_exe)
+}
+
+fn download_and_stage_checksum(
+    data_dir: &Path,
+    manifest: &UpdateManifest,
+    target_exe: &Path,
+) -> Result<UpdateState, String> {
+    validate_manifest_fields(manifest)?;
     let downloads = updates_dir(data_dir).join("downloads");
     fs::create_dir_all(&downloads).map_err(|error| error.to_string())?;
     let temp = downloads.join(format!("Nova-{}.exe.download", std::process::id()));
@@ -472,6 +498,208 @@ pub(crate) fn download_and_stage(
     let result = stage_package_file(data_dir, manifest, &temp, target_exe);
     let _ = fs::remove_file(&temp);
     result
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct GitHubRelease {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct GitHubAsset {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+fn release_version(release: &GitHubRelease) -> Option<String> {
+    let version = release.tag_name.trim().trim_start_matches(['v', 'V']);
+    parse_version(version)?;
+    Some(version.to_owned())
+}
+
+fn release_matches_channel(version: &str, prerelease: bool, channel: UpdateChannel) -> bool {
+    let Some(parsed) = parse_version(version) else {
+        return false;
+    };
+    match channel {
+        UpdateChannel::Stable => !prerelease && parsed.3.is_none(),
+        UpdateChannel::Beta => true,
+    }
+}
+
+fn select_github_release<'a>(
+    releases: &'a [GitHubRelease],
+    channel: UpdateChannel,
+) -> Option<(&'a GitHubRelease, String)> {
+    let mut best: Option<(&GitHubRelease, String)> = None;
+    let mut latest_prerelease: Option<(&GitHubRelease, String)> = None;
+    for release in releases {
+        if release.draft {
+            continue;
+        }
+        let Some(version) = release_version(release) else {
+            continue;
+        };
+        let is_prerelease = release.prerelease
+            || parse_version(&version).is_some_and(|parsed| parsed.3.is_some());
+        if release_matches_channel(&version, release.prerelease, channel) {
+            if best.as_ref().is_none_or(|(_, best_version)| is_newer(&version, best_version)) {
+                best = Some((release, version.clone()));
+            }
+        } else if is_prerelease
+            && latest_prerelease
+                .as_ref()
+                .is_none_or(|(_, best_version)| is_newer(&version, best_version))
+        {
+            latest_prerelease = Some((release, version));
+        }
+    }
+    if channel == UpdateChannel::Stable {
+        best.or(latest_prerelease)
+    } else {
+        best
+    }
+}
+
+fn parse_checksum_file(text: &str, asset_name: &str) -> Option<String> {
+    let asset = asset_name.trim();
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(digest) = parts.next() else {
+            continue;
+        };
+        let Some(name) = parts.next().map(|name| name.trim_start_matches('*')) else {
+            continue;
+        };
+        if digest.len() == 64
+            && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && name.eq_ignore_ascii_case(asset)
+        {
+            return Some(digest.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn github_asset_digest(asset: &GitHubAsset) -> Option<&str> {
+    let digest = asset.digest.as_deref()?.trim();
+    let hex = digest.strip_prefix("sha256:")?;
+    if hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(hex)
+    } else {
+        None
+    }
+}
+
+fn github_release_manifest(
+    release: &GitHubRelease,
+    version: &str,
+    channel: UpdateChannel,
+) -> Result<UpdateManifest, String> {
+    let asset = release
+        .assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case(&format!("Nova-{version}-x64.exe")))
+        .ok_or_else(|| {
+            format!("GitHub release v{version} does not include Nova-{version}-x64.exe")
+        })?;
+    validate_https_url(&asset.browser_download_url)?;
+    if asset.size == 0 || asset.size > MAX_PACKAGE_BYTES {
+        return Err(format!(
+            "GitHub update package size {} is outside the allowed range",
+            asset.size
+        ));
+    }
+    Ok(UpdateManifest {
+        version: version.to_owned(),
+        channel,
+        notes: release.body.clone(),
+        url: asset.browser_download_url.clone(),
+        sha256: String::new(),
+        size: asset.size,
+        signature: String::new(),
+        key_id: String::new(),
+        public_key: String::new(),
+    })
+}
+
+pub(crate) fn check_github_for_update(
+    data_dir: &Path,
+    channel: UpdateChannel,
+    target_exe: &Path,
+) -> Result<UpdateManifest, String> {
+    let bytes = fetch_https_with_headers(
+        GITHUB_RELEASES_API,
+        MAX_MANIFEST_BYTES,
+        25,
+        &[
+            ("Accept", "application/vnd.github+json"),
+            ("X-GitHub-Api-Version", "2022-11-28"),
+            ("User-Agent", "Nova-Updater"),
+        ],
+    )?;
+    let releases: Vec<GitHubRelease> = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid GitHub releases response: {error}"))?;
+    let (release, version) = select_github_release(&releases, channel)
+        .ok_or_else(|| format!("no published Nova releases were found for the {} channel", channel.label()))?;
+    let mut manifest = github_release_manifest(release, &version, channel)?;
+    if !is_newer(&manifest.version, current_version()) {
+        return Ok(manifest);
+    }
+    let asset_name = format!("Nova-{version}-x64.exe");
+    let asset = release
+        .assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case(&asset_name))
+        .ok_or_else(|| format!("GitHub release v{version} is missing {asset_name}"))?;
+    let checksum_asset = release
+        .assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case(CHECKSUM_ASSET_NAME))
+        .ok_or_else(|| format!("GitHub release v{version} is missing {CHECKSUM_ASSET_NAME}"))?;
+    validate_https_url(&checksum_asset.browser_download_url)?;
+    let checksums = fetch_https(
+        &checksum_asset.browser_download_url,
+        MAX_MANIFEST_BYTES,
+        20,
+    )?;
+    let checksum = parse_checksum_file(&String::from_utf8_lossy(&checksums), &asset_name)
+        .ok_or_else(|| format!("{CHECKSUM_ASSET_NAME} does not list {asset_name}"))?;
+    if let Some(digest) = github_asset_digest(asset)
+        && !digest.eq_ignore_ascii_case(&checksum)
+    {
+        return Err("GitHub asset digest does not match SHA256SUMS.txt".to_owned());
+    }
+    manifest.sha256 = checksum;
+    download_and_stage_checksum(data_dir, &manifest, target_exe)?;
+    logging::info(
+        "updater",
+        &format!(
+            "staged update {} from GitHub Releases ({} channel)",
+            manifest.version,
+            manifest.channel.label()
+        ),
+    );
+    Ok(manifest)
 }
 
 pub(crate) fn mark_healthy(data_dir: &Path) -> Result<(), String> {
@@ -1243,6 +1471,114 @@ mod tests {
         assert!(after.failed_versions.contains(&"9.9.1".to_owned()));
         assert!(!staged.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn github_release_selection_filters_channel_and_orders_versions() {
+        let releases = vec![
+            GitHubRelease {
+                tag_name: "v1.0.0-rc.1".to_owned(),
+                prerelease: true,
+                draft: false,
+                body: String::new(),
+                assets: Vec::new(),
+            },
+            GitHubRelease {
+                tag_name: "v0.9.0".to_owned(),
+                prerelease: false,
+                draft: false,
+                body: String::new(),
+                assets: Vec::new(),
+            },
+            GitHubRelease {
+                tag_name: "v2.0.0".to_owned(),
+                prerelease: false,
+                draft: true,
+                body: String::new(),
+                assets: Vec::new(),
+            },
+            GitHubRelease {
+                tag_name: "v1.1.0-beta.2".to_owned(),
+                prerelease: true,
+                draft: false,
+                body: String::new(),
+                assets: Vec::new(),
+            },
+        ];
+        let (stable, stable_version) = select_github_release(&releases, UpdateChannel::Stable).unwrap();
+        assert_eq!(stable_version, "0.9.0");
+        assert_eq!(stable.tag_name, "v0.9.0");
+        let (beta, beta_version) = select_github_release(&releases, UpdateChannel::Beta).unwrap();
+        assert_eq!(beta_version, "1.1.0-beta.2");
+        assert_eq!(beta.tag_name, "v1.1.0-beta.2");
+        let prerelease_only = vec![
+            GitHubRelease {
+                tag_name: "v1.0.0-rc.1".to_owned(),
+                prerelease: true,
+                draft: false,
+                body: String::new(),
+                assets: Vec::new(),
+            },
+            GitHubRelease {
+                tag_name: "v1.0.0-rc.2".to_owned(),
+                prerelease: true,
+                draft: false,
+                body: String::new(),
+                assets: Vec::new(),
+            },
+        ];
+        let (fallback, fallback_version) =
+            select_github_release(&prerelease_only, UpdateChannel::Stable).unwrap();
+        assert_eq!(fallback_version, "1.0.0-rc.2");
+        assert_eq!(fallback.tag_name, "v1.0.0-rc.2");
+    }
+
+    #[test]
+    fn checksum_file_parsing_matches_asset_names() {
+        let text = "\u{feff}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Nova-1.2.0-x64.exe\r\nmalformed-line\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *NovaSetup.exe\n# comment\n";
+        assert_eq!(
+            parse_checksum_file(text, "Nova-1.2.0-x64.exe").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(
+            parse_checksum_file(text, "novasetup.exe").as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        assert!(parse_checksum_file(text, "Nova-9.9.9-x64.exe").is_none());
+        let asset = GitHubAsset {
+            name: "Nova-1.2.0-x64.exe".to_owned(),
+            browser_download_url: "https://example.com/Nova.exe".to_owned(),
+            size: 10,
+            digest: Some(format!("sha256:{}", "a".repeat(64))),
+        };
+        assert_eq!(
+            github_asset_digest(&asset).map(str::to_owned),
+            Some("a".repeat(64))
+        );
+    }
+
+    #[test]
+    fn github_manifest_requires_matching_package_asset() {
+        let release = GitHubRelease {
+            tag_name: "v1.2.0".to_owned(),
+            prerelease: false,
+            draft: false,
+            body: "notes".to_owned(),
+            assets: vec![GitHubAsset {
+                name: "Nova-1.2.0-x64.exe".to_owned(),
+                browser_download_url: "https://github.com/GmosNM/Nova---Editor/releases/download/v1.2.0/Nova-1.2.0-x64.exe".to_owned(),
+                size: 123,
+                digest: None,
+            }],
+        };
+        let manifest =
+            github_release_manifest(&release, "1.2.0", UpdateChannel::Stable).unwrap();
+        assert_eq!(manifest.version, "1.2.0");
+        assert_eq!(manifest.size, 123);
+        assert_eq!(manifest.url, release.assets[0].browser_download_url);
+        let mut missing = release.clone();
+        missing.assets.clear();
+        assert!(github_release_manifest(&missing, "1.2.0", UpdateChannel::Stable).is_err());
     }
 
     #[test]

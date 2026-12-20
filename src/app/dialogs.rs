@@ -2904,37 +2904,47 @@ impl EditorApp {
                 .color(self.palette.muted),
             );
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Manifest URL");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.settings_draft.updates.manifest_url)
-                    .hint_text("https://releases.example.com/nova/manifest.json")
-                    .desired_width(360.0),
-            );
-        });
-        ui.label("Trusted update signing keys (one 64-character hex Ed25519 public key per line)");
-        let mut keys_text = self
-            .settings_draft
-            .updates
-            .trusted_public_keys
-            .join("\n");
-        let keys_response = ui.add(
-            egui::TextEdit::multiline(&mut keys_text)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY),
+        ui.label(
+            RichText::new(format!(
+                "By default Nova checks GitHub Releases ({}) for a newer x64 release, verifies SHA256SUMS.txt, and stages it for automatic installation on the next restart.",
+                crate::platform::updater::GITHUB_REPOSITORY
+            ))
+            .small()
+            .color(self.palette.muted),
         );
-        if keys_response.changed() {
-            self.settings_draft.updates.trusted_public_keys = keys_text
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned)
-                .collect();
-        }
+        ui.collapsing("Custom signed update manifest (optional)", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Manifest URL");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings_draft.updates.manifest_url)
+                        .hint_text("Leave blank to use GitHub Releases")
+                        .desired_width(360.0),
+                );
+            });
+            ui.label("Trusted update signing keys (one 64-character hex Ed25519 public key per line)");
+            let mut keys_text = self
+                .settings_draft
+                .updates
+                .trusted_public_keys
+                .join("\n");
+            let keys_response = ui.add(
+                egui::TextEdit::multiline(&mut keys_text)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if keys_response.changed() {
+                self.settings_draft.updates.trusted_public_keys = keys_text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(
                 &mut self.settings_draft.updates.auto_check,
-                "Check for updates automatically on startup",
+                "Check for updates automatically (startup and periodically)",
             );
             if topbar_action_button(
                 ui,

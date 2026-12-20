@@ -9,6 +9,10 @@ use windows_sys::Win32::UI::{
         CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST,
         OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     },
+    Shell::{
+        BIF_EDITBOX, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW,
+        SHGetPathFromIDListW,
+    },
     WindowsAndMessaging::{MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW},
 };
 
@@ -41,6 +45,19 @@ pub(crate) fn install_panic_reporter() {
 
 pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
+}
+
+pub(crate) fn show_error(title: &str, message: &str) {
+    let message = wide(message);
+    let title = wide(title);
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
 }
 
 pub(crate) fn choose_file(
@@ -97,8 +114,48 @@ pub(crate) fn choose_file(
     ))))
 }
 
-pub(crate) fn confirm_discard() -> bool {
-    let message = wide("Discard unsaved changes?");
+pub(crate) fn choose_folder(title: &str) -> Result<Option<PathBuf>, String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree,
+        };
+        let _ = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
+        let title_wide = wide(title);
+        let mut display_name = vec![0u16; 260];
+        let browse = BROWSEINFOW {
+            hwndOwner: null_mut(),
+            pidlRoot: null_mut(),
+            pszDisplayName: display_name.as_mut_ptr(),
+            lpszTitle: title_wide.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
+            lpfn: None,
+            lParam: 0,
+            iImage: 0,
+        };
+        let pidl = SHBrowseForFolderW(&browse);
+        if pidl.is_null() {
+            return Ok(None);
+        }
+        let mut path = vec![0u16; 32_768];
+        let selected = SHGetPathFromIDListW(pidl, path.as_mut_ptr());
+        CoTaskMemFree(pidl.cast());
+        if selected == 0 {
+            return Ok(None);
+        }
+        let length = path.iter().position(|unit| *unit == 0).unwrap_or(path.len());
+        Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(
+            &path[..length],
+        ))))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+        Err("folder picker is only supported on Windows".to_owned())
+    }
+}
+
+pub(crate) fn confirm_discard() -> bool {    let message = wide("Discard unsaved changes?");
     let title = wide("Unsaved changes");
     unsafe {
         MessageBoxW(

@@ -37,6 +37,14 @@ cargo build --locked --release
 
 The release workflow builds signed Windows artifacts:
 
+- `NovaSetup.exe`, a custom GUI installer/uninstaller. Setup lets each user
+  choose the install folder, data folder, optional initial workspace, extra
+  user environment variables, PATH, right-click "Open with Nova" for all files
+  and folders, file associations, shortcuts, and automatic updates. The custom
+  uninstaller removes those integrations and asks why Nova is being removed,
+  submitting feedback automatically to the GitHub issue tracker when
+  `NOVA_UNINSTALL_FEEDBACK_URL` is configured (see
+  `services/uninstall-feedback/`).
 - Per-user and all-users MSI installers with Start menu shortcuts, clean
   uninstall, file associations, and "Open with Nova" shell integration.
 - A portable ZIP containing `Nova.exe`, a `Nova.portable` marker, and
@@ -44,11 +52,17 @@ The release workflow builds signed Windows artifacts:
 - A standalone signed executable used as the update package, plus signed
   stable/beta update manifests, `SHA256SUMS.txt`, CycloneDX SBOM, dependency
   inventory, and build provenance attestation.
+- Automatic updates: Nova checks `GmosNM/Nova---Editor` GitHub Releases by
+  default (stable/beta channel aware), verifies the release's
+  `SHA256SUMS.txt`/GitHub digest, stages the x64 executable, and installs it on
+  the next restart. Custom Ed25519-signed manifests remain available under
+  Settings > Updates for operators who prefer a private update endpoint.
 
-Build the artifacts locally with `scripts/build-portable.ps1`,
-`scripts/build-installer.ps1` (requires WiX v4/v5), `scripts/sign-release.ps1`,
-`scripts/new-update-manifest.ps1`, `scripts/export-sbom.ps1`, and
-`scripts/write-checksums.ps1`. See [docs/RELEASE.md](docs/RELEASE.md).
+Build the artifacts locally with `scripts/build-setup.ps1`,
+`scripts/build-portable.ps1`, `scripts/build-installer.ps1` (requires WiX
+v4/v5), `scripts/sign-release.ps1`, `scripts/new-update-manifest.ps1`,
+`scripts/export-sbom.ps1`, and `scripts/write-checksums.ps1`. See
+[docs/RELEASE.md](docs/RELEASE.md).
 
 ## Command line
 
@@ -59,6 +73,8 @@ Nova.exe --goto <path:line[:column]>
 Nova.exe --new-instance
 Nova.exe --portable
 Nova.exe --data-dir <path>
+Nova.exe --setup
+Nova.exe --uninstall
 Nova.exe --export-diagnostics [bundle.zip]
 Nova.exe --register-shell
 Nova.exe --unregister-shell
@@ -74,11 +90,13 @@ commands.
 
 ## Platform, accessibility, and reliability
 
-- **Updates:** stable and beta channels, Ed25519 manifest signatures, HTTPS
-  enforcement, version/size/SHA-256 checks, staged install with startup health
-  check, rollback on failure, and manual update checks in Settings.
+- **Updates:** automatic GitHub Releases checks on startup and every 6 hours
+  (stable/beta channels, `SHA256SUMS.txt`/GitHub digest verification, staged
+  executable with startup health check and rollback) plus optional custom
+  Ed25519-signed manifests. Manual checks remain available in Settings.
 - **Shell integration:** per-user file associations for 27 source/config
-  extensions, Start menu/taskbar integration with AUMID `Gmos.Nova.Editor`,
+  extensions, "Open with Nova" context menus for any file, folder, and folder
+  background, Start menu/taskbar integration with AUMID `Gmos.Nova.Editor`,
   jump list recent files, and Open with Nova.
 - **Diagnostics:** structured JSON-line logs with redaction and rotation,
   local crash reports with optional minidump, opt-in HTTPS crash upload,
@@ -296,6 +314,7 @@ for the extension contract.
 - `src/syntax.rs`, `src/markdown.rs`, `src/search.rs`, `src/tabs.rs`: highlighting, preview, search, and tab models
 - `src/language.rs`, `src/app/*_tests.rs`: language helpers and domain-focused test suites
 - `packaging/`: WiX MSI source and portable README
-- `scripts/`: release, signing, installer, portable, SBOM, benchmark, soak, update manifest, and checksum helpers
+- `scripts/`: release, signing, custom setup, installer, portable, SBOM, benchmark, soak, update manifest, and checksum helpers
+- `services/uninstall-feedback/`: optional Cloudflare Worker relay that creates GitHub issues from uninstaller feedback server-side
 - `.github/workflows/`: CI and release pipelines
 - `docs/`: user guide, tutorials, troubleshooting, FAQ, architecture, migrations, release notes, rc checklist, security, release, threat model, accessibility, dependency audit, quality gates, and extension API documentation

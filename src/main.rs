@@ -33,6 +33,30 @@ fn attach_parent_console() {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let executable_name = std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    if args.first().map(String::as_str) == Some("--uninstall-worker") {
+        let _ = platform::setup::run_uninstall();
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--uninstall")
+        || executable_name.starts_with("novauninstall")
+    {
+        if let Err(error) = platform::setup::relaunch_uninstall_worker() {
+            platform::windows::show_error("Uninstall Nova", &error);
+        }
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("--setup")
+        || executable_name.starts_with("novasetup")
+    {
+        return platform::setup::run_setup();
+    }
     if let Some(mode) = args.first().and_then(|arg| match arg.as_str() {
         "--apply-update" => Some("apply"),
         "--rollback-update" => Some("rollback"),

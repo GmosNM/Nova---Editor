@@ -47,14 +47,90 @@ pub(crate) fn add_to_recent_docs(path: &Path) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShellOptions {
+    pub file_associations: bool,
+    pub context_menu: bool,
+}
+
+impl Default for ShellOptions {
+    fn default() -> Self {
+        Self {
+            file_associations: true,
+            context_menu: true,
+        }
+    }
+}
+
 pub(crate) fn shell_open_command(exe: &Path) -> String {
     format!("\"{}\" \"%1\"", exe.display())
 }
 
+#[cfg(test)]
 pub(crate) fn registration_entries(exe: &Path) -> Vec<RegistryValue> {
+    registration_entries_with_options(exe, ShellOptions::default())
+}
+
+pub(crate) fn registration_entries_with_options(
+    exe: &Path,
+    options: ShellOptions,
+) -> Vec<RegistryValue> {
     let command = shell_open_command(exe);
     let icon = format!("\"{}\",0", exe.display());
-    let mut entries = vec![
+    let mut entries = Vec::new();
+    if options.context_menu {
+        entries.extend([
+            value(
+                "Software\\Classes\\*\\shell\\OpenWithNova",
+                "",
+                "Open with Nova",
+            ),
+            value(
+                "Software\\Classes\\*\\shell\\OpenWithNova",
+                "Icon",
+                &icon,
+            ),
+            value(
+                "Software\\Classes\\*\\shell\\OpenWithNova\\command",
+                "",
+                &command,
+            ),
+            value(
+                "Software\\Classes\\Directory\\shell\\OpenWithNova",
+                "",
+                "Open with Nova",
+            ),
+            value(
+                "Software\\Classes\\Directory\\shell\\OpenWithNova",
+                "Icon",
+                &icon,
+            ),
+            value(
+                "Software\\Classes\\Directory\\shell\\OpenWithNova\\command",
+                "",
+                &command,
+            ),
+            value(
+                "Software\\Classes\\Directory\\Background\\shell\\OpenWithNova",
+                "",
+                "Open with Nova",
+            ),
+            value(
+                "Software\\Classes\\Directory\\Background\\shell\\OpenWithNova",
+                "Icon",
+                &icon,
+            ),
+            value(
+                "Software\\Classes\\Directory\\Background\\shell\\OpenWithNova\\command",
+                "",
+                &format!("\"{}\" \"%V\"", exe.display()),
+            ),
+        ]);
+    }
+    if !options.file_associations {
+        return entries;
+    }
+    entries.extend([
         value("Software\\Classes\\Nova.File", "", "Nova source file"),
         value("Software\\Classes\\Nova.File\\DefaultIcon", "", &icon),
         value("Software\\Classes\\Nova.File\\shell\\open\\command", "", &command),
@@ -93,7 +169,7 @@ pub(crate) fn registration_entries(exe: &Path) -> Vec<RegistryValue> {
             "Nova",
             "Software\\Nova\\Capabilities",
         ),
-    ];
+    ]);
     for extension in ASSOCIATED_EXTENSIONS {
         entries.push(value(
             &format!("Software\\Classes\\.{extension}\\OpenWithProgids"),
@@ -126,18 +202,28 @@ pub(crate) fn unregistration_tree_roots() -> Vec<String> {
     vec![
         "Software\\Classes\\Nova.File".to_owned(),
         "Software\\Classes\\Applications\\Nova.exe".to_owned(),
+        "Software\\Classes\\*\\shell\\OpenWithNova".to_owned(),
+        "Software\\Classes\\Directory\\shell\\OpenWithNova".to_owned(),
+        "Software\\Classes\\Directory\\Background\\shell\\OpenWithNova".to_owned(),
         "Software\\Nova".to_owned(),
     ]
 }
 
 pub(crate) fn register_shell(exe: &Path) -> Result<(), String> {
+    register_shell_with_options(exe, ShellOptions::default())
+}
+
+pub(crate) fn register_shell_with_options(
+    exe: &Path,
+    options: ShellOptions,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW};
         use windows_sys::Win32::UI::Shell::{
             SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST, SHChangeNotify,
         };
-        for entry in registration_entries(exe) {
+        for entry in registration_entries_with_options(exe, options) {
             let subkey = crate::platform::windows::wide(&entry.subkey);
             let mut key = std::ptr::null_mut();
             let status = unsafe {
@@ -293,6 +379,40 @@ mod tests {
         assert!(entries.iter().any(|entry| {
             entry.subkey == "Software\\RegisteredApplications" && entry.name == "Nova"
         }));
+        assert!(entries.iter().any(|entry| {
+            entry.subkey == "Software\\Classes\\*\\shell\\OpenWithNova"
+                && entry.name.is_empty()
+                && entry.value == "Open with Nova"
+        }));
+        assert!(entries.iter().any(|entry| {
+            entry.subkey == "Software\\Classes\\*\\shell\\OpenWithNova\\command"
+                && entry.value.contains(r#""C:\Program Files\Nova\Nova.exe" "%1""#)
+        }));
+        assert!(entries.iter().any(|entry| {
+            entry.subkey == "Software\\Classes\\Directory\\shell\\OpenWithNova\\command"
+                && entry.value.contains(r#""C:\Program Files\Nova\Nova.exe" "%1""#)
+        }));
+        assert!(entries.iter().any(|entry| {
+            entry.subkey == "Software\\Classes\\Directory\\Background\\shell\\OpenWithNova\\command"
+                && entry.value.contains(r#""C:\Program Files\Nova\Nova.exe" "%V""#)
+        }));
+    }
+
+    #[test]
+    fn context_menu_only_registration_skips_file_associations() {
+        let exe = Path::new(r"C:\Program Files\Nova\Nova.exe");
+        let entries = registration_entries_with_options(
+            exe,
+            ShellOptions {
+                file_associations: false,
+                context_menu: true,
+            },
+        );
+        assert!(entries.iter().any(|entry| {
+            entry.subkey == "Software\\Classes\\*\\shell\\OpenWithNova\\command"
+        }));
+        assert!(!entries.iter().any(|entry| entry.subkey == "Software\\Classes\\Nova.File"));
+        assert!(!entries.iter().any(|entry| entry.subkey.contains("OpenWithProgids")));
     }
 
     #[test]
@@ -300,6 +420,9 @@ mod tests {
         let roots = unregistration_tree_roots();
         assert!(roots.contains(&"Software\\Classes\\Nova.File".to_owned()));
         assert!(roots.contains(&"Software\\Classes\\Applications\\Nova.exe".to_owned()));
+        assert!(roots.contains(&"Software\\Classes\\*\\shell\\OpenWithNova".to_owned()));
+        assert!(roots.contains(&"Software\\Classes\\Directory\\shell\\OpenWithNova".to_owned()));
+        assert!(roots.contains(&"Software\\Classes\\Directory\\Background\\shell\\OpenWithNova".to_owned()));
         assert!(roots.contains(&"Software\\Nova".to_owned()));
     }
 }

@@ -9,6 +9,16 @@ walkthroughs see [TUTORIALS.md](TUTORIALS.md).
 
 Nova is distributed as:
 
+- **Custom installer (`NovaSetup.exe`)** — guided per-user setup where you
+  choose the install folder, data folder, optional initial workspace, extra
+  user environment variables, PATH entry, right-click **Open with Nova** for
+  all files and folders, file associations, Start menu/desktop shortcuts, and
+  automatic updates. Setup writes `NOVA_HOME`, `NOVA_DATA_DIR`, and (when
+  chosen) `NOVA_WORKSPACE` to your user environment so Nova, its terminal, and
+  tasks inherit them. Use **Uninstall Nova** from Windows Apps & features or
+  run `Nova.exe --uninstall` for the custom uninstaller, which asks why you
+  are removing Nova and submits that feedback automatically to the GitHub
+  issue tracker (when the feedback service is configured in the build).
 - **Per-user MSI** — installs under `%LOCALAPPDATA%\Nova` and registers
   per-user Start menu, file associations, and "Open with Nova".
 - **Per-machine MSI** — installs under `%ProgramFiles%\Nova` from an elevated
@@ -24,6 +34,8 @@ Nova.exe path\to\file.rs:42:7
 Nova.exe --new-window path\to\project
 Nova.exe --goto path\to\file.rs:42
 Nova.exe --data-dir D:\NovaData
+Nova.exe --setup
+Nova.exe --uninstall
 ```
 
 By default, a second launch forwards files/workspaces to the existing Nova
@@ -38,7 +50,9 @@ from **Help: Welcome and shortcuts** in the command palette.
 
 Default data directory: `%APPDATA%\Nova` (or `%LOCALAPPDATA%\Nova` when
 `APPDATA` is unavailable). Override with `--data-dir <path>` or the
-`NOVA_DATA_DIR` environment variable. Portable mode uses
+`NOVA_DATA_DIR` environment variable. `NOVA_WORKSPACE` selects a folder to
+open on first launch (or whenever restored state has no workspace); explicit
+CLI targets still take precedence. Portable mode uses
 `<folder containing Nova.exe>\NovaData` when `--portable`, `NOVA_PORTABLE=1`,
 or a `Nova.portable` marker next to the executable is present. If a portable
 folder is read-only, Nova falls back to the normal per-user location.
@@ -322,16 +336,25 @@ detection, reset-to-default, and per-command reset.
 
 ## Updates and shell integration
 
-- **Updates:** stable and beta channels; manual check in Settings > Release or
-  with `Nova update check <manifest-url> --trusted-keys <file> --channel stable|beta`.
-  Manifests are HTTPS-only and Ed25519-signed; Nova verifies channel, version,
-  size, and SHA-256 before staging. The previous executable is retained and
-  restored if the staged build fails its startup health check. Automatic
-  update checks and crash upload are off by default.
+- **Updates:** automatic GitHub Releases checks on startup and periodically
+  every 6 hours (can be disabled in Settings > Updates; Settings > Release also
+  has manual checks). By default Nova checks `GmosNM/Nova---Editor` releases
+  for the selected stable/beta channel (`stable` prefers the newest stable
+  release and falls back to the newest prerelease only while no stable release
+  exists; `beta` accepts both), verifies `SHA256SUMS.txt` and the
+  GitHub asset digest when present, and stages the x64 executable for
+  installation on the next restart. The previous executable is retained and
+  restored if the staged build fails its startup health check. Custom
+  Ed25519-signed manifests remain available under **Custom signed update
+  manifest (optional)** for operators who prefer a private update endpoint
+  (`Nova update check <manifest-url> --trusted-keys <file> --channel stable|beta`).
+  Crash upload remains off by default.
 - **Shell integration:** installers and `Nova --register-shell` register
-  per-user file associations for common source/config extensions, Start menu
-  integration with AUMID `Gmos.Nova.Editor`, jump-list recent files, and
-  "Open with Nova". Remove with `Nova --unregister-shell` or installers.
+  per-user file associations for common source/config extensions, "Open with
+  Nova" right-click entries for any file, folder, and folder background, Start
+  menu integration with AUMID `Gmos.Nova.Editor`, and jump-list recent files.
+  Remove with `Nova --unregister-shell`, the custom uninstaller, or MSI
+  uninstall.
 - **Diagnostics:** `Nova --export-diagnostics [bundle.zip]` or **Copy
   diagnostics** in Settings exports redacted configuration and recent logs;
   crash reports are local by default and upload is opt-in with an HTTPS

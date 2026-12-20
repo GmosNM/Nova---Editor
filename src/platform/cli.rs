@@ -64,6 +64,8 @@ Options:
       --goto <path:line[:col]> Open a file at a line and column
       --portable               Store settings next to the executable (NovaData)
       --data-dir <path>        Use a custom data directory
+      --setup                  Open the Nova custom installer window
+      --uninstall              Open the Nova custom uninstaller window
       --export-diagnostics [path]
                                Write a diagnostics ZIP bundle and exit
       --register-shell         Register file associations and Open with Nova

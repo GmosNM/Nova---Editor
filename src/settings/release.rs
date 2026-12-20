@@ -38,13 +38,18 @@ impl Default for UpdateConfig {
             channel: crate::platform::updater::UpdateChannel::Stable,
             manifest_url: String::new(),
             trusted_public_keys: Vec::new(),
-            auto_check: false,
+            auto_check: true,
             last_checked_unix: 0,
         }
     }
 }
 
 impl UpdateConfig {
+    pub fn uses_github_releases(&self) -> bool {
+        self.effective_manifest_url().trim().is_empty()
+            && self.effective_trusted_keys().is_empty()
+    }
+
     pub fn effective_manifest_url(&self) -> String {
         crate::platform::updater::default_manifest_url(&self.manifest_url)
     }

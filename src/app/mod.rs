@@ -203,6 +203,7 @@ struct FunctionFold {
 
 const LARGE_DOCUMENT_MAX_LINES: usize = 50_000;
 pub(super) const EXTERNAL_DISK_POLL_INTERVAL: Duration = Duration::from_millis(1000);
+const UPDATE_AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const LARGE_DOCUMENT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
@@ -623,6 +624,7 @@ struct EditorApp {
     settings_preview_palette_active: bool,
     update_health_pending: bool,
     update_check_rx: Option<Receiver<Result<crate::platform::updater::UpdateManifest, String>>>,
+    last_update_auto_check: Instant,
     release_status: String,
     live_announcement: String,
     live_announcement_serial: u64,
@@ -875,6 +877,7 @@ impl EditorApp {
             settings_preview_palette_active: false,
             update_health_pending: false,
             update_check_rx: None,
+            last_update_auto_check: Instant::now(),
             release_status: String::new(),
             live_announcement: String::new(),
             live_announcement_serial: 0,
@@ -1707,8 +1710,33 @@ fn report_startup_once() {
     );
 }
 
-pub(crate) fn run(launch: crate::platform::cli::LaunchRequest) -> eframe::Result {
-    let _ = STARTUP_TIMER.set(Instant::now());
+fn open_startup_workspace(app: &mut EditorApp, path: PathBuf) {
+    if workspace::is_workspace_file(&path) {
+        app.open_workspace_file(path);
+    } else {
+        match app.workspace.open(&path) {
+            Ok(()) => {
+                app.tabs.hide_active_pristine_untitled();
+                app.reload_workspace_settings();
+                app.workspace_state.sync_workspace_tab(app.workspace.roots());
+                if let Err(error) = app.terminal.set_working_directory(&path) {
+                    app.status = format!(
+                        "Workspace opened, but terminal directory failed: {error}"
+                    );
+                }
+                if !app.workspace_trusted() {
+                    app.workspace_state.trust_prompt_root = Some(path.clone());
+                    app.workspace_state.trust_prompt_open = true;
+                }
+            }
+            Err(error) => {
+                app.status = format!("Could not open workspace: {error}");
+            }
+        }
+    }
+}
+
+pub(crate) fn run(launch: crate::platform::cli::LaunchRequest) -> eframe::Result {    let _ = STARTUP_TIMER.set(Instant::now());
     install_panic_reporter();
     let startup_target = launch.targets.first().cloned();
     let startup_path = startup_target.as_ref().map(|target| match target {
@@ -1721,6 +1749,9 @@ pub(crate) fn run(launch: crate::platform::cli::LaunchRequest) -> eframe::Result
     };
     let extra_targets = launch.targets.iter().skip(1).cloned().collect::<Vec<_>>();
     let restore_on_startup = launch.targets.is_empty();
+    let initial_workspace = env::var_os("NOVA_WORKSPACE")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty() && path.is_dir());
     let (config_dir, config, config_error) = match app_data_directory() {
         Ok(directory) => match load_editor_config(&directory) {
             Ok(config) => (Some(directory), config, None),
@@ -1926,32 +1957,15 @@ pub(crate) fn run(launch: crate::platform::cli::LaunchRequest) -> eframe::Result
             app.lsp
                 .set_repaint_context(creation_context.egui_ctx.clone());
             if let Some(path) = workspace_path {
-                if workspace::is_workspace_file(&path) {
-                    app.open_workspace_file(path);
-                } else {
-                    match app.workspace.open(&path) {
-                        Ok(()) => {
-                            app.tabs.hide_active_pristine_untitled();
-                            app.reload_workspace_settings();
-                            app.workspace_state.sync_workspace_tab(app.workspace.roots());
-                            if let Err(error) = app.terminal.set_working_directory(&path) {
-                                app.status = format!(
-                                    "Workspace opened, but terminal directory failed: {error}"
-                                );
-                            }
-                            if !app.workspace_trusted() {
-                                app.workspace_state.trust_prompt_root = Some(path.clone());
-                                app.workspace_state.trust_prompt_open = true;
-                            }
-                        }
-                        Err(error) => {
-                            app.status = format!("Could not open workspace: {error}");
-                        }
-                    }
-                }
+                open_startup_workspace(&mut app, path);
             } else if restore_on_startup {
-            app.restore_session();
+                app.restore_session();
                 app.detect_crash_recovery();
+                if app.workspace.root().is_none()
+                    && let Some(path) = initial_workspace
+                {
+                    open_startup_workspace(&mut app, path);
+                }
             }
             for target in extra_targets {
                 app.open_launch_target(target);

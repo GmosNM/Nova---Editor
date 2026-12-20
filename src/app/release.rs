@@ -72,21 +72,24 @@ impl EditorApp {
             self.status = self.release_status.clone();
             return;
         }
+        let use_github = updates.uses_github_releases();
         let manifest_url = updates.effective_manifest_url();
-        if manifest_url.trim().is_empty() {
-            self.release_status =
-                "Set an update manifest URL in Settings to check for updates".to_owned();
-            self.status = self.release_status.clone();
-            self.announce(self.status.clone());
-            return;
-        }
         let trusted_keys = updates.effective_trusted_keys();
-        if trusted_keys.is_empty() {
-            self.release_status =
-                "No trusted update signing keys are configured".to_owned();
-            self.status = self.release_status.clone();
-            self.announce(self.status.clone());
-            return;
+        if !use_github {
+            if manifest_url.trim().is_empty() {
+                self.release_status =
+                    "Set an update manifest URL in Settings to check for updates".to_owned();
+                self.status = self.release_status.clone();
+                self.announce(self.status.clone());
+                return;
+            }
+            if trusted_keys.is_empty() {
+                self.release_status =
+                    "No trusted update signing keys are configured".to_owned();
+                self.status = self.release_status.clone();
+                self.announce(self.status.clone());
+                return;
+            }
         }
         let data_dir = match self.release_data_dir() {
             Ok(directory) => directory,
@@ -107,19 +110,52 @@ impl EditorApp {
         let channel = updates.channel;
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = updater::check_for_update(
-                &data_dir,
-                &manifest_url,
-                channel,
-                &trusted_keys,
-                &target_exe,
-            );
+            let result = if use_github {
+                updater::check_github_for_update(&data_dir, channel, &target_exe)
+            } else {
+                updater::check_for_update(
+                    &data_dir,
+                    &manifest_url,
+                    channel,
+                    &trusted_keys,
+                    &target_exe,
+                )
+            };
             let _ = sender.send(result);
         });
         self.update_check_rx = Some(receiver);
-        self.release_status = format!("Checking the {} update channel...", channel.label());
+        let source = if use_github {
+            "GitHub Releases"
+        } else {
+            "the update manifest"
+        };
+        self.release_status = format!(
+            "Checking {source} for the {} update channel...",
+            channel.label()
+        );
         self.status = self.release_status.clone();
         self.announce("Checking for updates");
+    }
+
+    pub(super) fn maybe_auto_check_updates(&mut self) {
+        if !self.config.updates.auto_check || self.update_check_rx.is_some() {
+            return;
+        }
+        if self.last_update_auto_check.elapsed() < UPDATE_AUTO_CHECK_INTERVAL {
+            return;
+        }
+        self.last_update_auto_check = Instant::now();
+        self.start_update_check_from_config();
+    }
+
+    pub(super) fn next_update_auto_check_in(&self) -> Option<Duration> {
+        if !self.config.updates.auto_check || self.update_check_rx.is_some() {
+            return None;
+        }
+        Some(
+            UPDATE_AUTO_CHECK_INTERVAL
+                .saturating_sub(self.last_update_auto_check.elapsed()),
+        )
     }
 
     pub(super) fn poll_update_check(&mut self) {

@@ -15,7 +15,7 @@ machine/VM details, issue/soak log, or sign-off owner). Items marked
 | Workspace migration | Locally complete | `.nova-workspace` v1: unversioned v0 load normalization, future-version rejection, save/load tests in `src/app/workspace_tests.rs`; docs updated. |
 | Extension API migration | Locally complete | API v1 contract, legacy explicit apiVersion 0 migration, snake_case/camelCase alias normalization, legacy VS Code package import, legacy registry state defaults; tests in `src/extensions/manifest.rs` and `registry.rs`; docs updated. |
 | Documentation refresh | Locally complete | `docs/USER_GUIDE.md`, `TUTORIALS.md`, `TROUBLESHOOTING.md`, `FAQ.md`, `ARCHITECTURE.md`, `MIGRATIONS.md`, `RELEASE_NOTES.md`, `CONTRIBUTING.md`, refreshed `SECURITY.md` and cross-links. |
-| Tagged build with signing secrets | **External** | Requires `WINDOWS_CERT_PFX_BASE64`, `WINDOWS_CERT_PASSWORD`, `NOVA_UPDATE_SIGNING_KEY`, and `NOVA_UPDATE_MANIFEST_URL`; run release workflow for `1.0.0-rc`/`1.0.0` and record run URL/artifacts/checksums. |
+| Tagged build with signing secrets | **External** | Requires `WINDOWS_CERT_PFX_BASE64`, `WINDOWS_CERT_PASSWORD`, `NOVA_UPDATE_SIGNING_KEY`, and `NOVA_UPDATE_MANIFEST_URL`; run release workflow for `1.0.0-rc`/`1.0.0` and record run URL/artifacts/checksums. `NOVA_UNINSTALL_FEEDBACK_URL` is also needed for live uninstall-feedback issue creation (deploy `services/uninstall-feedback/`). |
 | Clean-machine install/upgrade/uninstall | **External** | Run matrix below on clean Windows VMs and record results. |
 | Updater rollback test | **External** | Stage a deliberately failing build in a controlled VM and record staged health check/rollback evidence. |
 | Community beta/rc soak and triage | **External** | Publish beta/rc, collect telemetry-free crash/issue reports via templates, triage to zero open severity-1 data-loss/security/crash issues. |
@@ -71,13 +71,14 @@ Record commit SHA, date, and output summary:
 - [ ] GitHub release secrets/variables configured and never committed/logged.
 - [ ] Release workflow completes `Resolve release metadata`, `Prepare signing
   material`, tests, locked build, Authenticode signing/verification, portable
-  build, MSI builds (per-user and per-machine), SBOM/inventory export, update
-  manifest signing/verification, `SHA256SUMS.txt`, provenance attestation, and
-  temporary signing material cleanup.
+  build, custom `NovaSetup.exe` build, MSI builds (per-user and per-machine),
+  SBOM/inventory export, update manifest signing/verification,
+  `SHA256SUMS.txt`, provenance attestation, and temporary signing material
+  cleanup.
 - [ ] Download workflow artifacts/GitHub release assets and verify checksums
   against `SHA256SUMS.txt`.
-- [ ] Verify Authenticode signatures on `Nova.exe`, standalone package, and both
-  MSIs on a machine with the expected trust chain.
+- [ ] Verify Authenticode signatures on `Nova.exe`, `NovaSetup.exe`, standalone
+  package, and both MSIs on a machine with the expected trust chain.
 - [ ] Confirm channel (`stable` vs `beta`), prerelease flag (beta), latest flag
   (stable), release notes, SBOM, dependencies inventory, and trusted keys file
   are present/correct.
@@ -92,6 +93,8 @@ code, and pass/fail notes.
 
 | Scenario | Steps | Expected | Result |
 | --- | --- | --- | --- |
+| Fresh custom `NovaSetup.exe` install | Run `NovaSetup.exe` as standard user with custom install/data/workspace folders, extra env vars, PATH, all context menus/associations, shortcuts, auto-update | Installs `Nova.exe`, writes `NOVA_HOME`/`NOVA_DATA_DIR`/`NOVA_WORKSPACE`/extra vars/PATH, creates "Open with Nova" for files/folders/background, associations, shortcuts, Apps & features entry, and opens the initial workspace on first launch; auto-update checks GitHub Releases | |
+| Custom uninstall + feedback | Run uninstaller from Apps & features or `Nova.exe --uninstall`; select reason, enter details, test both data-retention choices | Feedback creates a GitHub issue when `NOVA_UNINSTALL_FEEDBACK_URL` is deployed; shortcuts/context menus/associations/env/PATH/managed files removed; data kept or deleted per checkbox; unrelated install-folder files preserved; Retry works when Nova is open | |
 | Fresh per-user MSI install | Run `Nova-<version>-x64-perUser.msi` as standard user | Installs under `%LOCALAPPDATA%\Nova`; Start menu shortcut; first launch creates `%APPDATA%\Nova`; file associations + "Open with Nova" work for supported extensions; AUMID `Gmos.Nova.Editor` present | |
 | Per-user upgrade | Install previous published version, create settings/workspace/extension state, run new MSI | Existing data preserved/migrated (`config.json` `settings_version` current); workspaces/session restore; extensions state preserved; uninstall/reinstall behavior as designed | |
 | Per-user uninstall | Uninstall per-user MSI | Nova removed, shortcuts/associations/shell registration cleaned; user data handling as documented (note whether `%APPDATA%\Nova` remains) | |
@@ -113,6 +116,10 @@ Settings; never use production keys on test machines.
 
 - [ ] Stable client accepts newer stable manifest with valid signature/size/
   SHA-256 and stages update (or records successful stage/restart path).
+- [ ] Default GitHub Releases auto-update path (empty manifest URL/trusted
+  keys) detects a newer release for stable/beta, verifies `SHA256SUMS.txt` and
+  digest, stages the x64 exe, and installs on restart; verify automatic checks
+  run at startup and are scheduled periodically without user action.
 - [ ] Stable client rejects beta manifest, older/equal version, untrusted key,
   tampered signature, tampered package digest/size, non-HTTPS URL, and
   malformed/oversized manifest.

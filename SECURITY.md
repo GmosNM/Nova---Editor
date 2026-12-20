@@ -85,12 +85,27 @@ privileged extension capabilities. See
 
 ### Updates
 
-Update manifests are signed with Ed25519 and must use HTTPS. Nova verifies the
-channel, version, signature, size, and SHA-256 digest before staging an update.
-The updater keeps the previous executable, runs the staged executable with a
+By default Nova checks GitHub Releases for `GmosNM/Nova---Editor` and verifies
+the matching x64 executable against the release's `SHA256SUMS.txt` asset and
+the GitHub asset digest when present before staging; updates are installed on
+the next restart with a startup health check and rollback. Custom update
+manifests remain available and are signed with Ed25519 over HTTPS; Nova verifies
+the channel, version, signature, size, and SHA-256 digest before staging. The
+updater keeps the previous executable, runs the staged executable with a
 startup health check, and rolls back if the new version fails. Automatic
-checking is off by default; manual checking is available in Settings and from
+checking (startup and every 6 hours) is enabled by default and can be disabled
+in Settings; manual checking is available in Settings and from
 `Nova update check`.
+
+### Uninstall feedback
+
+The custom uninstaller (`Nova.exe --uninstall` / `NovaSetup.exe`) asks for an
+uninstall reason and optional details, then submits them to the HTTPS relay
+configured at build time via `NOVA_UNINSTALL_FEEDBACK_URL` (see
+`services/uninstall-feedback/`). The relay holds the GitHub token server-side
+and opens a repository issue; no token is embedded in Nova. Submission is
+best-effort and shown on the uninstall summary; builds without a configured
+relay keep feedback local and display a warning.
 
 ### Logs, crash reports, and diagnostics
 
@@ -103,11 +118,11 @@ logs before export.
 
 ### Network access
 
-Nova uses the system `curl` executable for HTTPS update and crash-upload
-requests. Extension HTTP access is limited to allowlisted hosts declared in
-the manifest and is available only in trusted workspaces. The extension
-marketplace search uses the Microsoft Visual Studio Marketplace endpoint and
-enforces an HTTPS download host allowlist.
+Nova uses the system `curl` executable for HTTPS GitHub Releases/update,
+uninstall-feedback, and crash-upload requests. Extension HTTP access is limited
+to allowlisted hosts declared in the manifest and is available only in trusted
+workspaces. The extension marketplace search uses the Microsoft Visual Studio
+Marketplace endpoint and enforces an HTTPS download host allowlist.
 
 ## Dependency and release security
 
@@ -135,9 +150,11 @@ enforces an HTTPS download host allowlist.
 
 ## Secure defaults summary
 
-- Crash upload is disabled; auto update check is disabled.
+- Crash upload is disabled; automatic GitHub Releases update checks are enabled
+  and can be disabled in Settings.
 - Workspace trust is required for tasks, AI commands, debug adapters, and
   privileged extension capabilities.
-- Updates require HTTPS, a trusted Ed25519 key, and a matching SHA-256 digest.
+- Updates require HTTPS and a matching SHA-256 digest from `SHA256SUMS.txt` /
+  GitHub asset digest (default) or a trusted Ed25519 manifest key (custom).
 - Logs and diagnostics redact sensitive values.
 - Extension network hosts are allowlisted and workspace access is confined.

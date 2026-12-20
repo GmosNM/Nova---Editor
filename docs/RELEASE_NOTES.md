@@ -18,8 +18,14 @@ and final sign-off.
 ### Highlights
 
 - Native Windows code editor built with Rust and `eframe`/`egui`, distributed
-  as per-user and per-machine MSI installers, a portable ZIP (`NovaData`
-  beside the executable), and a signed standalone executable/update package.
+  as a custom `NovaSetup.exe` installer/uninstaller, per-user and per-machine
+  MSI installers, a portable ZIP (`NovaData` beside the executable), and a
+  signed standalone executable/update package. Setup configures install/data/
+  workspace folders, `NOVA_HOME`/`NOVA_DATA_DIR`/`NOVA_WORKSPACE` and extra
+  user environment variables, PATH, right-click "Open with Nova" for all files
+  and folders, file associations, shortcuts, and automatic updates; the
+  custom uninstaller asks why Nova is being removed and submits feedback to
+  the GitHub issue tracker through the optional feedback relay.
 - Multi-root workspaces with saved `.nova-workspace` files, workspace trust
   (restricted by default), layered workspace settings, workspace switcher
   tabs, pinning, templates, and health checks.
@@ -72,12 +78,15 @@ and final sign-off.
   overrides, keybinding editor with chords/scopes/conflicts/reset, and
   settings search/import/export.
 - Platform hardening: CLI targets/actions (`--goto`, `--new-window`,
-  `--new-instance`, `--portable`, `--data-dir`, `--export-diagnostics`,
-  `--register-shell`/`--unregister-shell`), single-instance forwarding,
-  per-user shell integration and file associations, structured redacted
+  `--new-instance`, `--portable`, `--data-dir`, `--setup`, `--uninstall`,
+  `--export-diagnostics`, `--register-shell`/`--unregister-shell`),
+  single-instance forwarding, per-user shell integration and file associations
+  with any-file/folder "Open with Nova" context menus, structured redacted
   logging with rotation, local crash reports/optional minidump, opt-in HTTPS
-  crash upload, diagnostics ZIP bundles, and an Ed25519-signed HTTPS updater
-  with staged health check/automatic rollback and stable/beta channels.
+  crash upload, diagnostics ZIP bundles, automatic GitHub Releases updates
+  (stable/beta channels, `SHA256SUMS.txt`/GitHub digest verification, staged
+  health check/automatic rollback) plus optional custom Ed25519-signed update
+  manifests.
 - Accessibility and localization: keyboard navigation/focus rings, AccessKit
   roles/labels, polite live announcements, high-contrast theme, color-blind
   diagnostic palettes, 75–200% UI scaling, reduced-motion controls, built-in
@@ -116,6 +125,10 @@ and final sign-off.
   menu `when` clauses are ignored. Extension HTTP allowlist currently permits
   plain HTTP to allowlisted hosts (prefer HTTPS hosts).
 - Terminal auto-runs are N/A in 1.0 (no project/startup auto-run hook).
+- Automatic uninstall feedback submission requires deploying
+  `services/uninstall-feedback/` and setting `NOVA_UNINSTALL_FEEDBACK_URL`
+  before building the release; builds without it still uninstall normally and
+  show a local warning.
 - Not every background worker uses `catch_unwind`; panics are reported and
   affected surfaces fail gracefully (see `docs/QUALITY_GATES.md`).
 
@@ -133,6 +146,8 @@ performance/accessibility/security sign-off.
 Release assets are built and signed by the release workflow and verified with
 `SHA256SUMS.txt`:
 
+- `NovaSetup.exe` (custom installer/uninstaller with user environment,
+  workspace, context-menu, and uninstall-feedback configuration)
 - `Nova-<version>-x64-perUser.msi`
 - `Nova-<version>-x64-perMachine.msi`
 - `Nova-<version>-x64-portable.zip`

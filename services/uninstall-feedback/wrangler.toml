@@ -1,0 +1,14 @@
+name = "nova-uninstall-feedback"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+GITHUB_REPO = "GmosNM/Nova---Editor"
+# Optional comma-separated labels that already exist in the repository.
+ISSUE_LABELS = ""
+
+# Deploy-time secrets (set with `wrangler secret put`, never commit):
+#   GITHUB_TOKEN  Fine-grained PAT with Issues: read and write on GITHUB_REPO.
+# Optional variable:
+#   ALLOWED_ORIGIN  Restrict browser-origin calls; the desktop uninstaller sends
+#                   no Origin header and is unaffected.

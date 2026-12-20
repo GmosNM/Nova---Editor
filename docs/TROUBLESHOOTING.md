@@ -190,10 +190,18 @@ For tasks after trust:
 
 ## Updates fail or an update rolled back
 
-- Automatic checks are off by default; trigger a manual check in Settings >
-  Release or `Nova update check <manifest-url> --trusted-keys <file> --channel stable|beta`.
-- Verify the manifest URL is HTTPS, the channel matches, the version is newer,
-  and the trusted public key matches the manifest signer. Wrong channel,
+- Automatic checks run at startup and every 6 hours by default and can be
+  disabled in Settings > Updates. Trigger a manual check in Settings > Release
+  or use
+  `Nova update check <manifest-url> --trusted-keys <file> --channel stable|beta`
+  for a custom signed manifest.
+- By default Nova uses GitHub Releases (`GmosNM/Nova---Editor`). Check that
+  `api.github.com` and `github.com` are reachable, the release has a matching
+  `Nova-<version>-x64.exe` and `SHA256SUMS.txt`, and the selected channel
+  matches the release type (stable prefers stable releases and falls back to
+  prereleases only while no stable release exists; beta accepts both).
+- Verify a custom manifest URL is HTTPS, the channel matches, the version is
+  newer, and the trusted public key matches the manifest signer. Wrong channel,
   tampered package digest, wrong size, or untrusted keys are rejected before
   staging.
 - A staged build that fails its startup health check triggers automatic
@@ -202,6 +210,23 @@ For tasks after trust:
 - If manual recovery is needed, reinstall the previous signed installer or
   replace the executable from a verified portable ZIP while Nova is closed;
   preserve `config.json`/`session.json` for reference.
+
+## Custom setup or uninstaller issues
+
+- **Uninstall feedback could not be submitted:** the build was made without
+  `NOVA_UNINSTALL_FEEDBACK_URL`, the relay is unreachable, or the relay's
+  GitHub token lacks Issues write access. Uninstall continues regardless; see
+  `services/uninstall-feedback/README.md`.
+- **Uninstall cannot remove `Nova.exe`:** close all running Nova windows and
+  click **Retry**. The uninstaller keeps its registry metadata until the
+  executable is removed so a retry can finish cleanup.
+- **`Nova.exe` / `nova` not found in a terminal after setup:** open a new
+  terminal so it inherits the updated user environment, or confirm the install
+  folder is present in your user `Path`. Setup writes `NOVA_HOME`,
+  `NOVA_DATA_DIR`, optional `NOVA_WORKSPACE`, and any extra `KEY=VALUE` lines
+  to your user environment.
+- **Right-click "Open with Nova" missing:** rerun `NovaSetup.exe` with the
+  context-menu option enabled, or run `Nova.exe --register-shell`.
 - Corporate proxies/firewalls may block `curl` HTTPS requests; configure the
   system proxy/environment so `curl` can reach the update host.
 

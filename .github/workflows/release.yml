@@ -44,6 +44,7 @@ env:
   RUST_BACKTRACE: "1"
   RUSTFLAGS: "-C remap-path-prefix=${{ github.workspace }}=/src/Nova"
   NOVA_UPDATE_MANIFEST_URL: ${{ vars.NOVA_UPDATE_MANIFEST_URL }}
+  NOVA_UNINSTALL_FEEDBACK_URL: ${{ vars.NOVA_UNINSTALL_FEEDBACK_URL }}
 
 jobs:
   release:
@@ -99,7 +100,7 @@ jobs:
             "",
             $releaseNotes,
             "",
-            "Assets include SHA256SUMS.txt, a CycloneDX SBOM, a dependency inventory, and signed update manifests."
+            "Assets include SHA256SUMS.txt, NovaSetup.exe (custom installer/uninstaller), a CycloneDX SBOM, a dependency inventory, and signed update manifests."
           )
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -181,6 +182,14 @@ jobs:
             -Version "${{ steps.meta.outputs.version }}" `
             -OutputDir dist
 
+      - name: Build custom installer/uninstaller
+        shell: pwsh
+        run: |
+          ./scripts/build-setup.ps1 `
+            -ExePath target/release/Nova.exe `
+            -Version "${{ steps.meta.outputs.version }}" `
+            -OutputDir dist
+
       - name: Install WiX Toolset
         shell: pwsh
         run: |
@@ -206,7 +215,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/sign-release.ps1 `
-            -Path "target\release\Nova.exe", "dist\Nova-${{ steps.meta.outputs.version }}-x64.exe" `
+            -Path "target\release\Nova.exe", "dist\Nova-${{ steps.meta.outputs.version }}-x64.exe", "dist\NovaSetup.exe" `
             -VerifyOnly
 
       - name: Export SBOM and dependency inventory

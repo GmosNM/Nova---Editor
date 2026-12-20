@@ -38,11 +38,11 @@ deliberately launches. The model assumes:
 | Project task -> shell | Task definitions and run configurations | Trust gate plus optional `tasks.allowed_commands` allowlist |
 | Extension -> host | WASM bytes, manifests, and extension API calls | Fresh `wasmi` instance, capability checks, fuel, memory, I/O, timeout, path confinement |
 | Extension -> network | Manifest network hosts | Host allowlist and trusted-workspace requirement |
-| Remote update -> disk | Manifest and executable over HTTPS | Ed25519 signature, trusted key, HTTPS, size and SHA-256 checks, staging and rollback |
+| Remote update -> disk | Release metadata, checksums, and executable over HTTPS | GitHub Releases API plus `SHA256SUMS.txt`/asset digest cross-check (default), or Ed25519 signature and trusted key (custom manifest); HTTPS, size and SHA-256 checks, staging and rollback |
 | Claude/AI CLI output -> editor | CLI stdout/stderr and generated content | Explicit user commands, trust gate for edits/commands, no stored provider credentials |
 | Marketplace -> installer | Downloaded `.nova` package | HTTPS host allowlist, Ed25519 signature policy, workspace trust review |
 | File path -> file system | Workspace paths and user input | Canonicalization, workspace confinement for extensions, long-path support, atomic saves |
-| Process -> external services | Crash report upload and update fetch | Secure defaults, opt-in upload, HTTPS-only endpoints, explicit push confirmation |
+| Process -> external services | Crash report upload, update fetch, and uninstall feedback | Opt-in crash upload, HTTPS-only endpoints, explicit push confirmation; uninstall feedback is user-initiated and shown in the uninstaller; relay holds the GitHub token server-side |
 
 ## Threats and mitigations
 
@@ -104,14 +104,35 @@ untrusted signer.
 
 An attacker could serve a forged manifest or downgraded/replayed executable.
 
-- Update manifests require HTTPS and Ed25519 signatures from configured
+- The default GitHub Releases path requires HTTPS to `api.github.com` and
+  `github.com`, selects a release from `GmosNM/Nova---Editor`, checks the
+  version against the configured channel, downloads `SHA256SUMS.txt` and the
+  matching `Nova-<version>-x64.exe`, and verifies the package size and SHA-256
+  (cross-checking the GitHub asset digest when present) before staging. It
+  trusts GitHub repository control and TLS for the release metadata; compromise
+  of the GitHub repository/account could publish a malicious update, as with
+  any GitHub-hosted release channel.
+- Custom update manifests require HTTPS and Ed25519 signatures from configured
   trusted keys.
 - Channel, version, package size, and SHA-256 are verified before staging.
 - The previous executable is kept; the staged executable is started with a
   startup health check and rolled back if it fails.
-- Automatic checks are off by default; manual checks require user action.
+- Automatic checks run at startup and every 6 hours by default and can be
+  disabled in Settings; manual checks remain available.
 - Update signing and Authenticode secrets are supplied only by CI secrets and
   temporary runner files are removed in an `always()` cleanup step.
+
+### Uninstall feedback abuse or privacy leak
+
+The custom uninstaller sends free-form feedback to a public GitHub issue.
+
+- The in-app UI states that the reason and details are submitted to the GitHub
+  issue tracker; submission is user-initiated and best-effort.
+- The feedback relay validates size, JSON shape, and HTTPS upstream calls and
+  holds the GitHub token server-side; no token is embedded in Nova.
+- Operators should rate-limit the relay to limit spam and users should avoid
+  including sensitive data in the optional details field.
+- Builds without `NOVA_UNINSTALL_FEEDBACK_URL` do not transmit feedback.
 
 ### Secret disclosure through logs, diagnostics, or crash reports
 
@@ -161,7 +182,10 @@ Reviewed before 1.0:
 - Extension signing defaults to rejecting untrusted signers and unsigned
   packages.
 - Network access from extensions requires an explicit allowlist.
-- Update auto-check and crash upload default to off.
+- Automatic GitHub Releases update checks are enabled by default and can be
+  disabled; crash upload defaults to off.
+- Uninstall feedback is sent only when the user clicks Uninstall and only when
+  a feedback relay URL was configured at build time.
 - Shell integration is per-user and opt-out via `--unregister-shell` or
   Settings.
 - No provider API keys are stored by Nova; AI calls use user-installed CLIs.

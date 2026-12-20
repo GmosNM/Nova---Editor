@@ -2,7 +2,7 @@
 param(
     [string]$Directory = "",
     [string]$OutputFile = "",
-    [string[]]$Pattern = @("Nova-*", "update-*.json")
+    [string[]]$Pattern = @("Nova-*", "NovaSetup.exe", "update-*.json")
 )
 
 $ErrorActionPreference = "Stop"
