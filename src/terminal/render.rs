@@ -882,7 +882,7 @@ pub(super) fn show_pty_session(
                                             };
                                             let item = ui.add(
                                                 egui::Button::selectable(index == selected, text)
-                                                    .sense(egui::Sense::CLICK),
+                                                    .sense(egui::Sense::click()),
                                             );
                                             if index == selected {
                                                 ui.scroll_to_rect(

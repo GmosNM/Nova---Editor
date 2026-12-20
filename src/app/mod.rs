@@ -28,6 +28,8 @@ mod view;
 #[cfg(test)]
 mod benchmarks;
 #[cfg(test)]
+mod soak_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -44,6 +46,7 @@ mod task_center_tests;
 mod workspace_tests;
 
 mod outline;
+mod release;
 mod tab_actions;
 mod workspace_search;
 mod workspace_ui;
@@ -81,8 +84,8 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver},
     },
     time::{Duration, Instant},
@@ -380,9 +383,40 @@ pub(crate) fn palette_with_extension_theme(
         let mut palette = palette_for(contributed.base);
         apply_palette_overrides(&mut palette, &contributed.colors);
         apply_palette_overrides(&mut palette, overrides);
+        apply_color_blind_diagnostics(&mut palette, contributed.base, ui.color_blind_palette);
         return palette;
     }
-    palette_with_overrides(theme, overrides)
+    let mut palette = palette_with_overrides(theme, overrides);
+    apply_color_blind_diagnostics(&mut palette, theme, ui.color_blind_palette);
+    palette
+}
+
+pub(crate) fn apply_color_blind_diagnostics(
+    palette: &mut Palette,
+    theme: ThemeChoice,
+    mode: settings::ColorBlindMode,
+) {
+    if mode == settings::ColorBlindMode::Standard {
+        return;
+    }
+    let dark = !matches!(theme, ThemeChoice::Light);
+    let (error, warning) = match (mode, dark) {
+        (settings::ColorBlindMode::Deuteranopia | settings::ColorBlindMode::Protanopia, true) => {
+            (Color32::from_rgb(255, 122, 69), Color32::from_rgb(86, 180, 233))
+        }
+        (settings::ColorBlindMode::Deuteranopia | settings::ColorBlindMode::Protanopia, false) => {
+            (Color32::from_rgb(179, 71, 0), Color32::from_rgb(0, 114, 178))
+        }
+        (settings::ColorBlindMode::Tritanopia, true) => {
+            (Color32::from_rgb(255, 105, 180), Color32::from_rgb(255, 217, 102))
+        }
+        (settings::ColorBlindMode::Tritanopia, false) => {
+            (Color32::from_rgb(166, 38, 110), Color32::from_rgb(138, 98, 0))
+        }
+        (settings::ColorBlindMode::Standard, _) => (palette.error, palette.warning),
+    };
+    palette.error = error;
+    palette.warning = warning;
 }
 
 fn effective_theme_choice(
@@ -587,6 +621,12 @@ struct EditorApp {
     extension_lint_key: Option<String>,
     extension_revision_seen: u64,
     settings_preview_palette_active: bool,
+    update_health_pending: bool,
+    update_check_rx: Option<Receiver<Result<crate::platform::updater::UpdateManifest, String>>>,
+    release_status: String,
+    live_announcement: String,
+    live_announcement_serial: u64,
+    announced_diagnostics: Option<(usize, usize, usize, usize)>,
 }
 
 impl Deref for EditorApp {
@@ -684,7 +724,8 @@ impl EditorApp {
         );
         drop(active_manifests);
         let task_state = task_runner::TaskCenterState::new(config_dir.as_deref());
-        Self {
+        let auto_check_updates = config.updates.auto_check;
+        let mut app = Self {
             tabs: TabManager::new(Document::new(file, content, status)),
             workspace: Workspace::default(),
             explorer: ExplorerState::default(),
@@ -832,7 +873,17 @@ impl EditorApp {
             extension_lint_key: None,
             extension_revision_seen: 0,
             settings_preview_palette_active: false,
+            update_health_pending: false,
+            update_check_rx: None,
+            release_status: String::new(),
+            live_announcement: String::new(),
+            live_announcement_serial: 0,
+            announced_diagnostics: None,
+        };
+        if auto_check_updates {
+            app.start_update_check_from_config();
         }
+        app
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -1637,10 +1688,39 @@ fn workspace_relative_label(roots: &[PathBuf], path: &Path) -> String {
     path.display().to_string()
 }
 
-pub(crate) fn run() -> eframe::Result {
+static STARTUP_TIMER: OnceLock<Instant> = OnceLock::new();
+static STARTUP_REPORTED: AtomicBool = AtomicBool::new(false);
+
+fn report_startup_once() {
+    let Some(started) = STARTUP_TIMER.get() else {
+        return;
+    };
+    if STARTUP_REPORTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    crate::platform::logging::log_fields(
+        "info",
+        "startup",
+        "first frame ready",
+        &[("elapsed_ms", &format!("{elapsed_ms:.1}"))],
+    );
+}
+
+pub(crate) fn run(launch: crate::platform::cli::LaunchRequest) -> eframe::Result {
+    let _ = STARTUP_TIMER.set(Instant::now());
     install_panic_reporter();
-    let startup_path = env::args().nth(1).map(PathBuf::from);
-    let restore_on_startup = startup_path.is_none();
+    let startup_target = launch.targets.first().cloned();
+    let startup_path = startup_target.as_ref().map(|target| match target {
+        crate::platform::cli::OpenTarget::Path(path) => path.clone(),
+        crate::platform::cli::OpenTarget::Goto { path, .. } => path.clone(),
+    });
+    let startup_goto = match startup_target {
+        Some(crate::platform::cli::OpenTarget::Goto { line, column, .. }) => Some((line, column)),
+        _ => None,
+    };
+    let extra_targets = launch.targets.iter().skip(1).cloned().collect::<Vec<_>>();
+    let restore_on_startup = launch.targets.is_empty();
     let (config_dir, config, config_error) = match app_data_directory() {
         Ok(directory) => match load_editor_config(&directory) {
             Ok(config) => (Some(directory), config, None),
@@ -1652,6 +1732,32 @@ pub(crate) fn run() -> eframe::Result {
         },
         Err(error) => (None, EditorConfig::default(), Some(error.to_string())),
     };
+    if let Some(directory) = &config_dir {
+        crate::platform::logging::update_rotation(
+            config.diagnostics.log_max_kb as u64 * 1024,
+            config.diagnostics.log_keep_files as usize,
+        );
+        let endpoint = config.diagnostics.upload_endpoint.trim();
+        crate::platform::crash::configure(
+            directory,
+            config.diagnostics.local_crash_dumps,
+            config.diagnostics.upload_opt_in,
+            (!endpoint.is_empty()).then_some(endpoint),
+        );
+        if config.diagnostics.upload_opt_in {
+            let upload_dir = directory.clone();
+            let endpoint = endpoint.to_owned();
+            std::thread::spawn(move || {
+                crate::platform::crash::upload_pending(
+                    &upload_dir,
+                    true,
+                    (!endpoint.is_empty()).then_some(endpoint.as_str()),
+                );
+            });
+        }
+    }
+    let initial_ui_scale = config.ui.ui_scale.clamp(0.75, 2.0);
+    let initial_locale = config.ui.locale.clone();
     let (file, content, status, workspace_path) = match startup_path {
         Some(path) if path.is_dir() || workspace::is_workspace_file(&path) => (
             None,
@@ -1732,6 +1838,8 @@ pub(crate) fn run() -> eframe::Result {
         "Nova",
         options,
         Box::new(move |creation_context| {
+            creation_context.egui_ctx.set_zoom_factor(initial_ui_scale);
+            crate::i18n::configure(&initial_locale, config_dir.as_deref());
             let palette = initial_palette;
             let mut visuals = match initial_theme {
                 ThemeChoice::Dark | ThemeChoice::HighContrast => egui::Visuals::dark(),
@@ -1785,12 +1893,28 @@ pub(crate) fn run() -> eframe::Result {
                 config,
                 config_dir,
             );
+            app.update_health_pending = true;
             if let Some(path) = app.file.clone()
                 && let Ok(bytes) = fs::read(&path)
             {
                 let (_, encoding) = tabs::decode_bytes(&bytes);
                 app.encoding = encoding;
                 app.refresh_disk_stamp();
+            }
+            if let Some((line, column)) = startup_goto
+                && app.file.is_some()
+            {
+                app.row = line
+                    .saturating_sub(1)
+                    .min(app.lines.len().saturating_sub(1));
+                app.col = column.saturating_sub(1);
+                app.selection_anchor = None;
+                app.clamp_cursor();
+                app.cursor_follow_pending = true;
+                app.status = format!(
+                    "Opened {}:{line}:{column}",
+                    app.file.as_ref().map(|path| path.display().to_string()).unwrap_or_default()
+                );
             }
             app.welcome_open = !app.config.onboarding_complete;
             let font_error = configure_windows_fonts(
@@ -1828,6 +1952,9 @@ pub(crate) fn run() -> eframe::Result {
             } else if restore_on_startup {
             app.restore_session();
                 app.detect_crash_recovery();
+            }
+            for target in extra_targets {
+                app.open_launch_target(target);
             }
             if app.workspace.root().is_some()
                 && !app.workspace_trusted()

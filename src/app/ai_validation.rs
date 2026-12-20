@@ -1309,6 +1309,14 @@ impl EditorApp {
         let Some(plan) = self.ai_chat.run.plan.take() else {
             return;
         };
+        if !self.config.tasks.allows_command(&plan.display) {
+            self.ai_chat.run.plan = None;
+            self.ai_run_message(format!(
+                "Command '{}' is not allowed by tasks.allowed_commands",
+                plan.display
+            ));
+            return;
+        }
         self.ai_chat.run.command_display = plan.display.clone();
         let command = plan.display.clone();
         self.ai_log_action("run-command", &command, "approved", "started");

@@ -16,7 +16,19 @@ impl<T: Send + 'static> SearchJob<T> {
         let worker_cancel = Arc::clone(&cancel);
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(work(&worker_cancel));
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                work(&worker_cancel)
+            })) {
+                Ok(result) => result,
+                Err(_) => {
+                    crate::platform::logging::error(
+                        "worker",
+                        "background search worker panicked and was isolated",
+                    );
+                    Err("Background worker failed unexpectedly".into())
+                }
+            };
+            let _ = sender.send(result);
         });
         Self { receiver, cancel }
     }
@@ -563,5 +575,26 @@ impl EditorApp {
             self.find_files_job = None;
             self.replace_files_job = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod worker_boundary_tests {
+    use super::SearchJob;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn panicking_worker_degrades_to_error_result() {
+        let job: SearchJob<()> = SearchJob::spawn(|_| panic!("simulated worker failure"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            if let Some(result) = job.poll() {
+                break result;
+            }
+            assert!(Instant::now() < deadline, "worker result never arrived");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let message = result.expect_err("panic must become a recoverable error");
+        assert!(message.contains("Background worker failed"));
     }
 }

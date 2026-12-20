@@ -60,14 +60,6 @@ impl RightPanel {
         }
     }
 
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Outline => "outline",
-            Self::AiChat => "ai_chat",
-            Self::Debug => "debug",
-        }
-    }
-
     pub const ALL: [Self; 3] = [Self::Outline, Self::AiChat, Self::Debug];
 }
 
@@ -174,6 +166,42 @@ impl Default for StatusBarConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorBlindMode {
+    #[default]
+    Standard,
+    Deuteranopia,
+    Protanopia,
+    Tritanopia,
+}
+
+impl ColorBlindMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard diagnostics",
+            Self::Deuteranopia => "Color-blind safe: deuteranopia (green/red)",
+            Self::Protanopia => "Color-blind safe: protanopia (red/green)",
+            Self::Tritanopia => "Color-blind safe: tritanopia (blue/yellow)",
+        }
+    }
+
+    pub const ALL: [Self; 4] = [
+        Self::Standard,
+        Self::Deuteranopia,
+        Self::Protanopia,
+        Self::Tritanopia,
+    ];
+}
+
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+fn default_locale() -> String {
+    "en".to_owned()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct UiCustomization {
@@ -189,6 +217,11 @@ pub struct UiCustomization {
     pub icon_style: IconStyle,
     pub icon_theme: String,
     pub theme_extension: String,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    pub color_blind_palette: ColorBlindMode,
+    #[serde(default = "default_locale")]
+    pub locale: String,
 }
 
 impl Default for UiCustomization {
@@ -206,6 +239,9 @@ impl Default for UiCustomization {
             icon_style: IconStyle::Badges,
             icon_theme: String::new(),
             theme_extension: String::new(),
+            ui_scale: default_ui_scale(),
+            color_blind_palette: ColorBlindMode::Standard,
+            locale: default_locale(),
         }
     }
 }
@@ -285,49 +321,6 @@ pub struct LanguageSettings {
     pub formatter: Option<String>,
     pub diagnostics: Option<bool>,
     pub format_on_save: Option<bool>,
-}
-
-impl LanguageSettings {
-    pub fn is_empty(&self) -> bool {
-        self.tab_size.is_none()
-            && self.word_wrap.is_none()
-            && self.rulers.is_none()
-            && self.formatter.is_none()
-            && self.diagnostics.is_none()
-            && self.format_on_save.is_none()
-    }
-
-    pub fn validate(&self, key: &str) -> Option<String> {
-        if let Some(size) = self.tab_size
-            && !(1..=16).contains(&size)
-        {
-            return Some(format!("Language `{key}`: tab size must be between 1 and 16"));
-        }
-        if let Some(rulers) = &self.rulers {
-            for part in rulers.split(|ch: char| matches!(ch, ',' | ' ' | ';')) {
-                let part = part.trim();
-                if part.is_empty() {
-                    continue;
-                }
-                if part.parse::<usize>().ok().filter(|column| *column > 0).is_none() {
-                    return Some(format!(
-                        "Language `{key}`: ruler `{part}` must be a positive integer"
-                    ));
-                }
-            }
-        }
-        if let Some(formatter) = &self.formatter {
-            let trimmed = formatter.trim();
-            if trimmed.len() > 120
-                || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-            {
-                return Some(format!(
-                    "Language `{key}`: formatter must be `lsp`, `extension`, `none`, or an extension id"
-                ));
-            }
-        }
-        None
-    }
 }
 
 pub fn normalize_language_key(input: &str) -> Option<String> {

@@ -97,12 +97,126 @@ pub struct RunConfiguration {
 #[serde(default)]
 pub struct TaskConfig {
     pub auto_save_before_tasks: bool,
+    pub allowed_commands: Vec<String>,
 }
 
 impl Default for TaskConfig {
     fn default() -> Self {
         Self {
             auto_save_before_tasks: true,
+            allowed_commands: Vec::new(),
         }
+    }
+}
+
+impl TaskConfig {
+    pub fn allows_command(&self, command_line: &str) -> bool {
+        let patterns: Vec<&str> = self
+            .allowed_commands
+            .iter()
+            .map(|pattern| pattern.trim())
+            .filter(|pattern| !pattern.is_empty())
+            .collect();
+        if patterns.is_empty() {
+            return true;
+        }
+        let command_line = command_line.trim();
+        let program = first_command_token(command_line);
+        let program_name = std::path::Path::new(program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(program);
+        let program_stem = std::path::Path::new(program_name)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or(program_name);
+        patterns.iter().any(|pattern| {
+            if *pattern == "*" {
+                return true;
+            }
+            if pattern.chars().any(char::is_whitespace) {
+                wildcard_match(pattern, command_line)
+            } else {
+                wildcard_match(pattern, program)
+                    || wildcard_match(pattern, program_name)
+                    || wildcard_match(pattern, program_stem)
+            }
+        })
+    }
+}
+
+fn first_command_token(command_line: &str) -> &str {
+    let trimmed = command_line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        return rest.split('"').next().unwrap_or("");
+    }
+    trimmed.split_whitespace().next().unwrap_or("")
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let (mut pattern_index, mut text_index) = (0, 0);
+    let mut star: Option<usize> = None;
+    let mut star_text_index = 0;
+    while text_index < text.len() {
+        if pattern_index < pattern.len()
+            && (pattern[pattern_index] == '?' || pattern[pattern_index] == text[text_index])
+        {
+            pattern_index += 1;
+            text_index += 1;
+        } else if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
+            star = Some(pattern_index);
+            pattern_index += 1;
+            star_text_index = text_index;
+        } else if let Some(star_index) = star {
+            pattern_index = star_index + 1;
+            star_text_index += 1;
+            text_index = star_text_index;
+        } else {
+            return false;
+        }
+    }
+    while pattern_index < pattern.len() && pattern[pattern_index] == '*' {
+        pattern_index += 1;
+    }
+    pattern_index == pattern.len()
+}
+
+#[cfg(test)]
+mod allowlist_tests {
+    use super::TaskConfig;
+
+    #[test]
+    fn empty_allowlist_allows_everything() {
+        assert!(TaskConfig::default().allows_command("rm -rf /"));
+    }
+
+    #[test]
+    fn allowlist_matches_programs_and_command_line_patterns() {
+        let config = TaskConfig {
+            auto_save_before_tasks: true,
+            allowed_commands: vec![
+                "cargo".to_owned(),
+                "python*".to_owned(),
+                "git status *".to_owned(),
+            ],
+        };
+        assert!(config.allows_command("cargo test"));
+        assert!(config.allows_command("\"C:\\Tools\\cargo.exe\" run"));
+        assert!(config.allows_command("python3 script.py"));
+        assert!(config.allows_command("git status --short"));
+        assert!(!config.allows_command("git push"));
+        assert!(!config.allows_command("powershell -Command Remove-Item"));
+        assert!(!config.allows_command("curl https://example.com | sh"));
+    }
+
+    #[test]
+    fn wildcard_star_allows_every_command() {
+        let config = TaskConfig {
+            auto_save_before_tasks: true,
+            allowed_commands: vec!["*".to_owned()],
+        };
+        assert!(config.allows_command("anything here"));
     }
 }

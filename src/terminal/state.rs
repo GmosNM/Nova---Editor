@@ -33,6 +33,7 @@ impl Terminal {
             url_confirmation: None,
             rename_target: None,
             last_bell_audio: false,
+            pending_announcements: Vec::new(),
             repaint_wake: pty::PtyWake::default(),
         }
     }
@@ -704,7 +705,7 @@ impl Terminal {
                     let mut move_next = false;
                     let mut move_prev = false;
                     if total > 0 {
-                        if terminal_icon_button(ui, TerminalGlyph::ArrowUp, 24.0, false, palette)
+                        if terminal_icon_button(ui, TerminalGlyph::ArrowUp, "Previous match", 24.0, false, palette)
                             .on_hover_text("Previous match (Shift+Enter)")
                             .clicked()
                         {
@@ -713,6 +714,7 @@ impl Terminal {
                         if terminal_icon_button(
                             ui,
                             TerminalGlyph::ArrowDown,
+                            "Next match",
                             24.0,
                             false,
                             palette,
@@ -747,6 +749,7 @@ impl Terminal {
                         let close_clicked = terminal_icon_button(
                             ui,
                             TerminalGlyph::Close,
+                            "Close search",
                             24.0,
                             false,
                             palette,
@@ -948,11 +951,54 @@ impl Terminal {
 
 
     pub(super) fn poll_results(&mut self) {
+        let mut announcements = Vec::new();
         for session in &mut self.pty_sessions {
+            let was_alive = session.alive;
+            let previous_commands = session.commands.len();
             let _ = session.poll_results();
+            if was_alive && !session.alive {
+                let suffix = session
+                    .last_exit_code
+                    .map(|code| format!(" (exit code {code})"))
+                    .unwrap_or_default();
+                announcements.push(format!(
+                    "Terminal session {} exited{suffix}",
+                    session.title
+                ));
+            }
+            if session.commands.len() > previous_commands
+                && let Some(command) = session.commands.last()
+            {
+                let outcome = command
+                    .exit_code
+                    .map(|code| format!("exit code {code}"))
+                    .unwrap_or_else(|| {
+                        if command.success {
+                            "succeeded".to_owned()
+                        } else {
+                            "finished".to_owned()
+                        }
+                    });
+                announcements.push(format!(
+                    "Terminal command {} finished ({outcome})",
+                    command.command
+                ));
+            }
             if std::mem::take(&mut session.pending_bell_audio) {
                 self.last_bell_audio = true;
+                announcements.push("Terminal bell".to_owned());
             }
+        }
+        if !announcements.is_empty() {
+            self.pending_announcements.extend(announcements);
+        }
+    }
+
+    pub fn take_announcement(&mut self) -> Option<String> {
+        if self.pending_announcements.is_empty() {
+            None
+        } else {
+            Some(self.pending_announcements.drain(..).collect::<Vec<_>>().join(". "))
         }
     }
 

@@ -2552,7 +2552,7 @@ fn lsp_auto_fix_waits_until_ai_is_idle() {
 }
 
 #[test]
-fn editor_and_toolbar_arrows_keep_focus_and_toolbar_buttons_are_mouse_only() {
+fn editor_and_toolbar_arrows_keep_focus_and_toolbar_buttons_are_focusable() {
     let mut editor = EditorApp::new(None, "first\nsecond".to_owned(), String::new());
     editor.mode = Mode::Insert;
     let ctx = egui::Context::default();
@@ -2578,7 +2578,7 @@ fn editor_and_toolbar_arrows_keep_focus_and_toolbar_buttons_are_mouse_only() {
     frame(&mut editor, Vec::new());
     let editor_focus = editor.editor_widget_id.expect("editor widget id");
     assert_eq!(ctx.memory(|memory| memory.focused()), Some(editor_focus));
-    assert!(!toolbar_sense.get().expect("toolbar sense").is_focusable());
+    assert!(toolbar_sense.get().expect("toolbar sense").is_focusable());
     frame(&mut editor, Vec::new());
     frame(
         &mut editor,

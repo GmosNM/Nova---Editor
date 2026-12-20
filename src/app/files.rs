@@ -212,6 +212,36 @@ impl EditorApp {
         self.open_path_inner(path, false);
     }
 
+    pub(super) fn process_forwarded_launches(&mut self) {
+        for request in crate::platform::instance::take_pending() {
+            if request.targets.is_empty() {
+                self.status = "Nova is already running".to_owned();
+            }
+            for target in request.targets {
+                self.open_launch_target(target);
+            }
+        }
+    }
+
+    pub(super) fn open_launch_target(&mut self, target: crate::platform::cli::OpenTarget) {
+        match target {
+            crate::platform::cli::OpenTarget::Path(path) => {
+                if path.is_dir() || workspace::is_workspace_file(&path) {
+                    self.open_workspace_path(path);
+                } else {
+                    self.open_path(path);
+                }
+            }
+            crate::platform::cli::OpenTarget::Goto { path, line, column } => {
+                self.handle_terminal_open_request(TerminalOpenRequest::File {
+                    path,
+                    line: Some(line),
+                    col: Some(column),
+                });
+            }
+        }
+    }
+
     pub(super) fn open_path_with_preview(&mut self, path: PathBuf, preview: bool) {
         self.open_path_inner(path, preview);
     }
@@ -229,7 +259,8 @@ impl EditorApp {
                 if let Some(path) = self.file.clone() {
                     self.status = format!("Opened {}", path.display());
                     if !preview {
-                        remember_recent(&mut self.recent_files, path);
+                        remember_recent(&mut self.recent_files, path.clone());
+                        crate::platform::shell::add_to_recent_docs(&path);
                     }
                     if self.workspace.root().is_none() {
                         self.sync_terminal_working_directory();

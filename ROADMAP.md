@@ -1,6 +1,14 @@
 # Nova Roadmap to 1.0
 
-Nova is currently **0.1.0**: a fast, local-first Windows editor with a solid foundation. The 1.0 goal is a mature, dependable daily-driver editor that competes with established editors on editing quality, language intelligence, Git, terminal workflows, debugging, AI assistance, extensibility, performance, and polish.
+Nova is currently on the **1.0.0 development line**: the 0.2–0.9 feature
+work and the 0.10 platform, distribution, accessibility, security, and
+reliability work are implemented. Publishing a tagged 1.0 release still
+requires the release signing secrets, clean-machine installer/updater
+verification, and final soak/sign-off described in
+[docs/RELEASE.md](docs/RELEASE.md) and [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md).
+The 1.0 goal is a mature, dependable daily-driver editor that competes with
+established editors on editing quality, language intelligence, Git, terminal
+workflows, debugging, AI assistance, extensibility, performance, and polish.
 
 The roadmap is organized by release theme. Releases are sequential in intent, but workstreams may overlap. Every release must meet the quality gates below before it ships.
 
@@ -13,9 +21,9 @@ The roadmap is organized by release theme. Releases are sequential in intent, bu
 - **Boring reliability:** a smaller feature that never loses data beats a flashy feature that occasionally does.
 - **Measurable quality:** each milestone has exit criteria, tests, performance budgets, and documentation.
 
-## Current baseline: 0.1.0
+## Baseline: 0.1.0
 
-Already present in the 0.1 foundation:
+The 0.1 foundation included:
 
 - Native Windows desktop app in Rust using `eframe`/`egui`.
 - Tabs, split view, multi-cursor editing, line operations, undo/redo, autosave, configurable shortcuts, themes, and font sizing.
@@ -289,6 +297,8 @@ Already present in the 0.1 foundation:
 
 **Goal:** evolve the existing AI chat foundation into a deeply integrated, transparent, and safe assistant.
 
+**Status:** core AI platform implemented (reviewed multi-file edits, context attachments, threads, provider CLIs/HTTP, cancellation/timeouts, patch conflict checks, validation/run loops, terminal risk confirmation, workspace trust gating). See README and `src/ai/` for current capabilities.
+
 ### Context and conversation
 
 - Workspace indexing with embeddings/BM25 hybrid retrieval, respect for ignore files and size budgets, and visible index status.
@@ -325,6 +335,8 @@ Already present in the 0.1 foundation:
 
 **Goal:** make Nova extensible without compromising stability or security.
 
+**Status:** extension platform implemented: WASM-sandboxed extensions with capabilities and limits, signed packages, marketplace catalog/download, declarative contributions (commands, keybindings, menus, themes, languages, grammars, settings, snippets, templates, status items), UI/title-bar/layout customization, and extension CLI; see [docs/EXTENSION_API.md](docs/EXTENSION_API.md).
+
 ### Extension platform
 
 - Sandboxed extension host (WASM-first) with capability-based permissions and resource limits.
@@ -358,6 +370,19 @@ Already present in the 0.1 foundation:
 
 **Goal:** close the gap between "feature-rich" and "trustworthy 1.0 software."
 
+**Status:** implemented in the 1.0.0 development line: signed per-user and
+per-machine MSI packaging, portable ZIP, stable/beta signed updater with
+rollback and manual checks, shell integration/jump list/Open with Nova, CLI
+and single-instance forwarding, crash reporter/diagnostics/logging,
+accessibility and localization controls, startup/typing benchmarks, worker
+threads with cancellation, multi-hour soak suite, file-system hardening,
+workspace trust/allowlists, extension and update signature verification,
+SBOM/dependency audit, and CI/release workflows. See `docs/` for audit notes;
+partial RTL UI mirroring is implemented for the main shell chrome and Settings
+navigation, while code, terminal output, Markdown preview, custom-painted
+tree/list rows, and most standalone dialogs stay left-to-right and egui lacks
+bidirectional text shaping (see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)).
+
 ### Platform and distribution
 
 - Signed Windows installer (MSI or MSIX) with per-user and all-users options, clean uninstall, and file associations.
@@ -390,7 +415,7 @@ Already present in the 0.1 foundation:
 
 ### Security
 
-- Workspace trust enforcement across tasks, terminal auto-runs, debug adapters, and extensions.
+- Workspace trust enforcement across tasks, debug adapters, and extensions; terminal auto-runs are **N/A** in 1.0 because Nova has no project-file/startup auto-run hook and terminal sessions are user-initiated (see [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)).
 - Command execution allowlists/confirmations and environment-variable redaction in logs.
 - Update signature verification and extension signature verification.
 - Dependency audit process and security policy/SECURITY.md.
@@ -407,6 +432,11 @@ Already present in the 0.1 foundation:
 ---
 
 ## 1.0.0-rc and 1.0.0 — Stable release
+
+**Status:** `Cargo.toml` is set to `1.0.0`. Release workflows and local release
+tooling are ready; final rc/stable work is the checklist below (tagged build
+with signing secrets, clean-machine install/upgrade/uninstall runs, updater
+rollback test, soak/sign-off, and release notes).
 
 ### 1.0.0-rc
 

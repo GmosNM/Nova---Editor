@@ -4,17 +4,19 @@ use crate::ai::assist::{
     command_suggestion_prompt, inline_action_prompt, parse_command_suggestion, sanitize_completion,
 };
 use crate::ai::context::{
-    ContextAttachment, ContextKind, DiagnosticItem, attachment_for_diagnostics,
+    ContextAttachment, DiagnosticItem, attachment_for_diagnostics,
     attachment_for_file, attachment_for_folder, attachment_for_git_diff_filtered,
     attachment_for_symbol_checked, attachment_for_terminal_selection,
     attachment_for_test_failures,
 };
-use crate::ai::patch::{AiApplyHistory, FilePatchProposal, apply_proposal_set};
+use crate::ai::patch::AiApplyHistory;
+#[cfg(test)]
+use crate::ai::patch::FilePatchProposal;
 use crate::ai::provider::{CancelFlag, ProviderRequest, ProviderResponse, complete};
 use crate::ai::safety::{AuditEntry, CommandRisk, CommandSuggestion, log_action, read_audit};
-use crate::ai::threads::{AiMemory, AiThreadStore, export_thread_markdown};
+use crate::ai::threads::{AiMemory, AiThreadStore};
 use crate::ai::{AiIndexState, ContextBundle, ContextManager, IndexOptions, IndexStatus};
-use crate::settings::{AiChatMessage, AiChatRole, AiPromptTemplate, AiWorkflowKind};
+use crate::settings::{AiChatMessage, AiChatRole, AiWorkflowKind};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,7 +50,6 @@ pub(super) struct AiReplaceForm {
     pub regex: bool,
     pub case_sensitive: bool,
     pub whole_word: bool,
-    pub included: bool,
     pub error: Option<String>,
 }
 
@@ -60,7 +61,6 @@ impl Default for AiReplaceForm {
             regex: false,
             case_sensitive: true,
             whole_word: false,
-            included: true,
             error: None,
         }
     }
@@ -74,7 +74,6 @@ pub(super) struct AiTerminalSuggestState {
     pub loading: bool,
     pub suggestion: Option<CommandSuggestion>,
     pub error: Option<String>,
-    pub execute_in_terminal: bool,
 }
 
 impl Default for AiTerminalSuggestState {
@@ -87,7 +86,6 @@ impl Default for AiTerminalSuggestState {
             loading: false,
             suggestion: None,
             error: None,
-            execute_in_terminal: true,
         }
     }
 }
@@ -163,7 +161,6 @@ pub(super) struct AiWorkspaceState {
     pub replace: AiReplaceForm,
     pub terminal_suggest: AiTerminalSuggestState,
     pub ghost: AiGhostState,
-    pub inline_pending: bool,
 }
 
 impl EditorApp {
@@ -267,10 +264,6 @@ impl EditorApp {
         } else {
             "Inline AI ghost completion disabled".to_owned()
         };
-    }
-
-    pub(super) fn ai_workspace_root(&self) -> Option<PathBuf> {
-        self.workspace.root().map(Path::to_path_buf)
     }
 
     fn ai_workspace_root_settings(&self) -> Option<PathBuf> {
@@ -1005,6 +998,17 @@ impl EditorApp {
             return;
         }
         if !self.ensure_workspace_trusted("AI terminal commands") {
+            return;
+        }
+        if !self.config.tasks.allows_command(&suggestion.command) {
+            self.status =
+                "Command is not allowed by tasks.allowed_commands".to_owned();
+            self.ai_log_action(
+                "terminal-execute",
+                &suggestion.command,
+                "blocked",
+                "not allowed by tasks.allowed_commands",
+            );
             return;
         }
         let Some(root) = self.workspace.root().map(Path::to_path_buf) else {
@@ -2136,9 +2140,6 @@ impl EditorApp {
         }
     }
 
-    pub(super) fn ai_templates_snapshot(&self) -> Vec<AiPromptTemplate> {
-        self.config.ai.prompt_templates.clone()
-    }
 }
 
 #[cfg(test)]

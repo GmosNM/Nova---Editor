@@ -94,6 +94,10 @@ pub struct EditorConfig {
     pub terminal: TerminalConfig,
     #[serde(default)]
     pub tasks: TaskConfig,
+    #[serde(default)]
+    pub diagnostics: DiagnosticsConfig,
+    #[serde(default)]
+    pub updates: UpdateConfig,
 }
 
 fn default_line_height() -> f32 {
@@ -120,7 +124,7 @@ fn default_chord_timeout_ms() -> u64 {
     1000
 }
 
-pub const CURRENT_SETTINGS_VERSION: u32 = 3;
+pub const CURRENT_SETTINGS_VERSION: u32 = 4;
 
 impl EditorConfig {
     pub fn migrate(&mut self) -> bool {
@@ -151,6 +155,20 @@ impl EditorConfig {
                 {
                     self.language_settings.insert(normalized, value);
                 }
+            }
+        }
+        if self.settings_version < 4 {
+            if !self.ui.ui_scale.is_finite() || !(0.75..=2.0).contains(&self.ui.ui_scale) {
+                self.ui.ui_scale = 1.0;
+            }
+            if self.ui.locale.trim().is_empty() {
+                self.ui.locale = "en".to_owned();
+            }
+            if self.diagnostics.log_max_kb == 0 {
+                self.diagnostics.log_max_kb = 2 * 1024;
+            }
+            if self.diagnostics.log_keep_files == 0 {
+                self.diagnostics.log_keep_files = 5;
             }
         }
         self.settings_version = CURRENT_SETTINGS_VERSION;
@@ -294,6 +312,8 @@ impl Default for EditorConfig {
             lsp: LspConfig::default(),
             terminal: TerminalConfig::default(),
             tasks: TaskConfig::default(),
+            diagnostics: DiagnosticsConfig::default(),
+            updates: UpdateConfig::default(),
         }
     }
 }

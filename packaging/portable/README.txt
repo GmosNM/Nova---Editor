@@ -1,0 +1,52 @@
+Nova portable build
+===================
+
+This folder is a self-contained, portable copy of Nova.
+
+Portable mode
+-------------
+The file `Nova.portable` next to `Nova.exe` enables portable mode. Settings,
+logs, crash reports, extensions, and update staging are stored in a `NovaData`
+folder created next to the executable instead of under %APPDATA%.
+
+You can also force portable mode from the command line with:
+
+    Nova.exe --portable
+
+If you copy this folder to a read-only location, Nova falls back to its normal
+per-user data directory. Remove `Nova.portable` to store data in the standard
+per-user location.
+
+Command line
+------------
+    Nova.exe [path[:line[:column]] ...]
+    Nova.exe --new-window <path>
+    Nova.exe --goto <path:line[:column]>
+    Nova.exe --new-instance
+    Nova.exe --export-diagnostics [bundle.zip]
+    Nova.exe --register-shell
+    Nova.exe --unregister-shell
+    Nova.exe --help
+
+Shell integration
+-----------------
+Portable mode does not register file associations automatically. Run
+`Nova.exe --register-shell` to register per-user "Open with Nova" integration
+for the current executable path, and `Nova.exe --unregister-shell` to remove
+it. The installer builds register the same integration as part of setup.
+
+Updates
+-------
+Nova verifies update manifests with Ed25519 signatures and checks the SHA-256
+digest of the downloaded package before staging it. Updates can be checked on
+demand from Settings > Release. When an update is installed, Nova keeps a
+backup of the previous executable and rolls back if the new version fails its
+startup health check.
+
+Verification
+------------
+Release downloads include `SHA256SUMS.txt`. Verify a download in PowerShell:
+
+    Get-FileHash .\Nova-1.0.0-x64-portable.zip -Algorithm SHA256
+
+Compare the digest with the matching line in `SHA256SUMS.txt`.

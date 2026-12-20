@@ -29,6 +29,85 @@ fn config_defaults_missing_values_and_exposes_keybindings() {
 }
 
 #[test]
+fn settings_migration_handles_every_historical_version() {
+    let defaults = EditorConfig::default();
+    for version in 0..CURRENT_SETTINGS_VERSION {
+        let legacy_language_key = if version < 3 { "PY" } else { "py" };
+        let missing_legacy_defaults = version == 0;
+        let raw = format!(
+            r#"{{
+                "settings_version": {version},
+                "line_height": {},
+                "backup_limit": {},
+                "chord_timeout_ms": {},
+                "font_fallbacks": "{}",
+                "language_settings": {{"{legacy_language_key}": {{"tab_size": 2}}}},
+                "ui": {{"ui_scale": 0.25, "locale": " "}},
+                "diagnostics": {{"log_max_kb": 0, "log_keep_files": 0}}
+            }}"#,
+            if missing_legacy_defaults { "0.0" } else { "1.5" },
+            if missing_legacy_defaults { "0" } else { "9" },
+            if missing_legacy_defaults { "0" } else { "777" },
+            if missing_legacy_defaults { "" } else { "Consolas" },
+        );
+        let mut config: EditorConfig =
+            serde_json::from_str(&raw).expect("historical config deserializes");
+        assert_eq!(config.settings_version, version);
+        assert!(config.migrate());
+        assert_eq!(config.settings_version, CURRENT_SETTINGS_VERSION);
+        if missing_legacy_defaults {
+            assert_eq!(config.line_height, defaults.line_height);
+            assert_eq!(config.backup_limit, defaults.backup_limit);
+            assert_eq!(config.chord_timeout_ms, defaults.chord_timeout_ms);
+            assert_eq!(config.font_fallbacks, defaults.font_fallbacks);
+        } else {
+            assert_eq!(config.line_height, 1.5);
+            assert_eq!(config.backup_limit, 9);
+            assert_eq!(config.chord_timeout_ms, 777);
+            assert_eq!(config.font_fallbacks, "Consolas");
+        }
+        assert!(config.language_settings.contains_key("py"));
+        assert!(!config.language_settings.contains_key("PY"));
+        assert_eq!(config.ui.ui_scale, defaults.ui.ui_scale);
+        assert_eq!(config.ui.locale, defaults.ui.locale);
+        assert_eq!(config.diagnostics.log_max_kb, defaults.diagnostics.log_max_kb);
+        assert_eq!(
+            config.diagnostics.log_keep_files,
+            defaults.diagnostics.log_keep_files
+        );
+        assert!(!config.migrate());
+    }
+
+    let current: EditorConfig = serde_json::from_str(&format!(
+        r#"{{
+            "settings_version": {CURRENT_SETTINGS_VERSION},
+            "line_height": 1.5,
+            "language_settings": {{"py": {{"tab_size": 2}}}},
+            "ui": {{"ui_scale": 1.25, "locale": "fr"}},
+            "diagnostics": {{"log_max_kb": 64, "log_keep_files": 2}}
+        }}"#
+    ))
+    .expect("current config deserializes");
+    assert_eq!(current.ui.ui_scale, 1.25);
+    assert_eq!(current.ui.locale, "fr");
+    assert_eq!(current.diagnostics.log_max_kb, 64);
+    assert_eq!(current.diagnostics.log_keep_files, 2);
+}
+
+#[test]
+fn task_config_allowed_commands_round_trip_with_default() {
+    let default_config: TaskConfig = serde_json::from_str("{}").expect("task defaults");
+    assert!(default_config.allowed_commands.is_empty());
+    let config: TaskConfig = serde_json::from_str(
+        r#"{"allowed_commands":["cargo","python*"]}"#,
+    )
+    .expect("task allowlist");
+    assert_eq!(config.allowed_commands, vec!["cargo", "python*"]);
+    let value = serde_json::to_value(&config).expect("serialize tasks");
+    assert_eq!(value["allowed_commands"][0], json_string("cargo"));
+}
+
+#[test]
 fn python_interpreter_setting_round_trips() {
     let config: EditorConfig = serde_json::from_str(
         r#"{"python":{"interpreter":"C:\\workspace\\.venv\\Scripts\\python.exe"}}"#,

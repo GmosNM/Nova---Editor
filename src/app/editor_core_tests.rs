@@ -1572,7 +1572,7 @@ fn settings_window_renders_all_sections_and_search_finds_command_labels() {
     let mut editor = editor_with_config(&directory, default_test_config());
     editor.settings_open = true;
     let ctx = egui::Context::default();
-    for tab in 0..11 {
+    for tab in 0..13 {
         editor.settings_tab = tab;
         editor.settings_search.clear();
         let mut output = ctx.run_ui(

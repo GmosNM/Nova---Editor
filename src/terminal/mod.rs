@@ -154,6 +154,7 @@ pub struct Terminal {
     url_confirmation: Option<String>,
     rename_target: Option<(u64, String)>,
     last_bell_audio: bool,
+    pending_announcements: Vec<String>,
     repaint_wake: pty::PtyWake,
 }
 

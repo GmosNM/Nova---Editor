@@ -123,6 +123,15 @@ impl Terminal {
                                             egui::Vec2::new(tab_width, 28.0),
                                             egui::Sense::click(),
                                         );
+                                        let title_label = title.clone();
+                                        tab_response.widget_info(|| {
+                                            egui::WidgetInfo::selected(
+                                                egui::Role::Button,
+                                                ui.is_enabled(),
+                                                active,
+                                                format!("Terminal {title_label}"),
+                                            )
+                                        });
                                         let hovered = tab_response.hovered();
                                         let radius = egui::CornerRadius::same(8);
                                         let painter = ui.painter();
@@ -157,6 +166,14 @@ impl Terminal {
                                                 rect,
                                                 radius,
                                                 terminal_alpha(palette.surface, 155),
+                                            );
+                                        }
+                                        if tab_response.has_focus() {
+                                            painter.rect_stroke(
+                                                rect,
+                                                radius,
+                                                Stroke::new(2.0, palette.accent),
+                                                egui::StrokeKind::Inside,
                                             );
                                         }
                                         let dot = Pos2::new(rect.left() + 13.0, rect.center().y);
@@ -209,7 +226,7 @@ impl Terminal {
                                             max_text,
                                         );
                                         let galley = painter.layout_no_wrap(
-                                            title,
+                                            title.clone(),
                                             font,
                                             text_color,
                                         );
@@ -232,6 +249,21 @@ impl Terminal {
                                             egui::Id::unique(("terminal-tab-close", *id)),
                                             egui::Sense::click(),
                                         );
+                                        close_response.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::Role::Button,
+                                                ui.is_enabled(),
+                                                format!("Close terminal {title}"),
+                                            )
+                                        });
+                                        if close_response.has_focus() {
+                                            painter.rect_stroke(
+                                                close_rect,
+                                                egui::CornerRadius::same(5),
+                                                Stroke::new(2.0, palette.accent),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
                                         if close_response.hovered() {
                                             let danger = Color32::from_rgb(248, 113, 113);
                                             painter.circle_filled(
@@ -318,7 +350,7 @@ impl Terminal {
                                     }
                                 });
                             });
-                        if terminal_icon_button(ui, TerminalGlyph::Plus, 26.0, false, palette)
+                        if terminal_icon_button(ui, TerminalGlyph::Plus, "New terminal", 26.0, false, palette)
                             .on_hover_text("New terminal")
                             .clicked()
                         {
@@ -383,6 +415,7 @@ impl Terminal {
                                 if terminal_icon_button(
                                     ui,
                                     TerminalGlyph::Close,
+                                    "Hide terminal panel",
                                     26.0,
                                     true,
                                     palette,

@@ -1,3 +1,11 @@
+pub(crate) mod cli;
+pub(crate) mod crash;
+pub(crate) mod diagnostics;
 pub(crate) mod env_path;
 pub(crate) mod fs;
+pub(crate) mod instance;
+pub(crate) mod logging;
+pub(crate) mod paths;
+pub(crate) mod shell;
+pub(crate) mod updater;
 pub(crate) mod windows;

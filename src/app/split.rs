@@ -446,6 +446,14 @@ impl EditorApp {
                             ),
                             egui::StrokeKind::Inside,
                         );
+                        if tab_response.has_focus() {
+                            painter.rect_stroke(
+                                tab_rect,
+                                CornerRadius::same(7),
+                                Stroke::new(2.0, palette.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                         let dot_color = if active_side {
                             palette.accent
                         } else {
@@ -551,6 +559,14 @@ impl EditorApp {
                                             row_rect,
                                             CornerRadius::same(6),
                                             palette.surface,
+                                        );
+                                    }
+                                    if row_response.has_focus() {
+                                        painter.rect_stroke(
+                                            row_rect,
+                                            CornerRadius::same(6),
+                                            Stroke::new(2.0, palette.accent),
+                                            egui::StrokeKind::Inside,
                                         );
                                     }
                                     let color = if selected_candidate {
@@ -1096,6 +1112,14 @@ fn split_pane_action_button(
                 egui::StrokeKind::Inside,
             );
         }
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            background,
+            CornerRadius::same(7),
+            Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
     }
     let color = if active {
         palette.accent

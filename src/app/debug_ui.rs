@@ -170,12 +170,18 @@ impl EditorApp {
         let mut actions: Vec<DebugAction> = Vec::new();
         let debug = &self.debug;
         let ui_state = &mut self.debug_ui;
-        egui::Panel::right("debug-sidebar")
+        let panel = if rtl_ui() {
+            egui::Panel::left("debug-sidebar")
+        } else {
+            egui::Panel::right("debug-sidebar")
+        };
+        panel
             .default_size(360.0)
             .min_size(280.0)
             .resizable(true)
             .frame(egui::Frame::NONE.fill(palette.panel))
             .show(root_ui, |ui| {
+                rtl_root_ui(ui, |ui| {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
@@ -197,7 +203,7 @@ impl EditorApp {
                                 }),
                         );
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(rtl_end_layout(), |ui| {
                         if ui.small_button("×").on_hover_text("Hide debug sidebar").clicked() {
                             actions.push(DebugAction::HideSidebar);
                         }
@@ -842,6 +848,7 @@ impl EditorApp {
                         }
                         ui.add_space(8.0);
                     });
+                });
             });
         for action in actions {
             self.apply_debug_action(action);

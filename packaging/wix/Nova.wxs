@@ -1,0 +1,234 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Nova"
+    Manufacturer="Gmos"
+    Version="$(var.Version)"
+    UpgradeCode="6f3b8e2c-6b5c-4b7a-9e7f-2d4e8a1c5b90"
+    Language="1033"
+    Scope="$(var.Scope)"
+    InstallerVersion="500"
+    Compressed="yes">
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of Nova is already installed. Uninstall it before installing this version." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="NovaIcon" SourceFile="$(var.ExePath)" />
+    <Property Id="ARPPRODUCTICON" Value="NovaIcon" />
+    <Property Id="ARPCOMMENTS" Value="Nova code editor" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <?if $(var.Scope) = "perUser" ?>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Nova" />
+    </StandardDirectory>
+    <?else?>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Nova" />
+    </StandardDirectory>
+    <?endif?>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="NovaMenuFolder" Name="Nova" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Nova" Level="1">
+      <ComponentRef Id="NovaExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="ShellIntegration" />
+    </Feature>
+
+    <Component Id="NovaExecutable" Directory="INSTALLFOLDER" Guid="*">
+      <File Id="NovaExe" Source="$(var.ExePath)" KeyPath="yes" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+    </Component>
+
+    <Component Id="StartMenuShortcut" Directory="INSTALLFOLDER" Guid="*">
+      <Shortcut
+        Id="ApplicationStartMenuShortcut"
+        Directory="NovaMenuFolder"
+        Name="Nova"
+        Description="Nova code editor"
+        Target="[INSTALLFOLDER]Nova.exe"
+        WorkingDirectory="INSTALLFOLDER"
+        Icon="NovaIcon"
+        Advertise="no">
+        <ShortcutProperty Key="System.AppUserModel.ID" Value="Gmos.Nova.Editor" />
+      </Shortcut>
+      <RemoveFolder Id="RemoveNovaMenuFolder" Directory="NovaMenuFolder" On="uninstall" />
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Nova"
+        Name="StartMenuShortcut"
+        Type="integer"
+        Value="1"
+        KeyPath="yes" />
+    </Component>
+
+    <Component Id="ShellIntegration" Directory="INSTALLFOLDER" Guid="*">
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Classes\Nova.File"
+        Type="string"
+        Value="Nova source file"
+        KeyPath="yes" />
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Classes\Nova.File\DefaultIcon"
+        Type="string"
+        Value="&quot;[INSTALLFOLDER]Nova.exe&quot;,0" />
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Classes\Nova.File\shell\open\command"
+        Type="string"
+        Value="&quot;[INSTALLFOLDER]Nova.exe&quot; &quot;%1&quot;" />
+
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Classes\Applications\Nova.exe\FriendlyAppName"
+        Type="string"
+        Value="Nova" />
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Classes\Applications\Nova.exe\DefaultIcon"
+        Type="string"
+        Value="&quot;[INSTALLFOLDER]Nova.exe&quot;,0" />
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Classes\Applications\Nova.exe\shell\open\command"
+        Type="string"
+        Value="&quot;[INSTALLFOLDER]Nova.exe&quot; &quot;%1&quot;" />
+
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Nova\Capabilities"
+        Name="ApplicationName"
+        Type="string"
+        Value="Nova" />
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Nova\Capabilities"
+        Name="ApplicationDescription"
+        Type="string"
+        Value="Nova code editor" />
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\Nova\Capabilities"
+        Name="ApplicationIcon"
+        Type="string"
+        Value="&quot;[INSTALLFOLDER]Nova.exe&quot;,0" />
+      <RegistryValue
+        Root="$(var.RegRoot)"
+        Key="Software\RegisteredApplications"
+        Name="Nova"
+        Type="string"
+        Value="Software\Nova\Capabilities" />
+
+      <!-- .rs -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.rs\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".rs" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".rs" Type="string" Value="Nova.File" />
+      <!-- .py -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.py\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".py" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".py" Type="string" Value="Nova.File" />
+      <!-- .js -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.js\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".js" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".js" Type="string" Value="Nova.File" />
+      <!-- .ts -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.ts\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".ts" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".ts" Type="string" Value="Nova.File" />
+      <!-- .tsx -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.tsx\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".tsx" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".tsx" Type="string" Value="Nova.File" />
+      <!-- .jsx -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.jsx\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".jsx" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".jsx" Type="string" Value="Nova.File" />
+      <!-- .json -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.json\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".json" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".json" Type="string" Value="Nova.File" />
+      <!-- .jsonc -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.jsonc\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".jsonc" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".jsonc" Type="string" Value="Nova.File" />
+      <!-- .md -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.md\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".md" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".md" Type="string" Value="Nova.File" />
+      <!-- .txt -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.txt\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".txt" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".txt" Type="string" Value="Nova.File" />
+      <!-- .toml -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.toml\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".toml" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".toml" Type="string" Value="Nova.File" />
+      <!-- .yaml -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.yaml\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".yaml" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".yaml" Type="string" Value="Nova.File" />
+      <!-- .yml -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.yml\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".yml" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".yml" Type="string" Value="Nova.File" />
+      <!-- .html -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.html\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".html" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".html" Type="string" Value="Nova.File" />
+      <!-- .css -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.css\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".css" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".css" Type="string" Value="Nova.File" />
+      <!-- .scss -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.scss\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".scss" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".scss" Type="string" Value="Nova.File" />
+      <!-- .c -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.c\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".c" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".c" Type="string" Value="Nova.File" />
+      <!-- .h -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.h\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".h" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".h" Type="string" Value="Nova.File" />
+      <!-- .cpp -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.cpp\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".cpp" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".cpp" Type="string" Value="Nova.File" />
+      <!-- .hpp -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.hpp\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".hpp" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".hpp" Type="string" Value="Nova.File" />
+      <!-- .go -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.go\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".go" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".go" Type="string" Value="Nova.File" />
+      <!-- .java -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.java\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".java" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".java" Type="string" Value="Nova.File" />
+      <!-- .sh -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.sh\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".sh" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".sh" Type="string" Value="Nova.File" />
+      <!-- .ps1 -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.ps1\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".ps1" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".ps1" Type="string" Value="Nova.File" />
+      <!-- .xml -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.xml\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".xml" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".xml" Type="string" Value="Nova.File" />
+      <!-- .sql -->
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\.sql\OpenWithProgids" Name="Nova.File" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Classes\Applications\Nova.exe\SupportedTypes" Name=".sql" Type="string" Value="" />
+      <RegistryValue Root="$(var.RegRoot)" Key="Software\Nova\Capabilities\FileAssociations" Name=".sql" Type="string" Value="Nova.File" />
+    </Component>
+  </Package>
+</Wix>

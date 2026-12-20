@@ -1,6 +1,6 @@
 # Manual verification checklist
 
-These checks complement the automated tests. Run them against a release build (`cargo build --release`) on Windows before publishing a release. Each section lists the automated coverage that backs it; the manual steps cover OS integration, prompts, and rendering that unit tests cannot fully exercise.
+These checks complement the automated tests. Run them against a release build (`cargo build --locked --release`) on Windows before publishing a release. Each section lists the automated coverage that backs it; the manual steps cover OS integration, prompts, and rendering that unit tests cannot fully exercise.
 
 ## 1. External changes and deletion
 
@@ -11,7 +11,7 @@ Automated reference: `external_watcher_reloads_prompts_keeps_and_handles_deletio
 3. Choose **Keep**. Expected: the unsaved buffer is retained and remains modified.
 4. Repeat and choose **Reload** (or press the prompt's reload action). Expected: the disk contents replace the buffer and the modified flag clears.
 5. Delete the open file from another program. Expected: the tab stays open with an externally-deleted indicator; saving reports the error instead of silently recreating the file. Recreate the file on disk and use **File: Reload from disk** to recover.
-6. Turn off **Auto-reload external changes** (or the file watcher) in Settings → Files and repeat an external edit. Expected: Nova does not silently replace the buffer; choose **File: Reload from disk** explicitly when ready.
+6. Turn off **Auto-reload external changes** (or the file watcher) in Settings → Files & safety and repeat an external edit. Expected: Nova does not silently replace the buffer; choose **File: Reload from disk** explicitly when ready.
 
 ## 2. Crash recovery journal
 
@@ -59,7 +59,7 @@ Automated reference: `large_document_threshold_switches_mode`, `large_documents_
 
 1. Open a file larger than the configured threshold (default 64 MB) or above the hard limits (50,000 lines / 4 MB effective byte cap). Expected: large-file mode activates, syntax highlighting/folding are skipped, warnings are not shown as blocking errors, and scrolling/typing remain responsive.
 2. Type continuously at the top and middle of the file. Expected: visible lines update without multi-second stalls; switching lines does not freeze the UI.
-3. Lower **Large file threshold (MB)** in Settings → Files and reopen a medium file. Expected: large-file mode activates at the new threshold.
+3. Lower **Large file threshold (MB)** in Settings → Files & safety and reopen a medium file. Expected: large-file mode activates at the new threshold.
 4. Toggle word wrap in a large file. Expected: rendering remains usable; turning wrap off restores the virtualized fast path.
 
 ## 7. Drag-and-drop and paste image
@@ -74,12 +74,13 @@ Automated reference: `drag_drop_opens_files_and_folders`, `paste_image_converts_
 
 Automated reference: `settings_migration_keybindings_validation_and_conflicts`, `settings_import_export_theme_overrides_and_fonts`, `settings_window_renders_all_sections_and_search_finds_command_labels`, `three_step_chords_and_command_scopes_dispatch`.
 
-1. Open Settings. Expected: all nine sections (Editor, Appearance, Files, Terminal, Languages, Git, AI, Keys, Advanced) are reachable; search filters sections and finds commands by label, id, or binding.
+1. Open Settings. Expected: all thirteen sections are reachable in order and searchable: General, Appearance, Typography, Keys, AI, Language servers, Workspace, Terminal, Files & safety, UI & icons, Languages, Accessibility, and Diagnostics & updates. Search filters sections and finds commands by label, id, or binding.
 2. Enter invalid values (malformed ruler list, out-of-range language font size, bad color token, invalid LSP JSON, invalid shortcut). Expected: validation errors block Apply/Save with specific messages.
 3. Export settings to JSON, reset/change values, then import the exported file. Expected: values restore; versioned migration upgrades older settings files and fills missing defaults.
 4. Switch themes: Dark, Light, HighContrast. Expected: palette updates globally; token-level color overrides apply and invalid `#RRGGBB` values are rejected.
 5. Set font fallbacks to comma-separated names, enable/disable ligatures, set a per-language font size, and change line height. Expected: the editor updates and malformed inputs are validated.
 6. In Keys, bind a command to a chord such as `Ctrl+K Ctrl+S`, create a conflict with another command, and reset individual bindings and all bindings. Expected: conflicts are listed per normalized binding and reset restores defaults.
+7. Launch with a settings file from each historical `settings_version` 0–3 (or use exported older configs), open Settings, and save. Expected: settings migrate to `CURRENT_SETTINGS_VERSION` (4), legacy uppercase language keys normalize, missing defaults fill in, invalid scale/locale values clamp, and a second save is stable. Automated reference: `settings_migration_handles_every_historical_version`.
 
 ## 9. Editing engine visual checks
 
@@ -115,15 +116,26 @@ Automated reference: `workspace_file_roundtrip_multi_root_and_layered_settings`,
 
 ## 12. Performance smoke check
 
-Run the ignored release benchmarks:
+Run the ignored release benchmarks and the startup benchmark:
 
 ```powershell
+./scripts/benchmark-startup.ps1 `
+  -ExePath target/release/Nova.exe `
+  -ColdRuns 2 `
+  -WarmRuns 5 `
+  -OutputJson dist/startup-benchmark.json `
+  -OutputMarkdown dist/startup-benchmark.md
 cargo test --release --offline ten_thousand_line_typing_budget -- --ignored --nocapture
 cargo test --release --offline hundred_mb_large_file_typing_budget -- --ignored --nocapture
 cargo test --release --offline large_file_typing_and_project_search -- --ignored --nocapture
 ```
 
-Expected budgets on the reference machine: 10k-line typing median well under 16.7 ms (60 fps), and 100 MB large-file mode steady typing median under 16.7 ms. The first edit in a 100 MB buffer may take ~250 ms for the initial undo snapshot. Record current results in [BENCHMARKS.md](BENCHMARKS.md).
+Expected budgets on the reference machine: warm startup under 1000 ms
+(process-to-first-frame), cold startup target under 3000 ms, 10k-line typing
+median well under 16.7 ms (60 fps), and 100 MB large-file mode steady typing
+median under 16.7 ms. The first edit in a 100 MB buffer may take ~250 ms for
+the initial undo snapshot. Record current results in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 ## 13. Terminal profiles, diagnostics, and tasks
 
@@ -148,3 +160,91 @@ Automated reference: `dap_lifecycle_sends_breakpoints_conditions_and_configures_
 5. Create a workspace with Cargo, pytest/unittest, Jest/Vitest, Go, .NET, and a custom command test suite. Open **Test Explorer**. Expected: the tree groups tests by framework, file, and suite; search and **Failed only** filter rows; selecting a test shows status, duration, failure diff, clickable stack frames, output, and coverage details.
 6. Run/debug a single test, file, folder, suite, and framework using the tree buttons, editor code lens, and gutter markers. Expected: only the selected scope runs, status icons and duration update, and failed tests can be rerun with **Rerun Failed**. Verify the command lines target the selected scope for Cargo, unittest, Go, .NET, Jest/Vitest, and pytest.
 7. Enable **Coverage** and run tests; open the Coverage tab and use uncovered-line navigation. Expected: line/branch heatmap colors appear in the editor and coverage view, and **Next uncovered** jumps to the next uncovered source line. Enable **Watch**, edit a test file, and verify a debounced rerun occurs. Click **Export JUnit** and confirm `.nova/test-results.xml` contains test cases, failures, and durations.
+
+## 15. Packaging, portable mode, and Windows shell integration
+
+Automated reference: `parses_paths_goto_and_window_flags`, `parses_portable_data_dir_and_actions`, `parses_goto_with_drive_colons_and_single_line`, `portable_marker_next_to_executable_switches_data_directory`, `forwards_requests_to_the_primary_instance`, `builds_open_with_and_capability_registration_entries`, `unregistration_covers_progid_application_and_capabilities`.
+
+1. Build both installers with `scripts/build-installer.ps1 -Scope both` (requires WiX v4/v5). Install the per-user MSI as a standard user. Expected: files land under the per-user program location, Start menu shortcut launches Nova, and `.rs`, `.ts`, `.json`, and the other 24 registered extensions show Nova under **Open with**. Launch a file from Explorer and confirm it opens in Nova.
+2. Install the per-machine MSI on a clean machine or VM with elevation, open a file from a second Windows user, then uninstall from **Apps & features**. Expected: all users can launch Nova and open associated files; uninstall removes program files, shortcuts, file associations, and `RegisteredApplications` entries without leaving broken associations. Repeat uninstall for the per-user MSI as the installing user.
+3. Run `scripts/build-portable.ps1`. Extract the ZIP to a writable folder and launch `Nova.exe`. Expected: `Nova.exe`, `Nova.portable`, and `README.txt` are present; settings, sessions, logs, and `NovaData` are created next to the executable and nothing is written to the normal app-data location. Move the folder to another location or USB drive and confirm settings and sessions follow it. Test both launching with the marker present and `--portable` on the command line.
+4. Run `Nova.exe --register-shell`, then open a file from Explorer, check the **Open with** entry and default-app capability registration, pin Nova to Start/taskbar, and confirm the taskbar groups windows under `Gmos.Nova.Editor`. Open several files and check the taskbar/Start jump list for recent files. Run `Nova.exe --unregister-shell` and confirm Nova's per-user associations and capability entries are removed.
+5. From a console, test `Nova.exe <path>`, `Nova.exe --goto "<path>:42:7"`, `Nova.exe --new-window <path>`, and `Nova.exe --new-instance <path>`, including paths with spaces and drive-letter colons. Expected: paths and goto positions open correctly; default and `--new-window` forward to the running instance (new tab/window there), while `--new-instance` starts a separate process with its own data directory when `--data-dir` is supplied. Check `--help` and `--version` output.
+
+## 16. Updates, channels, and rollback
+
+Automated reference: `manifest_signature_verification_rejects_tampering_and_untrusted_keys`, `version_ordering_handles_prerelease_versions`, `stage_apply_and_health_cycle_swaps_executable_and_keeps_backup`, `failed_health_rolls_back_to_previous_executable_and_blocks_retry`, `tampered_package_is_rejected_before_staging`.
+
+1. Open **Settings → Diagnostics & updates**. Expected: stable/beta channel selector, manifest URL, trusted keys, auto-check toggle (off by default), and **Check now** are present. Invalid non-HTTPS URLs or malformed trusted key entries are rejected on save; auto-update stays off until enabled.
+2. Create a throwaway key with `Nova update keygen --out <temp-key.txt>`, build a signed stable manifest with `scripts/new-update-manifest.ps1` against a hosted HTTPS URL and a newer test package, and configure a test profile with the matching public key and manifest URL. Run **Check now**. Expected: the manifest is verified, version/channel/size/SHA-256 checks pass, and the update is staged with clear status. Repeat with the beta channel and confirm channel mismatch and prerelease ordering behave correctly. Do not commit or leave the throwaway key in the repository.
+3. Verify rejection paths: tampered manifest signature, untrusted key, non-HTTPS manifest URL, wrong channel, and modified package digest/size must fail before staging and leave the running install unchanged. Use `Nova update verify` and `Nova update check` to inspect the same errors from the CLI.
+4. On a clean test machine, install the staged update and confirm Nova restarts into the new version. Force a failed first-start health check (or rely on the automated health-cycle test fixture) and verify the helper restores the previous executable, records the failure, and blocks retrying the same broken package. Confirm the backup copy and logs are under the updater/helper directory and that a normal manual launch still works after rollback.
+
+## 17. Crash reporting, structured logging, and diagnostics bundles
+
+Automated reference: `writes_redacted_crash_reports_with_optional_dumps`, `upload_endpoint_requires_https_and_opt_in`, `redacts_tokens_urls_headers_and_environment_values`, `appends_json_lines_and_rotates_logs`, `exported_bundle_is_a_redacted_stored_zip`, `auth_diagnostics_redact_secrets_and_operation_log_persists`.
+
+1. In **Settings → Diagnostics & updates**, enable local crash dumps. Trigger a controlled crash in a test build, then check `<data_dir>/crashes`: expected redacted JSON report with a `.dmp` when minidumps are enabled, a crash dialog naming the report path on the main thread, and oldest reports pruned beyond 20. Plant a fake token in the environment/config and confirm it is redacted in the report.
+2. Leave opt-in upload disabled and confirm no network attempt is made. Enable it with an HTTPS endpoint and verify uploads occur only after opt-in, no more than three reports per check, and uploaded reports get `.uploaded` markers. Confirm HTTP, empty, or whitespace-containing endpoints are rejected, and failed uploads keep the local report.
+3. Run **Copy diagnostics** and **Export diagnostics bundle**. Inspect the copied text and ZIP: `diagnostics.txt`, `environment.txt`, `config.redacted.json`, logs, capped crash JSON/dumps, `extensions.txt`, and `manifest.json` should be present, the bundle under 64 MB, and no secret values (tokens, credentials, auth headers, environment values) should appear.
+4. Enable file logging and inspect `<data_dir>/logs/nova.log`: expected one JSON object per line with timestamps, rotation when the configured size limit is reached, and `keep` older files retained. Change rotation size/keep values in Settings and confirm invalid values outside 16–65536 KB or 1–50 files are rejected.
+
+## 18. Accessibility, keyboard navigation, and internationalization
+
+Automated reference: `normalizes_locales_and_detects_rtl`, `rtl_locale_mirrors_shell_layout_helpers`, `rtl_shell_and_settings_render_in_arabic_locale`, settings validation and migration tests, and accessible role/live-announcement coverage in the application/terminal/task/AI tests. The full release audit is in [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md).
+
+1. Using only the keyboard, traverse the editor, Explorer rows, command palette, Quick Open, Settings, terminal, Git workbench, AI chat, Tasks, Debug, Test Explorer, and dialogs. Expected: Tab moves in logical order, visible accent focus rings appear around focused custom controls and buttons, Space/Enter activates focused rows/buttons, `F6` switches Explorer/editor focus, and `Esc` closes overlays. Confirm focus does not disappear into hidden panes and standard dialogs keep focus trapping.
+2. Launch Windows Narrator (and NVDA if available) and walk the editor, Explorer, command palette, terminal, Git panel, and chat. Expected: controls expose button/combo-box/status roles and useful labels; diagnostic count changes, task completion/failure, terminal command start/finish/bell, AI response/failure, and update/status messages are announced politely without interrupting typing. Complete the manual checklist in [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md) and record the result.
+3. Switch themes to **High contrast**, cycle diagnostic palettes (standard, deuteranopia, protanopia, tritanopia), and verify diagnostic text, backgrounds, and gutter markers remain distinguishable. Change UI scale from 75% to 200% and font sizes, confirming controls, dialogs, terminal, and panes remain usable without clipping.
+4. Enable **Reduced motion** and confirm smooth scrolling, smooth caret movement, and cursor blink are disabled; toggle the individual animation switches and verify each takes effect. Also check focus rings and text selection remain visible with reduced motion.
+5. Switch the locale through English, Spanish, French, German, Portuguese (Brazil), and Arabic, and add a user overlay at `<data_dir>/locales/<locale>.json` with a missing key. Expected: built-in strings and overlay overrides apply, missing entries fall back to English, and Arabic switches the shell chrome and Settings navigation to mirrored RTL layout. Verify the activity bar is on the right, Explorer/Outline/AI/Debug panel sides invert, top-bar tabs and toolbar and the status bar flow right-to-left, custom tab/status/nav/toggle controls mirror internally, and the code editor, terminal output, Markdown preview, custom-painted Explorer rows, and standalone dialogs remain left-to-right. Known 1.0 limitation: egui does not shape bidirectional text, so mixed-direction labels may not display in strict bidi reading order.
+
+## 19. Security, workspace trust, and extension policy
+
+Automated reference: `workspace_trust_prompt_gating_and_session_persistence`, `untrusted_workspace_blocks_tasks_until_trusted`, `empty_allowlist_allows_everything`, `allowlist_matches_programs_and_command_line_patterns`, `confirmed_push_updates_only_the_configured_local_test_remote`, `signed_package_verifies_and_tampering_is_detected`, `unsigned_and_untrusted_packages_are_blocked_by_policy`, `workspace_trust_strips_privileged_extensions`, `network_is_blocked_without_capability_and_allowlist`, `download_url_allowlist_rejects_untrusted_hosts_and_http`, and the sandbox/manifest tests.
+
+1. Open a workspace containing tasks and a debug configuration without trusting it. Expected: Nova enters restricted mode; tasks, run configurations, AI commands/terminal command actions, debug adapter install/start, and privileged extension capabilities are blocked with a trust prompt. Trust the workspace and confirm those features become available; reopen to verify trust persists per workspace. Leave the workspace untrusted and confirm normal editing and saving still work.
+2. In a trusted workspace, set `tasks.allowed_commands` to a program name/stem pattern and then to a full command-line pattern with wildcards. Expected: allowed tasks run, non-matching tasks are refused with a clear message, and an empty allowlist permits tasks only after trust. Confirm task variables and environment expansion do not bypass the allowlist check.
+3. Confirm Git push shows a confirmation before contacting the remote (including the configured remote/branch details). Start a debug attach or privileged launch and confirm a confirmation dialog appears before the adapter or process starts. Plant a fake secret in a provider/Git/task environment and verify logs, task output, diagnostics, and crash reports redact it rather than storing credentials.
+4. Install extensions through the Extensions UI/CLI: a correctly signed package from a trusted signer installs; a tampered package or invalid signature is rejected; unsigned packages require the explicit allow-unsigned policy; a package signed by an untrusted signer requires explicit signer trust. Verify restricted mode strips `workspaceRead`, `workspaceWrite`, `network`, `ui`, and `process` capabilities as documented, and that a network extension without its allowlist capability or host match fails cleanly. Confirm a crashing extension is contained and does not take down the editor. Marketplace downloads must use allowed HTTPS hosts.
+5. Terminal auto-runs are N/A in 1.0: Nova has no project-file or startup hook that launches terminal commands. Open an untrusted workspace containing task/debug definitions and confirm no terminal session or process starts automatically; terminal sessions start only from explicit user actions. Confirm project tasks/run configurations remain blocked until trust and subject to `tasks.allowed_commands`, and record this N/A rationale in the release sign-off.
+
+## 20. File-system edge cases
+
+Automated reference: `atomic_replace_supports_long_extended_paths`, `wide_api_path_prefixes_absolute_and_unc_paths_only`, `locked_destination_keeps_original_and_cleans_temp_file`, `atomic_replace_reports_missing_parent_and_case_insensitive_collisions`, and the read-only/permission tests in section 3.
+
+1. Create a path longer than 260 characters and open, edit, and save it in Nova. Expected: the file opens, saves atomically via the extended-length path, and round-trips on disk. If a UNC share is available, test a `\\server\share\...` path and confirm URI normalization and saves work.
+2. Open a file, edit it, then lock it from another process (exclusive handle) and save. Expected: save fails with a clear error, the original file is unchanged, the buffer stays dirty, and no `.tt-save-*.tmp` sibling remains after the attempt.
+3. Save into a folder that was deleted or a removable drive that was unplugged. Expected: Nova reports the failure and does not create missing parents; the open buffer remains available for Save As or recovery.
+4. Open a file using different casing than on disk (for example `README.md` vs `readme.md`), create a new file whose name differs only by case, and apply an AI patch that would create a case-colliding file. Expected: Windows case-insensitive aliases resolve to the same file and collisions are reported/revalidated instead of silently overwriting another file.
+5. Combine network/removable-drive checks with sections 1–3: external changes on a share, read-only files and denied permissions on network storage, and save failures while disconnected. Expected: clear status messages, dirty buffers preserved, and recovery drafts kept.
+
+## 21. Long-running and soak verification
+
+Automated reference: `soak_multi_tab_editing_and_full_ui_frames`, `soak_terminal_session_spawn_output_resize_and_close`, `soak_git_status_diff_and_commit_cycles`, `soak_lsp_document_sync_and_restart_cycles`, `soak_ai_session_repeated_provider_turns`, `ui_memory_profile_benchmark`, `idle_cpu_and_memory_leak_benchmark`.
+
+1. Run the short smoke before release sign-off:
+
+```powershell
+./scripts/run-soak.ps1 -Seconds 8 -Iterations 1
+```
+
+Expected: all five soak tests pass and print session, commit, restart, message, handle, peak-frame, and private-memory metrics with growth below the 512 MB default threshold.
+
+2. Before a stable release that touches threads, terminals, LSP/AI, Git, extensions, or memory-heavy editor code, run the full two-hour soak on a machine that does not hold a lock on the release binary while other Nova instances are running:
+
+```powershell
+./scripts/run-soak.ps1 -Seconds 7200 -Iterations 1
+```
+
+3. Manually leave a multi-tab workspace, several terminal sessions, an LSP server, Git status, and an AI chat session active for an extended period while editing, splitting panes, and restarting servers. Expected: UI stays responsive, memory/private bytes stabilize after warmup, handle counts do not grow without bound, and no subsystem crash corrupts unsaved buffers. Record results and any known limitations.
+
+## 22. Release sign-off
+
+Before tagging a release, complete [docs/RELEASE.md](docs/RELEASE.md) and [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md):
+
+1. All automated CI jobs are green on the release commit (tests, short soak, `cargo audit`, SBOM validation, release build, startup and typing benchmarks).
+2. Signed artifacts and update manifests are built from the release workflow with all required signing secrets; verify Authenticode signatures, SHA-256 checksums, CycloneDX SBOM, dependency inventory, and provenance attestation. Clean up temporary PFX/key files and verify no signing material is uploaded or committed.
+3. Execute the platform/manual sections applicable to changed subsystems on a clean Windows machine or VM, including per-user and per-machine install/uninstall, portable ZIP, shell integration, CLI forwarding, update check/rollback, crash/diagnostics/logging, accessibility checklist, security trust gates, and file-system edge cases. Record results and attach any known issues.
+4. Confirm performance benchmarks are within budgets on reference hardware, multi-hour soak is complete, no open severity-1 data-loss/security/crash issues remain, and any severity-2 known issues have release-note entries and maintainer approval.
+5. Re-check release notes, channel selection (stable vs beta), version/tag consistency with `Cargo.toml`, update manifest URL, and clean removal of temporary test keys or fixtures.

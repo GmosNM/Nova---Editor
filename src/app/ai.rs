@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 
 #[derive(Clone)]
-struct AiSnapshot {
+pub(super) struct AiSnapshot {
     document_id: String,
     file: Option<PathBuf>,
     source: String,
@@ -153,16 +153,6 @@ impl AiReview {
         }
     }
 
-    fn workspace(snapshot: AiSnapshot, workspace_changes: Vec<WorkspaceReviewChange>) -> Self {
-        Self {
-            snapshot,
-            replacement: String::new(),
-            lines: Vec::new(),
-            workspace_changes,
-            proposals: Vec::new(),
-        }
-    }
-
     fn workspace_proposals(
         snapshot: AiSnapshot,
         workspace_changes: Vec<WorkspaceReviewChange>,
@@ -177,10 +167,12 @@ impl AiReview {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn proposals(&self) -> &[crate::ai::patch::FilePatchProposal] {
         &self.proposals
     }
 
+    #[cfg(test)]
     pub(super) fn proposals_mut(&mut self) -> &mut [crate::ai::patch::FilePatchProposal] {
         &mut self.proposals
     }
@@ -234,6 +226,7 @@ fn cli_command(executable: &str) -> Command {
     command
 }
 
+#[cfg(test)]
 fn read_ai_lines<R: BufRead>(mut reader: R, mut handle: impl FnMut(&str)) -> Result<(), String> {
     let mut buffer = Vec::new();
     loop {
@@ -249,6 +242,7 @@ fn read_ai_lines<R: BufRead>(mut reader: R, mut handle: impl FnMut(&str)) -> Res
     }
 }
 
+#[cfg(test)]
 fn qoder_result_error(value: &serde_json::Value) -> String {
     let message = value
         .get("error")
@@ -271,6 +265,7 @@ fn qoder_result_error(value: &serde_json::Value) -> String {
     format!("Qoder CLI error: {message}")
 }
 
+#[cfg(test)]
 fn stream_qoder<R: BufRead>(
     reader: R,
     progress: &mpsc::Sender<String>,
@@ -356,6 +351,7 @@ fn stream_qoder<R: BufRead>(
     if saw_json { Ok(answer) } else { Ok(fallback) }
 }
 
+#[cfg(test)]
 fn stream_copilot<R: BufRead>(
     reader: R,
     progress: &mpsc::Sender<String>,
@@ -420,70 +416,6 @@ fn stream_copilot<R: BufRead>(
         return Ok(text);
     }
     if saw_json { Ok(answer) } else { Ok(fallback) }
-}
-
-fn run_ai_command(
-    command: &mut Command,
-    provider: settings::AiProvider,
-    progress: &mpsc::Sender<String>,
-    executable: &str,
-) -> Result<String, String> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Could not start AI command '{executable}': {error}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stderr_thread = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stderr) = stderr {
-            let _ = stderr.read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let output = match stdout {
-        Some(stdout) => match provider {
-            settings::AiProvider::Qoder => stream_qoder(BufReader::new(stdout), progress),
-            settings::AiProvider::GitHubCopilot => stream_copilot(BufReader::new(stdout), progress),
-            settings::AiProvider::CustomCommand => {
-                let mut stdout = stdout;
-                let mut bytes = Vec::new();
-                match stdout.read_to_end(&mut bytes) {
-                    Ok(_) => String::from_utf8(bytes)
-                        .map_err(|error| format!("AI command returned invalid UTF-8: {error}")),
-                    Err(error) => Err(format!("Could not read AI command output: {error}")),
-                }
-            }
-            settings::AiProvider::OpenAiCompatible | settings::AiProvider::LocalServer => {
-                Err("HTTP providers are not supported by the CLI runner".to_owned())
-            }
-        },
-        None => Err("AI command output was unavailable".to_owned()),
-    };
-    let status = child
-        .wait()
-        .map_err(|error| format!("Could not wait for AI command '{executable}': {error}"))?;
-    let stderr = stderr_thread.join().unwrap_or_default();
-    let stderr = String::from_utf8_lossy(&stderr);
-    if !status.success() {
-        return Err(format!(
-            "AI command exited with {status}: {}",
-            if stderr.trim().is_empty() {
-                "no error details"
-            } else {
-                stderr.trim()
-            }
-        ));
-    }
-    match output {
-        Ok(text) => Ok(text),
-        Err(error) if !stderr.trim().is_empty() && error.contains("invalid UTF-8") => {
-            Err(format!("AI command failed: {}", stderr.trim()))
-        }
-        Err(error) => Err(error),
-    }
 }
 
 const AI_THINKING_LIMIT_BYTES: usize = 48 * 1024;
@@ -2096,6 +2028,7 @@ impl EditorApp {
                 self.ai_record_message(settings::AiChatRole::Thinking, &thinking);
             }
             let snapshot = self.ai_chat.request_snapshot.take();
+            let ai_announcement: Option<String>;
             match result {
                 Ok(answer) => {
                     let answer = if answer.trim().is_empty() && !streamed.trim().is_empty() {
@@ -2106,9 +2039,12 @@ impl EditorApp {
                     let answer = answer.trim().to_owned();
                     if answer.is_empty() {
                         self.status = "AI returned an empty response".to_owned();
+                        ai_announcement = Some("AI returned an empty response".to_owned());
                     } else if answer.len() > 256 * 1024 {
                         self.ai_chat_message("AI response is too large; no action was taken.");
+                        ai_announcement = Some("AI response is too large; no action was taken.".to_owned());
                     } else {
+                        ai_announcement = Some("AI response ready".to_owned());
                         match serde_json::from_str::<AiAction>(&answer) {
                             Ok(action) => self.handle_ai_action(action, snapshot),
                             Err(_) if answer.starts_with('{') => {
@@ -2128,6 +2064,7 @@ impl EditorApp {
                 }
                 Err(error) => {
                     self.status = error.clone();
+                    ai_announcement = Some(format!("AI request failed: {error}"));
                     self.ai_chat.messages.push(settings::AiChatMessage {
                         role: settings::AiChatRole::Assistant,
                         content: format!("Error: {error}"),
@@ -2137,6 +2074,9 @@ impl EditorApp {
                         &format!("Error: {error}"),
                     );
                 }
+            }
+            if let Some(message) = ai_announcement {
+                self.announce(message);
             }
             if from_lsp {
                 if succeeded {
@@ -2731,11 +2671,11 @@ impl EditorApp {
             apply = ui
                 .add_enabled(
                     !stale,
-                    egui::Button::new("Apply changes").sense(egui::Sense::CLICK),
+                    egui::Button::new("Apply changes").sense(egui::Sense::click()),
                 )
                 .clicked();
             discard = ui
-                .add(egui::Button::new("Keep original").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("Keep original").sense(egui::Sense::click()))
                 .clicked();
         });
         if stale {
@@ -2811,11 +2751,11 @@ impl EditorApp {
             apply = ui
                 .add_enabled(
                     !stale,
-                    egui::Button::new("Apply changes").sense(egui::Sense::CLICK),
+                    egui::Button::new("Apply changes").sense(egui::Sense::click()),
                 )
                 .clicked();
             discard = ui
-                .add(egui::Button::new("Keep original").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("Keep original").sense(egui::Sense::click()))
                 .clicked();
         });
         if stale {
@@ -2936,14 +2876,14 @@ impl EditorApp {
             apply = ui
                 .add_enabled(
                     !stale_live && any_changes,
-                    egui::Button::new("Apply selected changes").sense(egui::Sense::CLICK),
+                    egui::Button::new("Apply selected changes").sense(egui::Sense::click()),
                 )
                 .clicked();
             revalidate = ui
-                .add(egui::Button::new("Revalidate").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("Revalidate").sense(egui::Sense::click()))
                 .clicked();
             discard = ui
-                .add(egui::Button::new("Keep original").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("Keep original").sense(egui::Sense::click()))
                 .clicked();
         });
         if stale_live {
@@ -3252,7 +3192,12 @@ impl EditorApp {
             return;
         }
         let palette = self.palette;
-        egui::Panel::right("ai_chat")
+        let panel = if rtl_ui() {
+            egui::Panel::left("ai_chat")
+        } else {
+            egui::Panel::right("ai_chat")
+        };
+        panel
             .default_size(if ctx.content_rect().width() < 1100.0 {
                 300.0
             } else {
@@ -3263,6 +3208,7 @@ impl EditorApp {
             .resizable(true)
             .frame(egui::Frame::NONE.fill(palette.panel))
             .show(root_ui, |ui| {
+                rtl_root_ui(ui, |ui| {
                 if self.ai_chat.pending {
                     ctx.request_repaint_after(Duration::from_millis(120));
                 }
@@ -3281,7 +3227,7 @@ impl EditorApp {
                                     .color(palette.text),
                             );
                             ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                                rtl_end_layout(),
                                 |ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     if ai_chat_close_button(ui, &palette)
@@ -3349,6 +3295,7 @@ impl EditorApp {
                             .inner_margin(egui::Margin::symmetric(12, 10)),
                     )
                     .show(ui, |ui| {
+                        rtl_root_ui(ui, |ui| {
                         self.show_ai_automation(ui);
                         ui.add_space(6.0);
                         let sent = if self.workspace.root().is_some() {
@@ -3413,7 +3360,7 @@ impl EditorApp {
                                     .color(palette.muted),
                             );
                             ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                                rtl_end_layout(),
                                 |ui| {
                                     send = dialog_small_button(
                                         ui,
@@ -3448,6 +3395,7 @@ impl EditorApp {
                         {
                             self.send_ai_chat();
                         }
+                        });
                     });
 
                 egui::ScrollArea::vertical()
@@ -3560,6 +3508,7 @@ impl EditorApp {
                                 ui.add_space(8.0);
                             });
                     });
+                });
             });
     }
 }
@@ -3616,6 +3565,14 @@ fn ai_chat_close_button(ui: &mut egui::Ui, palette: &Palette) -> egui::Response 
         );
     } else if hovered {
         painter.rect_filled(rect, CornerRadius::same(7), palette.surface);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(7),
+            Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
     }
     let color = if hovered {
         palette.text
@@ -3693,6 +3650,14 @@ fn ai_provider_picker(
         Stroke::new(1.0, stroke),
         egui::StrokeKind::Inside,
     );
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(2.0),
+            CornerRadius::same(6),
+            Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let dot_color = if interactive {
         palette.accent
     } else {
@@ -3790,6 +3755,14 @@ fn ai_provider_picker(
                     );
                 } else if row_hovered {
                     painter.rect_filled(row_rect, CornerRadius::same(6), palette.surface);
+                }
+                if row_response.has_focus() {
+                    painter.rect_stroke(
+                        row_rect,
+                        CornerRadius::same(6),
+                        Stroke::new(2.0, palette.accent),
+                        egui::StrokeKind::Inside,
+                    );
                 }
                 let color = if active {
                     palette.accent

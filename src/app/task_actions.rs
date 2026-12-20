@@ -261,6 +261,11 @@ impl EditorApp {
         let default_shell = self.task_command_shell();
         let spec = build_task_process(&task, default_shell, &context, &BTreeMap::new())?;
         let command_line = spec.display_command();
+        if !self.config.tasks.allows_command(&command_line) {
+            return Err(format!(
+                "Command '{command_line}' is not allowed by tasks.allowed_commands"
+            ));
+        }
         let cwd = spec.cwd.clone();
         let shell_label = if task.shell.trim().is_empty() {
             self.config.terminal.shell.short_label().to_owned()
@@ -672,6 +677,7 @@ impl EditorApp {
         } else {
             self.status = format!("Task {name} {}", status.label());
         }
+        self.announce(self.status.clone());
         if status.is_success() {
             let next = self.task_center.runner.runs[index].pending_tasks.pop_front();
             if let Some(next) = next {

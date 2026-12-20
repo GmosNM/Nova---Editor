@@ -131,11 +131,15 @@ pub(super) fn paint_terminal_glyph(
 pub(super) fn terminal_icon_button(
     ui: &mut egui::Ui,
     glyph: TerminalGlyph,
+    label: &str,
     size: f32,
     danger_hover: bool,
     palette: &Palette,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
     let hovered = response.hovered();
     let danger = Color32::from_rgb(248, 113, 113);
     let bg = if response.is_pointer_button_down_on() {
@@ -151,6 +155,14 @@ pub(super) fn terminal_icon_button(
     };
     if bg != Color32::TRANSPARENT {
         ui.painter().rect_filled(rect, egui::CornerRadius::same(7), bg);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(7),
+            Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
     }
     let color = if danger_hover && hovered {
         danger
@@ -177,6 +189,14 @@ pub(super) fn terminal_labeled_button(
     let width = 8.0 + 14.0 + 5.0 + measured.size().x + 9.0;
     let (rect, response) =
         ui.allocate_exact_size(egui::Vec2::new(width, 26.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            active,
+            label,
+        )
+    });
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
     let bg = if active {
@@ -194,6 +214,14 @@ pub(super) fn terminal_labeled_button(
             rect.shrink(0.5),
             egui::CornerRadius::same(7),
             Stroke::new(1.0, terminal_alpha(palette.accent, 90)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(7),
+            Stroke::new(2.0, palette.accent),
             egui::StrokeKind::Inside,
         );
     }
@@ -241,6 +269,14 @@ pub(super) fn terminal_search_toggle(
     let width = (measured.size().x + 16.0).max(26.0);
     let (rect, response) =
         ui.allocate_exact_size(egui::Vec2::new(width, 24.0), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            ui.is_enabled(),
+            active,
+            label,
+        )
+    });
     let hovered = response.hovered();
     let bg = if active {
         terminal_alpha(palette.accent, 34)
@@ -257,6 +293,14 @@ pub(super) fn terminal_search_toggle(
             rect.shrink(0.5),
             egui::CornerRadius::same(6),
             Stroke::new(1.0, terminal_alpha(palette.accent, 90)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            Stroke::new(2.0, palette.accent),
             egui::StrokeKind::Inside,
         );
     }

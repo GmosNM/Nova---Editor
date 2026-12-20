@@ -99,12 +99,18 @@ impl EditorApp {
         self.refresh_outline_items();
         let palette = self.palette;
         let mut jump = None;
-        egui::Panel::right("outline-panel")
+        let panel = if rtl_ui() {
+            egui::Panel::left("outline-panel")
+        } else {
+            egui::Panel::right("outline-panel")
+        };
+        panel
             .default_size(230.0)
             .min_size(170.0)
             .resizable(true)
             .frame(egui::Frame::NONE.fill(palette.panel))
             .show(root_ui, |ui| {
+                rtl_root_ui(ui, |ui| {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
@@ -114,7 +120,7 @@ impl EditorApp {
                             .size(11.0)
                             .color(palette.muted),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(rtl_end_layout(), |ui| {
                         if ui.small_button("×").on_hover_text("Hide outline").clicked() {
                             self.workspace_state.outline_open = false;
                         }
@@ -217,6 +223,7 @@ impl EditorApp {
                             });
                         }
                     });
+                });
             });
         if let Some(item) = jump {
             self.jump_to_outline_item(item);

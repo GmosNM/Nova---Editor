@@ -16,10 +16,15 @@ pub(crate) fn install_panic_reporter() {
     let main_thread = std::thread::current().id();
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let report = crate::platform::crash::record_panic(info);
         previous_hook(info);
         if std::thread::current().id() == main_thread {
+            let detail = report
+                .as_ref()
+                .map(|path| format!("\n\nA crash report was saved to:\n{}", path.display()))
+                .unwrap_or_default();
             let message = wide(&format!(
-                "Nova encountered an unexpected error:\n\n{info}\n\nPress Ctrl+C to copy this message."
+                "Nova encountered an unexpected error:\n\n{info}{detail}\n\nPress Ctrl+C to copy this message."
             ));
             let title = wide("Nova error");
             unsafe {

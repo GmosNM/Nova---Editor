@@ -367,6 +367,10 @@ impl EditorApp {
             }
         };
         let mut command = std::process::Command::new(exe);
+        if let Some(directory) = self.config_dir.as_deref() {
+            command.arg("--data-dir").arg(directory);
+        }
+        command.arg("--new-window").arg("--new-instance");
         if let Some(root) = self.workspace.root() {
             command.arg(root);
         }

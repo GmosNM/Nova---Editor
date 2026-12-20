@@ -4,7 +4,7 @@ Nova is a fast, local-first text editor for Windows, written in Rust.
 
 It combines a modern code editor, language-server intelligence, Git tools, an integrated terminal, and optional AI assistance in one lightweight app.
 
-**Status:** active development (0.7 development line). See [ROADMAP.md](ROADMAP.md) for the plan to 1.0.
+**Status:** 1.0 platform complete in the 1.0.0 development line. Release signing, installer build, update manifests, SBOM/checksums, CI quality gates, and release checklists are implemented; see [ROADMAP.md](ROADMAP.md) for remaining release sign-off work.
 
 ## Quick start
 
@@ -28,8 +28,72 @@ cargo run
 For an optimized build:
 
 ```powershell
-cargo build --release
+cargo build --locked --release
 ```
+
+### Distribution and portable builds
+
+The release workflow builds signed Windows artifacts:
+
+- Per-user and all-users MSI installers with Start menu shortcuts, clean
+  uninstall, file associations, and "Open with Nova" shell integration.
+- A portable ZIP containing `Nova.exe`, a `Nova.portable` marker, and
+  `README.txt`; data and settings live in `NovaData` next to the executable.
+- A standalone signed executable used as the update package, plus signed
+  stable/beta update manifests, `SHA256SUMS.txt`, CycloneDX SBOM, dependency
+  inventory, and build provenance attestation.
+
+Build the artifacts locally with `scripts/build-portable.ps1`,
+`scripts/build-installer.ps1` (requires WiX v4/v5), `scripts/sign-release.ps1`,
+`scripts/new-update-manifest.ps1`, `scripts/export-sbom.ps1`, and
+`scripts/write-checksums.ps1`. See [docs/RELEASE.md](docs/RELEASE.md).
+
+## Command line
+
+```text
+Nova.exe [path[:line[:column]] ...]
+Nova.exe --new-window <path>
+Nova.exe --goto <path:line[:column]>
+Nova.exe --new-instance
+Nova.exe --portable
+Nova.exe --data-dir <path>
+Nova.exe --export-diagnostics [bundle.zip]
+Nova.exe --register-shell
+Nova.exe --unregister-shell
+Nova.exe --help
+Nova.exe --version
+```
+
+`-n`/`--new-window` and `--goto` forward to an existing instance by default
+(single-instance mode); `--new-instance` starts a separate process. The
+`Nova update` CLI manages update keys, manifest signing/verification, and
+update checks; `Nova extension` provides extension packaging/validation
+commands.
+
+## Platform, accessibility, and reliability
+
+- **Updates:** stable and beta channels, Ed25519 manifest signatures, HTTPS
+  enforcement, version/size/SHA-256 checks, staged install with startup health
+  check, rollback on failure, and manual update checks in Settings.
+- **Shell integration:** per-user file associations for 27 source/config
+  extensions, Start menu/taskbar integration with AUMID `Gmos.Nova.Editor`,
+  jump list recent files, and Open with Nova.
+- **Diagnostics:** structured JSON-line logs with redaction and rotation,
+  local crash reports with optional minidump, opt-in HTTPS crash upload,
+  diagnostics bundle export, and **Copy diagnostics**.
+- **Security:** workspace trust gates tasks, AI commands, debug adapters, and
+  privileged extension capabilities; task command allowlists; Ed25519
+  extension signatures and WASM sandbox; see [SECURITY.md](SECURITY.md) and
+  [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+- **Accessibility and i18n:** keyboard focus rings, screen-reader roles and
+  live announcements, high-contrast theme, color-blind-safe diagnostic
+  palettes, 75–200% UI scaling, reduced-motion toggles, built-in translations
+  for English, Spanish, French, German, Portuguese (Brazil), and Arabic with
+  user locale overlays. See [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md).
+- **Quality:** CI runs tests, short soak smoke, `cargo audit`, startup and
+  typing benchmarks, and SBOM validation. See [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md),
+  [docs/DEPENDENCY_AUDIT.md](docs/DEPENDENCY_AUDIT.md), and
+  [BENCHMARKS.md](BENCHMARKS.md).
 
 ## What Nova can do
 
@@ -188,10 +252,24 @@ All shortcuts can be reviewed through the command palette.
 Run tests:
 
 ```powershell
-cargo test
+cargo test --locked -- --test-threads=1
 ```
 
-See [BENCHMARKS.md](BENCHMARKS.md) for startup, typing, and project-search measurements, and [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md) for the manual checks that complement the automated test suite.
+Short soak smoke, startup benchmark, and release artifact validation:
+
+```powershell
+./scripts/run-soak.ps1 -Seconds 8 -Iterations 1
+./scripts/benchmark-startup.ps1 -ExePath target/release/Nova.exe -ColdRuns 2 -WarmRuns 5
+./scripts/export-sbom.ps1 -OutputPath dist/Nova-sbom.cdx.json -InventoryPath dist/Nova-dependencies.json
+```
+
+See [BENCHMARKS.md](BENCHMARKS.md) for typing, startup, and project-search
+measurements, [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md) for the manual
+checks that complement the automated test suite, [docs/RELEASE.md](docs/RELEASE.md)
+for signing and release steps, [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md)
+for quality gates and soak/error-boundary details, [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)
+for the accessibility audit, and [docs/EXTENSION_API.md](docs/EXTENSION_API.md)
+for the extension contract.
 
 ### Project layout
 
@@ -203,6 +281,14 @@ See [BENCHMARKS.md](BENCHMARKS.md) for startup, typing, and project-search measu
 - `src/tasks/`: task detection, variables, process control, and problem matchers
 - `src/lsp/`: language-server client, protocol, lifecycle, and diagnostics
 - `src/git/`: repository inspection, history, branches, remotes, stash, worktrees, and operations
-- `src/platform/`: Windows integration, filesystem helpers, and environment path refresh
+- `src/debug/`, `src/testing/`: debug adapter client and test explorer/coverage/JUnit support
+- `src/extensions/`: declarative manifests, WASM sandbox, signing, marketplace, and external tools
+- `src/ai/`: provider CLI/HTTP integration, chat threads, workspace indexing, and patches
+- `src/platform/`: Windows integration, filesystem helpers, CLI, shell integration, crash/diagnostics, logging, and updater
+- `src/i18n.rs`: localization catalogs and locale/RTL helpers
 - `src/syntax.rs`, `src/markdown.rs`, `src/search.rs`, `src/tabs.rs`: highlighting, preview, search, and tab models
 - `src/language.rs`, `src/app/*_tests.rs`: language helpers and domain-focused test suites
+- `packaging/`: WiX MSI source and portable README
+- `scripts/`: release, signing, installer, portable, SBOM, benchmark, soak, update manifest, and checksum helpers
+- `.github/workflows/`: CI and release pipelines
+- `docs/`: security, release, threat model, accessibility, dependency audit, quality gates, and extension API documentation

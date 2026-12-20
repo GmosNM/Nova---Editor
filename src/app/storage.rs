@@ -3,16 +3,7 @@ use super::*;
 pub(super) use crate::platform::fs::atomic_replace_file;
 
 pub(super) fn app_data_directory() -> io::Result<PathBuf> {
-    env::var_os("APPDATA")
-        .or_else(|| env::var_os("LOCALAPPDATA"))
-        .map(PathBuf::from)
-        .map(|path| path.join("Nova"))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "APPDATA and LOCALAPPDATA are not configured",
-            )
-        })
+    crate::platform::paths::data_dir()
 }
 
 pub(super) fn load_editor_config(directory: &Path) -> io::Result<EditorConfig> {

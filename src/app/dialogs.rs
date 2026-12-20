@@ -154,6 +154,34 @@ pub(super) fn validate_settings_draft(
         } else {
             Some("Default terminal profile not found")
         }
+    } else if !config.ui.ui_scale.is_finite() || !(0.75..=2.0).contains(&config.ui.ui_scale) {
+        Some("Interface scale must be between 75% and 200%")
+    } else if {
+        let locale = config.ui.locale.trim();
+        locale.is_empty()
+            || locale.len() > 32
+            || !locale
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    } {
+        Some("Interface language must be a locale code such as en, es, fr, de, pt-BR or ar")
+    } else if !(16..=65_536).contains(&config.diagnostics.log_max_kb) {
+        Some("Log rotation size must be between 16 and 65536 KB")
+    } else if !(1..=50).contains(&config.diagnostics.log_keep_files) {
+        Some("Log files kept must be between 1 and 50")
+    } else if !config.diagnostics.upload_endpoint.trim().is_empty()
+        && crate::platform::updater::validate_https_url(&config.diagnostics.upload_endpoint).is_err()
+    {
+        Some("Crash upload endpoint must be an https:// URL without whitespace")
+    } else if !config.updates.manifest_url.trim().is_empty()
+        && crate::platform::updater::validate_https_url(&config.updates.manifest_url).is_err()
+    {
+        Some("Update manifest URL must be an https:// URL without whitespace")
+    } else if config.updates.trusted_public_keys.iter().any(|key| {
+        let key = key.trim();
+        key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        Some("Each trusted update signing key must be 64 hex characters")
     } else {
         None
     }
@@ -172,22 +200,41 @@ fn diagnostic_severity_label(severity: u32) -> &'static str {
     }
 }
 
-fn settings_page_meta(tab: usize) -> (&'static str, &'static str) {
-    match tab {
-        0 => ("General", "Editor behavior, motion, and recovery"),
-        1 => ("Appearance", "Theme, whitespace, and token colors"),
-        2 => ("Typography", "Fonts, sizing, and per-language overrides"),
-        3 => ("Keys", "Shortcuts and command bindings"),
-        4 => ("AI", "Provider, command, and sign-in"),
-        5 => ("Language servers", "LSP setup, Python, and diagnostics"),
-        6 => ("Workspace", "Trust, overrides, and workspace files"),
-        7 => ("Terminal", "Profiles, appearance, search and integration"),
-        8 => ("Files & safety", "External changes, backups, and large files"),
-        9 => ("UI & icons", "Layout, panels, title bar, status bar, themes and file icons"),
-        10 => ("Languages", "Per-language indentation, wrapping, rulers, formatter and diagnostics"),
-        _ => ("Settings", "Configure Nova"),
-    }
+fn settings_page_meta(tab: usize) -> (String, String) {
+    let (key, subtitle) = match tab {
+        0 => ("settings.section.general", "Editor behavior, motion, and recovery"),
+        1 => ("settings.section.appearance", "Theme, whitespace, and token colors"),
+        2 => ("settings.section.typography", "Fonts, sizing, and per-language overrides"),
+        3 => ("settings.section.keys", "Shortcuts and command bindings"),
+        4 => ("settings.section.ai", "Provider, command, and sign-in"),
+        5 => ("settings.section.language_servers", "LSP setup, Python, and diagnostics"),
+        6 => ("settings.section.workspace", "Trust, overrides, and workspace files"),
+        7 => ("settings.section.terminal", "Profiles, appearance, search and integration"),
+        8 => ("settings.section.files_safety", "External changes, backups, and large files"),
+        9 => ("settings.section.ui_icons", "Layout, panels, title bar, status bar, themes and file icons"),
+        10 => ("settings.section.languages", "Per-language indentation, wrapping, rulers, formatter and diagnostics"),
+        11 => ("settings.accessibility.title", "Keyboard focus, motion, scaling, contrast, and language"),
+        12 => ("settings.release.title", "Crash reports, diagnostics bundles, updates, and shell integration"),
+        _ => ("settings.title", "Configure Nova"),
+    };
+    (crate::i18n::t(key), subtitle.to_owned())
 }
+
+const SETTINGS_SECTION_KEYS: [&str; 13] = [
+    "settings.section.general",
+    "settings.section.appearance",
+    "settings.section.typography",
+    "settings.section.keys",
+    "settings.section.ai",
+    "settings.section.language_servers",
+    "settings.section.workspace",
+    "settings.section.terminal",
+    "settings.section.files_safety",
+    "settings.section.ui_icons",
+    "settings.section.languages",
+    "settings.section.accessibility",
+    "settings.section.release",
+];
 
 fn apply_palette_visuals(ctx: &egui::Context, theme: ThemeChoice, palette: Palette) {
     let mut visuals = match theme {
@@ -220,6 +267,11 @@ fn apply_palette_visuals(ctx: &egui::Context, theme: ThemeChoice, palette: Palet
         widget.corner_radius = egui::CornerRadius::same(6);
         widget.bg_stroke = egui::Stroke::new(1.0, palette.border);
     }
+    // Keyboard focus uses the active visuals in egui, so make the focused
+    // stroke a clearly visible accent ring instead of a hairline border.
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0, palette.accent);
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(2.0, palette.accent);
+    visuals.selection.stroke = egui::Stroke::new(1.0, palette.text);
     ctx.set_visuals(visuals);
 }
 
@@ -358,7 +410,7 @@ impl EditorApp {
                 self.search.input_focused = true;
             }
             if ui
-                .add(egui::Button::new("↑").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("↑").sense(egui::Sense::click()))
                 .clicked()
             {
                 self.navigate_search(true);
@@ -366,7 +418,7 @@ impl EditorApp {
                 self.search.input_focused = true;
             }
             if ui
-                .add(egui::Button::new("↓").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("↓").sense(egui::Sense::click()))
                 .clicked()
             {
                 self.navigate_search(false);
@@ -388,7 +440,7 @@ impl EditorApp {
                         self.search.case_sensitive,
                         RichText::new("Aa").strong(),
                     )
-                    .sense(egui::Sense::CLICK),
+                    .sense(egui::Sense::click()),
                 )
                 .on_hover_text("Match case")
                 .clicked()
@@ -402,7 +454,7 @@ impl EditorApp {
                         self.search.whole_word,
                         RichText::new("ab").strong(),
                     )
-                    .sense(egui::Sense::CLICK),
+                    .sense(egui::Sense::click()),
                 )
                 .on_hover_text("Match whole word")
                 .clicked()
@@ -413,7 +465,7 @@ impl EditorApp {
             if ui
                 .add(
                     egui::Button::selectable(self.search.regex, RichText::new(".*").strong())
-                        .sense(egui::Sense::CLICK),
+                        .sense(egui::Sense::click()),
                 )
                 .on_hover_text("Use regular expression")
                 .clicked()
@@ -422,7 +474,7 @@ impl EditorApp {
                 options_changed = true;
             }
             if ui
-                .add(egui::Button::new("×").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("×").sense(egui::Sense::click()))
                 .on_hover_text("Close search (Esc)")
                 .clicked()
             {
@@ -442,13 +494,13 @@ impl EditorApp {
             add_text_edit_context_menu(&replacement, ctx, &self.replace_text);
             self.search.input_focused |= replacement.has_focus();
             if ui
-                .add(egui::Button::new("Replace").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("Replace").sense(egui::Sense::click()))
                 .clicked()
             {
                 self.replace_matches(false);
             }
             if ui
-                .add(egui::Button::new("Replace all").sense(egui::Sense::CLICK))
+                .add(egui::Button::new("Replace all").sense(egui::Sense::click()))
                 .clicked()
             {
                 self.replace_matches(true);
@@ -1507,7 +1559,8 @@ impl EditorApp {
         let mut import_clicked = false;
         let mut export_clicked = false;
         let mut close_clicked = false;
-        egui::Window::new("Settings")
+        let settings_title = crate::i18n::t("settings.title");
+        egui::Window::new(settings_title)
             .open(&mut visible)
             .default_size([900.0, 660.0])
             .min_width(680.0)
@@ -1519,6 +1572,7 @@ impl EditorApp {
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
+                rtl_root_ui(ui, |ui| {
                 self.show_settings_toolbar(ui, &mut import_clicked, &mut export_clicked);
                 ui.add_space(4.0);
                 let (top_divider, _) = ui.allocate_exact_size(
@@ -1534,6 +1588,10 @@ impl EditorApp {
                 let tab = self.settings_tab;
                 let query = self.settings_search.trim().to_lowercase();
                 let searching = !query.is_empty();
+                let section_labels: Vec<String> = SETTINGS_SECTION_KEYS
+                    .iter()
+                    .map(|key| crate::i18n::t(key))
+                    .collect();
                 let section = |index: usize, name: &str, keywords: &str| -> bool {
                     if searching {
                         name.to_lowercase().contains(&query)
@@ -1550,6 +1608,9 @@ impl EditorApp {
                             .binding_for(definition.id)
                             .unwrap_or_else(|| definition.default_shortcut.to_owned());
                         definition.label.to_lowercase().contains(&query)
+                            || crate::i18n::command_label(definition.id, definition.label)
+                                .to_lowercase()
+                                .contains(&query)
                             || definition.id.contains(&query)
                             || binding.to_lowercase().contains(&query)
                     });
@@ -1558,33 +1619,18 @@ impl EditorApp {
                     ui.spacing_mut().item_spacing = egui::Vec2::new(0.0, 4.0);
                     ui.allocate_ui_with_layout(
                         egui::Vec2::new(156.0, body_height),
-                        egui::Layout::top_down(egui::Align::LEFT),
+                        egui::Layout::top_down(rtl_start_align()),
                         |ui| {
                             ui.set_min_width(156.0);
                             ui.set_max_width(156.0);
                             ui.label(
-                                RichText::new("SECTIONS")
+                                RichText::new(crate::i18n::t("settings.sections"))
                                     .strong()
                                     .size(10.0)
                                     .color(self.palette.muted),
                             );
                             ui.add_space(4.0);
-                            for (index, label) in [
-                                "General",
-                                "Appearance",
-                                "Typography",
-                                "Keys",
-                                "AI",
-                                "Language servers",
-                                "Workspace",
-                                "Terminal",
-                                "Files & safety",
-                                "UI & icons",
-                                "Languages",
-                            ]
-                            .iter()
-                            .enumerate()
-                            {
+                            for (index, label) in section_labels.iter().enumerate() {
                                 if settings_nav_button(
                                     ui,
                                     label,
@@ -1612,10 +1658,13 @@ impl EditorApp {
                     let content_width = ui.available_width().max(200.0);
                     ui.allocate_ui_with_layout(
                         egui::Vec2::new(content_width, body_height),
-                        egui::Layout::top_down(egui::Align::LEFT),
+                        egui::Layout::top_down(rtl_start_align()),
                         |ui| {
                             let (page_title, page_subtitle) = if searching {
-                                ("Search results", "Sections and commands matching your search")
+                                (
+                                    "Search results".to_owned(),
+                                    "Sections and commands matching your search".to_owned(),
+                                )
                             } else {
                                 settings_page_meta(self.settings_tab)
                             };
@@ -1637,19 +1686,19 @@ impl EditorApp {
                                 .max_height(scroll_height)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                    if section(0, "General", "word wrap indent format inlay hints vim cursor motion breadcrumbs minimap smooth sticky reduced blink") {
+                    if section(0, &section_labels[0], "word wrap indent format inlay hints vim cursor motion breadcrumbs minimap smooth sticky reduced blink") {
                         self.show_settings_general(ui);
                     }
-                    if section(1, "Appearance", "theme appearance colors overrides whitespace line endings rulers rainbow brackets current scope highlight") {
+                    if section(1, &section_labels[1], "theme appearance colors overrides whitespace line endings rulers rainbow brackets current scope highlight") {
                         self.show_settings_appearance(ui);
                     }
-                    if section(2, "Typography", "font size line height fallback ligatures language sizes") {
+                    if section(2, &section_labels[2], "font size line height fallback ligatures language sizes") {
                         self.show_settings_typography(ui);
                     }
-                    if key_command_match || section(3, "Keys", "keys shortcuts keybindings bindings chord timeout conflicts scope reset") {
+                    if key_command_match || section(3, &section_labels[3], "keys shortcuts keybindings bindings chord timeout conflicts scope reset") {
                         self.show_settings_keys(ui);
                     }
-                    if section(4, "AI", "ai provider copilot qoder sign in command build") {
+                    if section(4, &section_labels[4], "ai provider copilot qoder sign in command build") {
                         settings_heading(ui, "AI", &self.palette);
                     let ai_palette = self.palette;
                     ui.label("AI provider");
@@ -1895,7 +1944,7 @@ impl EditorApp {
                         | settings::AiProvider::LocalServer => {}
                     }
                     }
-                    if section(5, "Language servers", "language servers lsp type checking pyright python interpreter environment venv") {
+                    if section(5, &section_labels[5], "language servers lsp type checking pyright python interpreter environment venv") {
                     ui.separator();
                     settings_heading(ui, "Language servers", &self.palette);
                     ui.label("Type checking and import/search settings for all language servers.");
@@ -2088,7 +2137,7 @@ impl EditorApp {
                         );
                     }
                     }
-                    if section(6, "Workspace", "workspace overrides sparse folder") {
+                    if section(6, &section_labels[6], "workspace overrides sparse folder") {
                     ui.separator();
                     settings_heading(ui, "Workspace settings", &self.palette);
                     let workspace_root = self.workspace.root().map(Path::to_path_buf);
@@ -2538,23 +2587,29 @@ impl EditorApp {
                         ui.label("Open a workspace folder to configure per-workspace overrides.");
                     }
                     }
-                    if section(7, "Terminal", "terminal shell powershell cmd bash wsl working directory profile scrollback font cursor bell copy select right click paste regex integration wsl remote") {
+                    if section(7, &section_labels[7], "terminal shell powershell cmd bash wsl working directory profile scrollback font cursor bell copy select right click paste regex integration wsl remote") {
                         self.show_settings_terminal_ui(ui);
                     }
-                    if section(8, "Files & safety", "files autosave watcher external reload backups history version large file safety chord") {
+                    if section(8, &section_labels[8], "files autosave watcher external reload backups history version large file safety chord") {
                         self.show_settings_safety(ui);
                     }
-                    if section(9, "UI & icons", "layout preset explorer dock docking panels right order panel order activity bar menu bar compact title bar traffic lights status bar status items icon icons icon theme mapping badges visibility theme preview theme editor import export") {
+                    if section(9, &section_labels[9], "layout preset explorer dock docking panels right order panel order activity bar menu bar compact title bar traffic lights status bar status items icon icons icon theme mapping badges visibility theme preview theme editor import export") {
                         self.show_settings_ui_icons(ui);
                     }
-                    if section(10, "Languages", "languages language per-language tab size word wrap rulers formatter diagnostics format on save extension language override") {
+                    if section(10, &section_labels[10], "languages language per-language tab size word wrap rulers formatter diagnostics format on save extension language override") {
                         self.show_settings_languages(ui);
+                    }
+                    if section(11, &section_labels[11], "accessibility focus keyboard motion animation scale zoom language locale rtl high contrast color blind diagnostics palette reduced motion") {
+                        self.show_settings_accessibility(ui);
+                    }
+                    if section(12, &section_labels[12], "diagnostics logs logging rotation crash dump upload bundle export update channel stable beta manifest signature rollback restart shell association open with") {
+                        self.show_settings_release(ui);
                     }
                                 });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 let save_button = egui::Button::new(
-                                    RichText::new("Save settings")
+                                    RichText::new(crate::i18n::t("settings.save"))
                                         .strong()
                                         .color(self.palette.bg),
                                 )
@@ -2565,12 +2620,14 @@ impl EditorApp {
                                 if ui.add(save_button).clicked() {
                                     save = true;
                                 }
-                                if topbar_action_button(ui, "Close", false, &self.palette).clicked() {
+                                let close_label = crate::i18n::t("settings.close");
+                                if topbar_action_button(ui, &close_label, false, &self.palette).clicked() {
                                     close_clicked = true;
                                 }
                             });
                         },
                     );
+                });
                 });
             });
         if close_clicked {
@@ -2669,10 +2726,272 @@ impl EditorApp {
             (effective_theme_choice(&self.config, &manifests), self.palette)
         };
         apply_palette_visuals(ctx, theme, palette);
+        let scale = self.config.ui.ui_scale.clamp(0.75, 2.0);
+        if (ctx.zoom_factor() - scale).abs() > 0.001 {
+            ctx.set_zoom_factor(scale);
+        }
+        crate::i18n::configure(&self.config.ui.locale, self.config_dir.as_deref());
+        if let Some(directory) = self.config_dir.as_deref() {
+            crate::platform::logging::update_rotation(
+                u64::from(self.config.diagnostics.log_max_kb).saturating_mul(1024),
+                self.config.diagnostics.log_keep_files as usize,
+            );
+            let endpoint = self.config.diagnostics.upload_endpoint.trim();
+            crate::platform::crash::configure(
+                directory,
+                self.config.diagnostics.local_crash_dumps,
+                self.config.diagnostics.upload_opt_in,
+                (!endpoint.is_empty()).then_some(endpoint),
+            );
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(
             !self.config.ui.title_bar.is_custom(),
         ));
         configure_windows_fonts(ctx, &self.config.font_fallbacks, self.config.font_ligatures).err()
+    }
+
+    fn show_settings_accessibility(&mut self, ui: &mut egui::Ui) {
+        settings_heading(ui, "Display and scaling", &self.palette);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::i18n::t("settings.font_scale"));
+            ui.add(
+                egui::Slider::new(&mut self.settings_draft.ui.ui_scale, 0.75..=2.0)
+                    .custom_formatter(|value, _| format!("{:.0}%", value * 100.0)),
+            );
+            ui.label(
+                RichText::new("Applied to the whole interface when settings are saved.")
+                    .small()
+                    .color(self.palette.muted),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::i18n::t("settings.locale"));
+            let selected = crate::i18n::normalize_locale(&self.settings_draft.ui.locale);
+            egui::ComboBox::from_id_salt("settings-locale")
+                .selected_text(
+                    crate::i18n::SUPPORTED_LOCALES
+                        .iter()
+                        .find(|(code, _)| *code == selected)
+                        .map(|(_, label)| (*label).to_owned())
+                        .unwrap_or_else(|| selected.clone()),
+                )
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for (code, label) in crate::i18n::SUPPORTED_LOCALES {
+                        ui.selectable_value(
+                            &mut self.settings_draft.ui.locale,
+                            (*code).to_owned(),
+                            *label,
+                        );
+                    }
+                });
+            if crate::i18n::is_rtl_locale(&self.settings_draft.ui.locale) {
+                ui.label(
+                    RichText::new("Right-to-left preview: main shell chrome (menus, toolbars, activity bar, panel sides, status bar) and Settings navigation mirror their layout. Code, terminal output, Markdown preview, custom-painted tree/list rows, and most standalone dialogs remain left-to-right. egui does not yet shape bidirectional text, so mixed-direction strings may not display in perfect reading order.")
+                        .small()
+                        .color(self.palette.muted),
+                );
+            }
+        });
+        ui.separator();
+        settings_heading(ui, "Diagnostic colors and contrast", &self.palette);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::i18n::t("settings.color_blind_palette"));
+            for mode in settings::ColorBlindMode::ALL {
+                ui.selectable_value(
+                    &mut self.settings_draft.ui.color_blind_palette,
+                    mode,
+                    mode.label(),
+                );
+            }
+        });
+        ui.label(
+            RichText::new("High-contrast themes use the same accent focus ring and readable diagnostic colors.")
+                .small()
+                .color(self.palette.muted),
+        );
+        ui.separator();
+        settings_heading(ui, "Motion and animations", &self.palette);
+        ui.checkbox(
+            &mut self.settings_draft.reduced_motion,
+            crate::i18n::t("settings.reduced_motion"),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(!self.settings_draft.reduced_motion, |ui| {
+                ui.checkbox(&mut self.settings_draft.smooth_scroll, "Smooth scrolling");
+                ui.checkbox(&mut self.settings_draft.smooth_caret, "Smooth cursor motion");
+                ui.checkbox(&mut self.settings_draft.cursor_blink, "Blinking cursor");
+            });
+        });
+        ui.label(
+            RichText::new("Keyboard focus rings are shown on buttons, settings navigation, and custom controls.")
+                .small()
+                .color(self.palette.muted),
+        );
+    }
+
+    fn show_settings_release(&mut self, ui: &mut egui::Ui) {
+        let release_status = self.release_status.clone();
+        settings_heading(ui, "Diagnostics and logging", &self.palette);
+        ui.checkbox(
+            &mut self.settings_draft.diagnostics.local_crash_dumps,
+            "Write local crash dumps",
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.settings_draft.diagnostics.upload_opt_in,
+                "Upload crash reports (opt-in)",
+            );
+            ui.add(
+                egui::TextEdit::singleline(
+                    &mut self.settings_draft.diagnostics.upload_endpoint,
+                )
+                .hint_text("https://crash.example.com/upload")
+                .desired_width(260.0),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Log rotation size (KB)");
+            ui.add(
+                egui::DragValue::new(&mut self.settings_draft.diagnostics.log_max_kb)
+                    .range(16..=65_536),
+            );
+            ui.label("Log files kept");
+            ui.add(
+                egui::DragValue::new(&mut self.settings_draft.diagnostics.log_keep_files)
+                    .range(1..=50),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            if topbar_action_button(
+                ui,
+                &crate::i18n::t("settings.copy_diagnostics"),
+                false,
+                &self.palette,
+            )
+            .clicked()
+            {
+                self.copy_diagnostics(ui.ctx());
+            }
+            if topbar_action_button(
+                ui,
+                &crate::i18n::t("settings.export_diagnostics"),
+                false,
+                &self.palette,
+            )
+            .clicked()
+            {
+                self.export_diagnostics_bundle();
+            }
+        });
+        ui.separator();
+        settings_heading(ui, "Updates", &self.palette);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Update channel");
+            for channel in crate::platform::updater::UpdateChannel::all() {
+                ui.selectable_value(
+                    &mut self.settings_draft.updates.channel,
+                    channel,
+                    channel.label(),
+                );
+            }
+            ui.label(
+                RichText::new(format!(
+                    "Current version: {}",
+                    crate::platform::updater::current_version()
+                ))
+                .small()
+                .color(self.palette.muted),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Manifest URL");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings_draft.updates.manifest_url)
+                    .hint_text("https://releases.example.com/nova/manifest.json")
+                    .desired_width(360.0),
+            );
+        });
+        ui.label("Trusted update signing keys (one 64-character hex Ed25519 public key per line)");
+        let mut keys_text = self
+            .settings_draft
+            .updates
+            .trusted_public_keys
+            .join("\n");
+        let keys_response = ui.add(
+            egui::TextEdit::multiline(&mut keys_text)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        if keys_response.changed() {
+            self.settings_draft.updates.trusted_public_keys = keys_text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.settings_draft.updates.auto_check,
+                "Check for updates automatically on startup",
+            );
+            if topbar_action_button(
+                ui,
+                &crate::i18n::t("settings.check_updates"),
+                false,
+                &self.palette,
+            )
+            .clicked()
+            {
+                let updates = self.settings_draft.updates.clone();
+                self.start_update_check_with(&updates);
+            }
+            if topbar_action_button(
+                ui,
+                &crate::i18n::t("settings.restart_update"),
+                false,
+                &self.palette,
+            )
+            .clicked()
+            {
+                self.restart_to_install_update(ui.ctx());
+            }
+        });
+        if let Some(line) = self.update_status_line() {
+            ui.label(RichText::new(line).small().color(self.palette.muted));
+        } else if !release_status.trim().is_empty() {
+            ui.label(RichText::new(release_status).small().color(self.palette.muted));
+        }
+        ui.separator();
+        settings_heading(ui, "Windows shell integration", &self.palette);
+        ui.horizontal_wrapped(|ui| {
+            if topbar_action_button(
+                ui,
+                &crate::i18n::t("settings.register_shell"),
+                false,
+                &self.palette,
+            )
+            .clicked()
+            {
+                self.register_shell_integration();
+            }
+            if topbar_action_button(
+                ui,
+                &crate::i18n::t("settings.unregister_shell"),
+                false,
+                &self.palette,
+            )
+            .clicked()
+            {
+                self.unregister_shell_integration();
+            }
+        });
+        ui.label(
+            RichText::new("Registers per-user file associations, Start menu/taskbar shortcuts, jump list recent files, and Open with Nova.")
+                .small()
+                .color(self.palette.muted),
+        );
     }
 
     fn show_settings_toolbar(
@@ -2709,7 +3028,7 @@ impl EditorApp {
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut self.settings_search)
                                 .frame(egui::Frame::NONE)
-                                .hint_text("Search settings and commands...")
+                                .hint_text(crate::i18n::t("settings.search_hint"))
                                 .desired_width((field_width - 58.0).max(120.0)),
                         );
                         add_text_edit_context_menu(
@@ -2733,13 +3052,15 @@ impl EditorApp {
                         }
                     });
                 });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(rtl_end_layout(), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(4.0);
-                if topbar_action_button(ui, "Export JSON", false, &self.palette).clicked() {
+                let export_label = crate::i18n::t("settings.export_json");
+                if topbar_action_button(ui, &export_label, false, &self.palette).clicked() {
                     *export_clicked = true;
                 }
-                if topbar_action_button(ui, "Import JSON", false, &self.palette).clicked() {
+                let import_label = crate::i18n::t("settings.import_json");
+                if topbar_action_button(ui, &import_label, false, &self.palette).clicked() {
                     *import_clicked = true;
                 }
             });
@@ -3082,14 +3403,24 @@ impl EditorApp {
                 .color(self.palette.muted),
         );
         if !conflicts.is_empty() {
-            let labels: std::collections::HashMap<&str, &str> = defs
+            let labels: std::collections::HashMap<&str, String> = defs
                 .iter()
-                .map(|definition| (definition.id, definition.label))
+                .map(|definition| {
+                    (
+                        definition.id,
+                        crate::i18n::command_label(definition.id, definition.label),
+                    )
+                })
                 .collect();
             for (binding, commands) in &conflicts {
                 let names = commands
                     .iter()
-                    .map(|id| labels.get(id.as_str()).copied().unwrap_or(id.as_str()))
+                    .map(|id| {
+                        labels
+                            .get(id.as_str())
+                            .map(String::as_str)
+                            .unwrap_or(id.as_str())
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 ui.colored_label(
@@ -3117,14 +3448,17 @@ impl EditorApp {
                         .keys
                         .binding_for(definition.id)
                         .unwrap_or_else(|| definition.default_shortcut.to_owned());
+                    let localized_label =
+                        crate::i18n::command_label(definition.id, definition.label);
                     if !filter.is_empty()
                         && !definition.label.to_lowercase().contains(&filter)
+                        && !localized_label.to_lowercase().contains(&filter)
                         && !definition.id.contains(&filter)
                         && !binding.to_lowercase().contains(&filter)
                     {
                         continue;
                     }
-                    ui.label(definition.label);
+                    ui.label(localized_label);
                     let mut edited = self
                         .settings_binding_drafts
                         .get(definition.id)

@@ -201,6 +201,12 @@ pub(super) enum Action {
     CycleNavigationStyle,
     CycleTitleBarStyle,
     CycleIconStyle,
+    CopyDiagnostics,
+    ExportDiagnostics,
+    CheckUpdates,
+    RestartUpdate,
+    RegisterShell,
+    UnregisterShell,
 }
 
 #[derive(Clone, Copy)]
@@ -395,6 +401,12 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "cycle_navigation_style", label: "View: Cycle navigation style (top bar, activity bar, menu bar)", default_shortcut: "", scope: Global, action: Action::CycleNavigationStyle },
         CommandDef { id: "cycle_title_bar_style", label: "View: Cycle title bar style", default_shortcut: "", scope: Global, action: Action::CycleTitleBarStyle },
         CommandDef { id: "cycle_icon_style", label: "View: Cycle file icon style", default_shortcut: "", scope: Global, action: Action::CycleIconStyle },
+        CommandDef { id: "copy_diagnostics", label: "Help: Copy diagnostics", default_shortcut: "", scope: Global, action: Action::CopyDiagnostics },
+        CommandDef { id: "export_diagnostics", label: "Help: Export diagnostics bundle", default_shortcut: "", scope: Global, action: Action::ExportDiagnostics },
+        CommandDef { id: "check_updates", label: "Help: Check for updates", default_shortcut: "", scope: Global, action: Action::CheckUpdates },
+        CommandDef { id: "restart_update", label: "Help: Restart to install update", default_shortcut: "", scope: Global, action: Action::RestartUpdate },
+        CommandDef { id: "register_shell", label: "Help: Register file associations and Open with Nova", default_shortcut: "", scope: Global, action: Action::RegisterShell },
+        CommandDef { id: "unregister_shell", label: "Help: Unregister shell integration", default_shortcut: "", scope: Global, action: Action::UnregisterShell },
     ];
     for &(label, kind) in CaseTransform::ALL {
         let id = match kind {
@@ -559,10 +571,10 @@ impl EditorApp {
     }
 }
 
-fn palette_actions() -> Vec<(&'static str, Action)> {
+fn palette_actions() -> Vec<(String, Action)> {
     command_definitions()
         .into_iter()
-        .map(|definition| (definition.label, definition.action))
+        .map(|definition| (crate::i18n::command_label(definition.id, definition.label), definition.action))
         .collect()
 }
 
@@ -712,6 +724,11 @@ impl EditorApp {
                 Some(relative) => format!("python \"{}\"", relative.display()),
                 None => project_command(&root, test)?.to_owned(),
             };
+            if !self.config.tasks.allows_command(&command) {
+                return Err(format!(
+                    "Command '{command}' is not allowed by tasks.allowed_commands"
+                ));
+            }
             self.terminal.run_in_new_session(&root, &command)?;
             Ok::<_, String>(command)
         })();
@@ -749,12 +766,13 @@ impl EditorApp {
         let query = self.commands.query.clone();
         let mut candidates: Vec<(i64, String, PaletteCommand)> = Vec::new();
         for (label, action) in palette_actions() {
-            if let Some(score) = fuzzy_match_score(&query, label) {
+            if let Some(score) = fuzzy_match_score(&query, &label) {
                 let shortcut = command_definitions()
                     .into_iter()
                     .find(|definition| definition.action == action)
                     .map(|definition| self.shortcut_for_id(definition.id))
                     .filter(|shortcut| !shortcut.trim().is_empty());
+                let label = label.as_str();
                 let display = shortcut.map_or_else(
                     || label.to_owned(),
                     |shortcut| format!("{label}    {shortcut}"),
@@ -1257,6 +1275,12 @@ impl EditorApp {
                     self.apply_effective_config();
                     self.status = format!("File icons: {}", next.label());
                 }
+                Action::CopyDiagnostics => self.copy_diagnostics(ctx),
+                Action::ExportDiagnostics => self.export_diagnostics_bundle(),
+                Action::CheckUpdates => self.start_update_check_from_config(),
+                Action::RestartUpdate => self.restart_to_install_update(ctx),
+                Action::RegisterShell => self.register_shell_integration(),
+                Action::UnregisterShell => self.unregister_shell_integration(),
             }
         }
 

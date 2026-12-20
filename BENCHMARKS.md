@@ -1,10 +1,43 @@
 # Performance measurements
 
-Measured on Windows x64 with an Intel Core i5-9400F (6 logical processors), using an optimized local build. These are exploratory measurements, not guaranteed performance targets.
+Measured on Windows x64 with an Intel Core i5-9400F (6 logical processors),
+using an optimized local build. Results vary with disk cache, CPU load, and
+graphics configuration; the startup budgets below are enforced by tooling.
+
+## Startup budgets and CI tracking
+
+- **Warm start budget:** under 1000 ms (process launch to first frame ready).
+- **Cold start target:** 3000 ms on the reference machine, tracked in CI.
+
+`scripts/benchmark-startup.ps1` launches isolated Nova instances with
+`--new-instance --data-dir <temp>` and measures process-to-window,
+process-to-first-frame, and the application's logged `first frame ready`
+elapsed time. Cold runs use fresh temporary data directories; warm runs use a
+shared temporary data directory after a warmup launch.
+
+```powershell
+cargo build --locked --release
+./scripts/benchmark-startup.ps1 `
+  -ExePath target/release/Nova.exe `
+  -ColdRuns 2 `
+  -WarmRuns 5 `
+  -OutputJson dist/startup-benchmark.json `
+  -OutputMarkdown dist/startup-benchmark.md
+```
+
+The script exits non-zero when the warm budget is exceeded unless
+`-ReportOnly` is passed. CI runs it in the performance job and appends the
+Markdown report to the workflow step summary alongside the JSON artifact.
+Local validation of the script with one cold run and warm runs showed cold
+process-to-first-frame around 255 ms, warm process-to-first-frame around
+234 ms, and logged application first-frame time around 197 ms.
+
+## Recorded measurements
 
 | Workflow | Input | Result |
 | --- | --- | --- |
 | Startup | Process launch to first window handle, isolated app data; three runs | 454 ms first run; 44–45 ms subsequent runs |
+| Startup (scripted) | Process launch to first frame ready, isolated app data | ~255 ms cold; ~234 ms warm (logged app first frame ~197 ms) |
 | Project search | Missing query across 2,001 generated files, including one 1.8 MB Rust file | 40 ms warm cache (13 ms listing + 27 ms scan); 252 ms recorded on a cold run |
 | Typing budget | Ten individual edit-and-render frames in a 50,000-line, 1.8 MB Rust file | 0.2 ms median; 0.3 ms maximum |
 | Typing budget | Thirty edit-and-render frames in a 10,000-line, 360 KB Rust file | 0.44 ms median; 0.74 ms maximum (~2,287 fps equivalent) |
@@ -21,3 +54,26 @@ cargo test --release --offline hundred_mb_large_file_typing_budget -- --ignored 
 ```
 
 The project-search benchmark generates and removes its own temporary project; the 100 MiB benchmark builds its buffer in memory and does not write to disk. Results vary with disk cache, CPU load, and graphics configuration.
+
+## Memory, leaks, and soak
+
+- `ui_memory_profile_benchmark`: prints base/app/UI/workspace RSS and private
+  memory plus glyph-atlas and galley counts.
+- `idle_cpu_and_memory_leak_benchmark`: measures idle CPU/frame work and runs
+  repeated tab-lifecycle batches checking RSS, private bytes, and handle
+  counts.
+- `soak_` tests (ignored; run with `scripts/run-soak.ps1 -Seconds 7200`):
+  multi-tab editing/full UI frames, terminal spawn/output/close, Git
+  diff/stage/commit cycles, LSP edit/restart cycles, and AI provider turns.
+  Each samples private-byte growth after warmup and fails on excessive growth
+  (>512 MB default) while printing peak frame time, sessions, commits,
+  restarts, messages, and handles.
+
+Run the soak smoke with:
+
+```powershell
+./scripts/run-soak.ps1 -Seconds 8 -Iterations 1
+```
+
+See [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md) for budgets, error-boundary
+behavior, and release sign-off details.

@@ -100,7 +100,7 @@ impl EditorApp {
                                     .color(palette.accent),
                             );
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.with_layout(rtl_end_layout(), |ui| {
                             if ui.small_button("Remove").clicked() {
                                 remove_index = Some(index);
                             }
@@ -295,6 +295,32 @@ impl EditorApp {
             &mut self.settings_draft.tasks.auto_save_before_tasks,
             "Auto-save modified files before running tasks",
         );
+        ui.label(
+            RichText::new(
+                "Allowed task commands (one pattern per line; empty allows any command after workspace trust)",
+            )
+            .small()
+            .color(palette.muted),
+        );
+        let mut allowed_commands = self
+            .settings_draft
+            .tasks
+            .allowed_commands
+            .join("\n");
+        let response = ui.add(
+            egui::TextEdit::multiline(&mut allowed_commands)
+                .desired_rows(3)
+                .desired_width(380.0)
+                .hint_text("cargo\npython*\ngit status *"),
+        );
+        if response.changed() {
+            self.settings_draft.tasks.allowed_commands = allowed_commands
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
         ui.label(
             RichText::new(
                 "Task definitions, run configurations, dependencies, problem matchers and history are managed from the Task Center.",

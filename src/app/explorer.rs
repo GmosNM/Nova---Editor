@@ -467,6 +467,14 @@ fn explorer_tool_button(
             egui::StrokeKind::Inside,
         );
     }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            background,
+            egui::CornerRadius::same(7),
+            Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let color = if active {
         palette.accent
     } else if hovered {
@@ -761,7 +769,7 @@ impl EditorApp {
                     .size(11.0)
                     .color(self.palette.muted),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(rtl_end_layout(), |ui| {
                 ui.add_space(6.0);
                 if explorer_tool_button(
                     ui,
@@ -994,14 +1002,23 @@ impl EditorApp {
                             dir_rects.push((path.clone(), row_rect));
                             self.explorer.focus_ids.insert(root_response.id);
                             let painter = ui.painter().with_clip_rect(row_rect);
+                            let root_background = Rect::from_min_max(
+                                Pos2::new(row_rect.left() + 4.0, row_rect.top() + 1.0),
+                                Pos2::new(row_rect.right() - 4.0, row_rect.bottom() - 1.0),
+                            );
                             if root_response.hovered() || root_response.is_pointer_button_down_on() {
                                 painter.rect_filled(
-                                    Rect::from_min_max(
-                                        Pos2::new(row_rect.left() + 4.0, row_rect.top() + 1.0),
-                                        Pos2::new(row_rect.right() - 4.0, row_rect.bottom() - 1.0),
-                                    ),
+                                    root_background,
                                     egui::CornerRadius::same(6),
                                     self.palette.surface,
+                                );
+                            }
+                            if root_response.has_focus() {
+                                painter.rect_stroke(
+                                    root_background,
+                                    egui::CornerRadius::same(6),
+                                    Stroke::new(2.0, self.palette.accent),
+                                    egui::StrokeKind::Inside,
                                 );
                             }
                             let y = row_rect.center().y;
@@ -1209,6 +1226,14 @@ impl EditorApp {
                                     } else {
                                         self.palette.surface
                                     },
+                                );
+                            }
+                            if response.has_focus() {
+                                painter.rect_stroke(
+                                    row_background,
+                                    egui::CornerRadius::same(6),
+                                    Stroke::new(2.0, self.palette.accent),
+                                    egui::StrokeKind::Inside,
                                 );
                             }
                             if selected_file || multi_selected {

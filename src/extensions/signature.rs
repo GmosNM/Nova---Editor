@@ -126,6 +126,7 @@ fn keypair_from_private(private: &str) -> Result<Ed25519KeyPair, String> {
     Ed25519KeyPair::from_pkcs8(&bytes).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 pub fn public_key_for_private(private: &str) -> Result<String, String> {
     let pair = keypair_from_private(private)?;
     Ok(encode_hex(pair.public_key().as_ref()))
@@ -145,6 +146,51 @@ pub fn sign_package_with_private(root: &Path, private_key: &str) -> Result<Signa
     let json = serde_json::to_vec_pretty(&metadata).map_err(|e| e.to_string())?;
     std::fs::write(root.join(SIGNATURE_FILE), json).map_err(|e| e.to_string())?;
     Ok(metadata)
+}
+
+pub fn sign_bytes_with_private(
+    private_key: &str,
+    message: &[u8],
+) -> Result<SignatureMetadata, String> {
+    let pair = keypair_from_private(private_key)?;
+    let public = pair.public_key().as_ref().to_vec();
+    let signature = pair.sign(message);
+    Ok(SignatureMetadata {
+        algorithm: SIGNATURE_ALGORITHM.to_string(),
+        key_id: key_id_for(&public),
+        public_key: encode_hex(&public),
+        signature: encode_hex(signature.as_ref()),
+    })
+}
+
+pub fn verify_bytes(
+    public_key_hex: &str,
+    message: &[u8],
+    signature_hex: &str,
+) -> Result<(), String> {
+    let public_key = decode_hex(public_key_hex).ok_or_else(|| "public key is not hex".to_string())?;
+    let signature = decode_hex(signature_hex).ok_or_else(|| "signature is not hex".to_string())?;
+    if public_key.len() != 32 || signature.len() != 64 {
+        return Err("unexpected key or signature length".to_string());
+    }
+    UnparsedPublicKey::new(&ED25519, &public_key)
+        .verify(message, &signature)
+        .map_err(|_| "signature does not match the signed data".to_string())
+}
+
+pub fn verify_metadata(message: &[u8], metadata: &SignatureMetadata) -> Result<(), String> {
+    if metadata.algorithm != SIGNATURE_ALGORITHM {
+        return Err(format!(
+            "unsupported signature algorithm `{}`",
+            metadata.algorithm
+        ));
+    }
+    let public_key = decode_hex(&metadata.public_key)
+        .ok_or_else(|| "public key is not hex".to_string())?;
+    if key_id_for(&public_key) != metadata.key_id {
+        return Err("key id does not match public key".to_string());
+    }
+    verify_bytes(&metadata.public_key, message, &metadata.signature)
 }
 
 pub fn package_digest(root: &Path) -> Result<String, String> {

@@ -1,5 +1,45 @@
 use super::*;
 
+pub(super) fn rtl_ui() -> bool {
+    crate::i18n::text_direction() == "rtl"
+}
+
+pub(super) fn rtl_start_align() -> egui::Align {
+    if rtl_ui() {
+        egui::Align::Max
+    } else {
+        egui::Align::Min
+    }
+}
+
+pub(super) fn rtl_horizontal_layout() -> egui::Layout {
+    if rtl_ui() {
+        egui::Layout::right_to_left(egui::Align::Center)
+    } else {
+        egui::Layout::left_to_right(egui::Align::Center)
+    }
+}
+
+pub(super) fn rtl_end_layout() -> egui::Layout {
+    if rtl_ui() {
+        egui::Layout::left_to_right(egui::Align::Center)
+    } else {
+        egui::Layout::right_to_left(egui::Align::Center)
+    }
+}
+
+pub(super) fn rtl_root_ui<R>(
+    ui: &mut egui::Ui,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    if rtl_ui() {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Max), add_contents)
+            .inner
+    } else {
+        add_contents(ui)
+    }
+}
+
 pub(crate) fn add_text_edit_context_menu(
     response: &egui::Response,
     ctx: &egui::Context,
@@ -87,7 +127,7 @@ pub(super) fn toolbar_button(
         .max(30.0);
     ui.add(
         egui::Button::new(text)
-            .sense(egui::Sense::CLICK)
+            .sense(egui::Sense::click())
             .fill(palette.surface)
             .stroke(egui::Stroke::new(1.0, palette.border))
             .corner_radius(egui::CornerRadius::same(6))
@@ -134,6 +174,14 @@ pub(super) fn modern_toggle(
             topbar_alpha(palette.surface, 190),
         );
     }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let text_color = if *checked {
         palette.text
     } else if hovered {
@@ -142,13 +190,28 @@ pub(super) fn modern_toggle(
         mix_rgb(palette.muted, palette.text, 0.55)
     };
     let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
+    let rtl = rtl_ui();
     painter.galley(
-        Pos2::new(rect.left() + 2.0, rect.center().y - galley.size().y * 0.5),
+        Pos2::new(
+            if rtl {
+                rect.right() - 2.0 - galley.size().x
+            } else {
+                rect.left() + 2.0
+            },
+            rect.center().y - galley.size().y * 0.5,
+        ),
         galley,
         text_color,
     );
     let track = Rect::from_min_size(
-        Pos2::new(rect.right() - track_width - 2.0, rect.center().y - 8.0),
+        Pos2::new(
+            if rtl {
+                rect.left() + 2.0
+            } else {
+                rect.right() - track_width - 2.0
+            },
+            rect.center().y - 8.0,
+        ),
         Vec2::new(track_width, 16.0),
     );
     let track_fill = if *checked {
@@ -165,7 +228,7 @@ pub(super) fn modern_toggle(
             egui::StrokeKind::Inside,
         );
     }
-    let knob_x = if *checked {
+    let knob_x = if *checked != rtl {
         track.right() - 8.0
     } else {
         track.left() + 8.0
@@ -210,7 +273,7 @@ pub(super) fn topbar_action_button(
     let width = (measured.size().x + 20.0).max(30.0);
     let (rect, response) = ui.allocate_exact_size(
         egui::Vec2::new(width, 28.0),
-        egui::Sense::CLICK,
+        egui::Sense::click(),
     );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
@@ -238,6 +301,14 @@ pub(super) fn topbar_action_button(
         );
     } else if hovered {
         painter.rect_filled(rect, egui::CornerRadius::same(7), palette.surface);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(7),
+            egui::Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
     }
     let color = if active {
         palette.accent
@@ -366,17 +437,17 @@ pub(super) fn status_diagnostics_button(
     let entries = [
         (
             counts.errors,
-            Color32::from_rgb(240, 96, 96),
+            palette.error,
             DiagnosticStatusIcon::Error,
         ),
         (
             counts.warnings,
-            Color32::from_rgb(232, 180, 88),
+            palette.warning,
             DiagnosticStatusIcon::Warning,
         ),
         (
             counts.info,
-            Color32::from_rgb(112, 168, 240),
+            palette.accent,
             DiagnosticStatusIcon::Info,
         ),
         (
@@ -401,7 +472,7 @@ pub(super) fn status_diagnostics_button(
     }
     content_width += item_gap * (entries.len().saturating_sub(1)) as f32;
     let width = content_width + 16.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::CLICK);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
@@ -424,8 +495,22 @@ pub(super) fn status_diagnostics_button(
     } else if hovered {
         painter.rect_filled(rect, egui::CornerRadius::same(6), palette.surface);
     }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let muted_count = topbar_alpha(mix_rgb(palette.muted, palette.text, 0.45), 155);
-    let mut x = rect.left() + 8.0;
+    let rtl = rtl_ui();
+    let direction = if rtl { -1.0 } else { 1.0 };
+    let mut x = if rtl {
+        rect.right() - 8.0
+    } else {
+        rect.left() + 8.0
+    };
     for ((count, color, icon), galley) in entries.into_iter().zip(galleys) {
         let color = if count > 0 {
             color
@@ -436,15 +521,16 @@ pub(super) fn status_diagnostics_button(
         };
         draw_diagnostic_status_icon(
             painter,
-            Pos2::new(x + 5.0, rect.center().y),
+            Pos2::new(x + direction * 5.0, rect.center().y),
             icon,
             color,
         );
-        x += icon_width + icon_gap;
+        x += direction * (icon_width + icon_gap);
         let text_y = rect.center().y - galley.size().y * 0.5;
         let text_width = galley.size().x;
-        painter.galley(Pos2::new(x, text_y), galley, color);
-        x += text_width + item_gap;
+        let text_x = if rtl { x - text_width } else { x };
+        painter.galley(Pos2::new(text_x, text_y), galley, color);
+        x += direction * (text_width + item_gap);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -471,7 +557,7 @@ pub(super) fn status_bar_button(
     let (rect, response) = ui.allocate_exact_size(
         egui::Vec2::new(width, 22.0),
         if enabled {
-            egui::Sense::CLICK
+            egui::Sense::click()
         } else {
             egui::Sense::hover()
         },
@@ -495,6 +581,14 @@ pub(super) fn status_bar_button(
     } else if hovered {
         painter.rect_filled(rect, egui::CornerRadius::same(6), palette.surface);
     }
+    if enabled && response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
     let text_color = if !enabled {
         topbar_alpha(base_color, 115)
     } else if hovered {
@@ -502,7 +596,13 @@ pub(super) fn status_bar_button(
     } else {
         base_color
     };
-    let mut x = rect.left() + 8.0;
+    let rtl = rtl_ui();
+    let direction = if rtl { -1.0 } else { 1.0 };
+    let mut x = if rtl {
+        rect.right() - 8.0
+    } else {
+        rect.left() + 8.0
+    };
     match icon {
         StatusBarIcon::None => {}
         StatusBarIcon::Dot(dot) => {
@@ -512,41 +612,42 @@ pub(super) fn status_bar_button(
                 topbar_alpha(dot, 110)
             };
             painter.circle_filled(
-                egui::Pos2::new(x + 3.0, rect.center().y),
+                egui::Pos2::new(x + direction * 3.0, rect.center().y),
                 3.0,
                 dot_color,
             );
-            x += 15.0;
+            x += direction * 15.0;
         }
         StatusBarIcon::Branch => {
             let center_y = rect.center().y;
             let stroke = egui::Stroke::new(1.2, text_color);
             painter.line_segment(
                 [
-                    egui::Pos2::new(x + 1.0, center_y - 4.5),
-                    egui::Pos2::new(x + 1.0, center_y + 4.5),
+                    egui::Pos2::new(x + direction * 1.0, center_y - 4.5),
+                    egui::Pos2::new(x + direction * 1.0, center_y + 4.5),
                 ],
                 stroke,
             );
             painter.line_segment(
                 [
-                    egui::Pos2::new(x + 1.0, center_y + 1.5),
-                    egui::Pos2::new(x + 5.5, center_y - 2.0),
+                    egui::Pos2::new(x + direction * 1.0, center_y + 1.5),
+                    egui::Pos2::new(x + direction * 5.5, center_y - 2.0),
                 ],
                 stroke,
             );
             for point in [
-                egui::Pos2::new(x + 1.0, center_y - 4.5),
-                egui::Pos2::new(x + 1.0, center_y + 4.5),
-                egui::Pos2::new(x + 5.5, center_y - 3.0),
+                egui::Pos2::new(x + direction * 1.0, center_y - 4.5),
+                egui::Pos2::new(x + direction * 1.0, center_y + 4.5),
+                egui::Pos2::new(x + direction * 5.5, center_y - 3.0),
             ] {
                 painter.circle_filled(point, 1.4, text_color);
             }
-            x += 15.0;
+            x += direction * 15.0;
         }
     }
     let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
-    let pos = egui::Pos2::new(x, rect.center().y - galley.size().y * 0.5);
+    let text_x = if rtl { x - galley.size().x } else { x };
+    let pos = egui::Pos2::new(text_x, rect.center().y - galley.size().y * 0.5);
     painter.galley(pos, galley, text_color);
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -574,10 +675,26 @@ pub(super) fn status_mode_badge(ui: &mut egui::Ui, label: &str, color: Color32) 
         egui::Stroke::new(1.0, topbar_alpha(color, 80)),
         egui::StrokeKind::Inside,
     );
-    painter.circle_filled(egui::Pos2::new(rect.left() + 9.0, rect.center().y), 2.4, color);
+    let rtl = rtl_ui();
+    painter.circle_filled(
+        egui::Pos2::new(
+            if rtl {
+                rect.right() - 9.0
+            } else {
+                rect.left() + 9.0
+            },
+            rect.center().y,
+        ),
+        2.4,
+        color,
+    );
     painter.galley(
         egui::Pos2::new(
-            rect.left() + 16.0,
+            if rtl {
+                rect.right() - 16.0 - galley.size().x
+            } else {
+                rect.left() + 16.0
+            },
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
@@ -593,7 +710,7 @@ pub(super) fn settings_nav_button(
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(
         egui::Vec2::new(ui.available_width(), 32.0),
-        egui::Sense::CLICK,
+        egui::Sense::click(),
     );
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
@@ -614,7 +731,14 @@ pub(super) fn settings_nav_button(
         );
         painter.rect_filled(
             egui::Rect::from_min_size(
-                egui::Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
+                egui::Pos2::new(
+                    if rtl_ui() {
+                        rect.right() - 4.5
+                    } else {
+                        rect.left() + 2.0
+                    },
+                    rect.top() + 7.0,
+                ),
                 egui::Vec2::new(2.5, rect.height() - 14.0),
             ),
             egui::CornerRadius::same(2),
@@ -622,6 +746,14 @@ pub(super) fn settings_nav_button(
         );
     } else if hovered {
         painter.rect_filled(rect, egui::CornerRadius::same(7), palette.surface);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(7),
+            egui::Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
     }
     let color = if active {
         palette.accent
@@ -631,8 +763,19 @@ pub(super) fn settings_nav_button(
         mix_rgb(palette.muted, palette.text, 0.55)
     };
     painter.text(
-        egui::Pos2::new(rect.left() + 13.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
+        egui::Pos2::new(
+            if rtl_ui() {
+                rect.right() - 13.0
+            } else {
+                rect.left() + 13.0
+            },
+            rect.center().y,
+        ),
+        if rtl_ui() {
+            egui::Align2::RIGHT_CENTER
+        } else {
+            egui::Align2::LEFT_CENTER
+        },
         label,
         egui::FontId::proportional(13.0),
         color,
@@ -731,7 +874,7 @@ fn dialog_button_impl(
     let (rect, response) = ui.allocate_exact_size(
         egui::Vec2::new(width, height),
         if interactive {
-            egui::Sense::CLICK
+            egui::Sense::click()
         } else {
             egui::Sense::hover()
         },
@@ -841,6 +984,14 @@ fn dialog_button_impl(
             rect,
             egui::CornerRadius::same(radius),
             egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if interactive && response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(radius),
+            egui::Stroke::new(2.0, palette.accent),
             egui::StrokeKind::Inside,
         );
     }
