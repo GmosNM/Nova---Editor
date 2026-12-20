@@ -27,22 +27,43 @@ machine/VM details, issue/soak log, or sign-off owner). Items marked
 
 Record commit SHA, date, and output summary:
 
-- [ ] `cargo check --locked --all-targets` — zero warnings.
-- [ ] `cargo test --locked -- --test-threads=1` — all tests pass.
-- [ ] Short soak smoke: `NOVA_SOAK_SECONDS=8 NOVA_SOAK_ITERATIONS=1 cargo test --locked soak_ -- --ignored --nocapture --test-threads=1`.
-- [ ] Migration tests:
+- [x] `cargo check --locked --all-targets` — zero warnings.
+- [x] `cargo test --locked -- --test-threads=1` — all tests pass.
+- [x] Short soak smoke: `NOVA_SOAK_SECONDS=8 NOVA_SOAK_ITERATIONS=1 cargo test --locked soak_ -- --ignored --nocapture --test-threads=1`.
+- [x] Migration tests:
   `cargo test --locked migration`,
   `cargo test --locked legacy_`,
   `cargo test --locked settings_migration`.
-- [ ] `cargo audit` (or confirm CI audit job on the release commit).
-- [ ] Release build: `cargo build --locked --release` on the candidate commit.
+- [x] `cargo audit` (or confirm CI audit job on the release commit).
+- [x] Release build: `cargo build --locked --release` on the candidate commit.
 - [ ] Startup benchmark: `scripts/benchmark-startup.ps1 -ExePath target/release/Nova.exe -ColdRuns 2 -WarmRuns 5`
   within warm <1000 ms and cold target <3000 ms budgets; review CI artifact.
-- [ ] Typing benchmarks: `ten_thousand_line_typing_budget`, `split_file_typing_benchmark`, memory/large-file benchmarks per
+  (Local run passed; CI performance job failed at its startup step and its
+  artifact review is still pending.)
+- [x] Typing benchmarks: `ten_thousand_line_typing_budget`, `split_file_typing_benchmark`, memory/large-file benchmarks per
   [QUALITY_GATES.md](QUALITY_GATES.md) and [BENCHMARKS.md](../BENCHMARKS.md).
 - [ ] Longer local soak (at least the intended rc soak duration, e.g.
   `scripts/run-soak.ps1 -Seconds 7200 -Iterations 1` for sign-off) with no
   memory/frame/handle failures.
+
+### Verification record
+
+- **Commit SHA:** `9b128d34b68036a53db5a0f6a8085590e254d5c7` (`9b128d3`)
+- **Date:** 2026-12-20 (UTC+03:00)
+- **Environment:** Windows 10 x64 local build/test using `D:/R/cargo_home` and
+  `D:/R/cargo_target`.
+
+| Check | Result | Output summary |
+| --- | --- | --- |
+| `cargo check --locked --all-targets` | PASS | `Finished dev profile`; zero warnings. |
+| `cargo test --locked -- --test-threads=1` | PASS | 614 tests: 602 passed, 0 failed, 12 ignored; 101.52 s. |
+| Short soak smoke (`8 s`, 1 iteration) | PASS | 5 passed, 0 failed; 47.16 s. Editing 643 iterations / peak frame 36.0 ms / growth 0.0 MB; terminal 59 sessions / growth 0.0 MB; Git 14 commits / growth 0.0 MB; LSP 52 iterations / 18 restarts / growth 0.2 MB; AI 103 iterations / 206 messages / growth 0.8 MB. |
+| Migration tests | PASS | `migration`: 3 passed; `legacy_`: 5 passed; `settings_migration`: 2 passed; 0 failed. |
+| `cargo audit` | PASS (CI) | Local `cargo-audit` is not installed; CI `Dependency audit` job succeeded on this commit in run `50671940490` (job `156357741048`). |
+| `cargo build --locked --release` | PASS | `Finished release profile`; release executable up to date. |
+| Startup benchmark | LOCAL PASS; CI REVIEW PENDING | Cold (2 runs): median process-to-first-frame 1551.7 ms (3000 ms target), app first frame 206.4 ms. Warm (5 runs): median 238.8 ms (1000 ms budget), app first frame 203.6 ms. CI performance job `156357740879` failed at the `Startup benchmark` step, skipping typing benchmarks; artifact download requires authentication. |
+| Typing/large-file/memory benchmarks | PASS | 10k lines: median 0.58 ms, max 0.98 ms; split: median 2.2 ms, max 3.4 ms; large-file/search: listing 12.4 ms, search 45.8 ms, scan 33.5 ms, typing median 0.3 ms/max 0.4 ms; 100 MiB: first edit 247.86 ms, median 0.34 ms, max 0.37 ms; memory profile UI 13.8 MB RSS / workspace 20.4 MB RSS; idle handles stable at 177, private memory 4.3–5.2 MB across leak batches. |
+| Longer local soak (`7200 s`) | PENDING | Not run in this pass; the script runs five soak surfaces sequentially at `NOVA_SOAK_SECONDS=7200`, requiring roughly 10 hours. |
 
 ## Tagged signed build
 
