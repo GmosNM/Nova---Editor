@@ -141,6 +141,7 @@ fn workspace_file_roundtrip_multi_root_and_layered_settings() {
     assert!(editor.save_workspace_file(workspace_path.clone()));
     let raw = fs::read_to_string(&workspace_path).unwrap();
     let mut saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(saved["version"], workspace::WORKSPACE_FILE_VERSION);
     assert_eq!(saved["name"], "Demo");
     assert_eq!(saved["folders"].as_array().unwrap().len(), 2);
     assert_eq!(saved["folders"][0], "root_a");
@@ -171,6 +172,46 @@ fn workspace_file_roundtrip_multi_root_and_layered_settings() {
     let mut empty = editor_with_config_dir(&base.join("config3"));
     assert!(!empty.save_workspace_file(base.join("none.nova-workspace")));
     assert!(empty.status.contains("Open a workspace folder first"));
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn legacy_workspace_files_migrate_and_future_versions_are_rejected() {
+    let base = temp_dir("workspace-migrate");
+    let root = base.join("root");
+    fs::create_dir_all(&root).unwrap();
+
+    let legacy_path = base.join("legacy.nova-workspace");
+    fs::write(
+        &legacy_path,
+        r#"{"name":"Legacy","folders":["  root  ","","root/../root"],"settings":{"font_size":15.0}}"#,
+    )
+    .unwrap();
+    let loaded = workspace::load_workspace_file(&legacy_path).unwrap();
+    assert_eq!(loaded.name, "Legacy");
+    assert_eq!(loaded.roots, vec![canonical(&root)]);
+    assert_eq!(loaded.settings.font_size, Some(15.0));
+
+    let mut file: workspace::WorkspaceFile =
+        serde_json::from_str(r#"{"folders":["  root  ",""]}"#).unwrap();
+    assert_eq!(file.version, 0);
+    assert!(file.migrate().unwrap());
+    assert_eq!(file.version, workspace::WORKSPACE_FILE_VERSION);
+    assert_eq!(file.folders, vec!["root"]);
+    assert!(!file.migrate().unwrap());
+
+    let future_path = base.join("future.nova-workspace");
+    fs::write(
+        &future_path,
+        format!(
+            r#"{{"version":{},"folders":["root"]}}"#,
+            workspace::WORKSPACE_FILE_VERSION + 1
+        ),
+    )
+    .unwrap();
+    let error = workspace::load_workspace_file(&future_path).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("newer than supported version"));
     let _ = fs::remove_dir_all(base);
 }
 

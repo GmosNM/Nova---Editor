@@ -30,6 +30,7 @@ For native manifests, `extension.json` fields use camelCase:
 ### Versioned API contract
 
 - `apiVersion` must be `1` (`EXTENSION_API_VERSION`). Unknown versions are rejected during review/install and manifest loading.
+- Legacy explicit `apiVersion: 0` manifests are migrated to API v1 when loaded; snake_case aliases are normalized to canonical camelCase on serialization. Unsupported newer versions (for example `2`) are rejected instead of guessed. See [MIGRATIONS.md](MIGRATIONS.md) for the full migration policy.
 - `main` must be a relative path inside the package and point to `.wasm` or `.wat` text format. The guest is validated when invoked.
 - `name` and `publisher` form the extension id `<publisher>.<name>` (lowercase). Versions are numeric `x.y.z` and compared numerically for update detection.
 - Snake_case aliases are accepted for manifest fields for compatibility, but new packages should use camelCase.
@@ -137,7 +138,7 @@ Registry data lives under `<Nova data dir>/extensions`:
 - `installed/<publisher.name>` - installed packages
 - `marketplace/` - local marketplace packages
 - `logs/<id>.log` - extension logs
-- `state.json` - disabled ids, saved extension configuration, and persisted dev-link paths
+- `state.json` - disabled ids, saved extension configuration, and persisted dev-link paths (missing sections default cleanly when loading legacy state files)
 - `trusted_keys.json` - trusted Ed25519 public keys
 
 Updates preserve disabled state and configuration. Uninstall removes the installed directory and cleans state/dev links. Dev-linked extensions support hot reload polling (~750 ms), and the Developer tab shows logs, marketplace sources, dev links, and CLI usage.

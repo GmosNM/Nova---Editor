@@ -74,6 +74,87 @@ impl Keybindings {
         })
     }
 
+    pub fn migrate(&mut self) -> bool {
+        const LEGACY_IDS: [&str; 29] = [
+            "command_palette",
+            "project_run",
+            "project_test",
+            "quick_open",
+            "find_in_files",
+            "search",
+            "save",
+            "save_as",
+            "markdown_preview",
+            "split_editor",
+            "open_file",
+            "new_tab",
+            "close_tab",
+            "next_tab",
+            "open_workspace",
+            "terminal",
+            "undo",
+            "redo",
+            "completion",
+            "hover",
+            "definition",
+            "signature_help",
+            "rename_symbol",
+            "find_references",
+            "goto_line",
+            "format_document",
+            "quick_fix",
+            "toggle_wrap",
+            "toggle_comment",
+        ];
+        let mut changed = false;
+        for id in LEGACY_IDS {
+            if let Some(binding) = self.custom.remove(id) {
+                let binding = binding.trim().to_owned();
+                if let Some(legacy) = self.legacy_binding_mut(id)
+                    && *legacy != binding
+                {
+                    *legacy = binding;
+                }
+                changed = true;
+            }
+            if let Some(legacy) = self.legacy_binding_mut(id) {
+                let trimmed = legacy.trim().to_owned();
+                if *legacy != trimmed {
+                    *legacy = trimmed;
+                    changed = true;
+                }
+            }
+        }
+        let custom = std::mem::take(&mut self.custom);
+        for (id, binding) in custom {
+            let trimmed_id = id.trim();
+            if trimmed_id.is_empty() {
+                changed = true;
+                continue;
+            }
+            let trimmed_binding = binding.trim();
+            if trimmed_id != id || trimmed_binding != binding {
+                changed = true;
+            }
+            self.custom
+                .entry(trimmed_id.to_owned())
+                .or_insert_with(|| trimmed_binding.to_owned());
+        }
+        let scopes = std::mem::take(&mut self.scopes);
+        for (id, scope) in scopes {
+            let trimmed_id = id.trim();
+            if trimmed_id.is_empty() {
+                changed = true;
+                continue;
+            }
+            if trimmed_id != id {
+                changed = true;
+            }
+            self.scopes.entry(trimmed_id.to_owned()).or_insert(scope);
+        }
+        changed
+    }
+
     pub fn binding_for(&self, id: &str) -> Option<String> {
         if let Some(binding) = self.custom.get(id) {
             return Some(binding.clone());

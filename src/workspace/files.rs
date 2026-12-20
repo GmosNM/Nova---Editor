@@ -1,13 +1,42 @@
 use super::*;
 
+pub const WORKSPACE_FILE_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct WorkspaceFile {
+    #[serde(default)]
+    pub version: u32,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<crate::settings::WorkspaceSettings>,
+}
+
+impl WorkspaceFile {
+    pub fn migrate(&mut self) -> io::Result<bool> {
+        if self.version > WORKSPACE_FILE_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "workspace file version {} is newer than supported version {}",
+                    self.version, WORKSPACE_FILE_VERSION
+                ),
+            ));
+        }
+        if self.version == WORKSPACE_FILE_VERSION {
+            return Ok(false);
+        }
+        self.folders = self
+            .folders
+            .iter()
+            .map(|folder| folder.trim().to_owned())
+            .filter(|folder| !folder.is_empty())
+            .collect();
+        self.version = WORKSPACE_FILE_VERSION;
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -27,8 +56,9 @@ pub fn is_workspace_file(path: &Path) -> bool {
 pub fn load_workspace_file(path: &Path) -> io::Result<LoadedWorkspaceFile> {
     let path = fs::canonicalize(path)?;
     let contents = fs::read_to_string(&path)?;
-    let file: WorkspaceFile = serde_json::from_str(&contents)
+    let mut file: WorkspaceFile = serde_json::from_str(&contents)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    file.migrate()?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let mut roots = Vec::new();
     for folder in &file.folders {
@@ -96,6 +126,7 @@ pub fn save_workspace_file(
         })
         .collect();
     let file = WorkspaceFile {
+        version: WORKSPACE_FILE_VERSION,
         name: name.to_owned(),
         folders,
         settings: (!settings.is_empty()).then(|| settings.clone()),

@@ -837,6 +837,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_state_file_defaults_missing_sections_and_preserves_disabled() {
+        let root = temp_root("legacy-state");
+        std::fs::write(
+            root.join("state.json"),
+            r#"{"disabled":["testpub.demo"]}"#,
+        )
+        .unwrap();
+        let package = root.join("marketplace").join("demo");
+        write_package(&package, "demo", "1.0.0", "demo.hello");
+        let mut registry = ExtensionRegistry::new(root.clone());
+        registry.install(&package, true, false).unwrap();
+        assert!(!registry.get("testpub.demo").unwrap().enabled);
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("state.json")).unwrap()).unwrap();
+        assert_eq!(saved["disabled"][0], "testpub.demo");
+        assert!(saved["configuration"].is_object());
+        assert!(saved["dev_links"].is_object());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn marketplace_install_update_disable_and_uninstall() {
         let root = temp_root("lifecycle");
         let marketplace = root.join("marketplace");

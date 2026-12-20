@@ -4,7 +4,9 @@ Nova is a fast, local-first text editor for Windows, written in Rust.
 
 It combines a modern code editor, language-server intelligence, Git tools, an integrated terminal, and optional AI assistance in one lightweight app.
 
-**Status:** 1.0 platform complete in the 1.0.0 development line. Release signing, installer build, update manifests, SBOM/checksums, CI quality gates, and release checklists are implemented; see [ROADMAP.md](ROADMAP.md) for remaining release sign-off work.
+**Status:** 1.0.0 release candidate line. Settings/keybinding/workspace/extension migrations, documentation, release notes, issue templates, and the rc checklist are in place locally; final tagged signed build, clean-machine installer/upgrade runs, updater rollback test, public beta/rc soak, and final sign-offs remain tracked as external items in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md). See [ROADMAP.md](ROADMAP.md) for the full progression.
+
+**Documentation:** [User guide](docs/USER_GUIDE.md), [tutorials](docs/TUTORIALS.md), [troubleshooting](docs/TROUBLESHOOTING.md), [FAQ](docs/FAQ.md), [architecture notes](docs/ARCHITECTURE.md), [migrations](docs/MIGRATIONS.md), [release notes](docs/RELEASE_NOTES.md), [contributing](CONTRIBUTING.md), and [security policy](SECURITY.md).
 
 ## Quick start
 
@@ -266,8 +268,13 @@ Short soak smoke, startup benchmark, and release artifact validation:
 See [BENCHMARKS.md](BENCHMARKS.md) for typing, startup, and project-search
 measurements, [MANUAL_VERIFICATION.md](MANUAL_VERIFICATION.md) for the manual
 checks that complement the automated test suite, [docs/RELEASE.md](docs/RELEASE.md)
-for signing and release steps, [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md)
-for quality gates and soak/error-boundary details, [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)
+for signing and release steps, [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md)
+for the 1.0.0-rc/1.0.0 draft notes, [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md)
+for the tracked rc/stable sign-off checklist, [CONTRIBUTING.md](CONTRIBUTING.md)
+for contributor setup and review expectations, [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md)
+for quality gates and soak/error-boundary details, [docs/MIGRATIONS.md](docs/MIGRATIONS.md)
+for persisted-format migrations, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+for module and runtime architecture, [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)
 for the accessibility audit, and [docs/EXTENSION_API.md](docs/EXTENSION_API.md)
 for the extension contract.
 
@@ -291,4 +298,4 @@ for the extension contract.
 - `packaging/`: WiX MSI source and portable README
 - `scripts/`: release, signing, installer, portable, SBOM, benchmark, soak, update manifest, and checksum helpers
 - `.github/workflows/`: CI and release pipelines
-- `docs/`: security, release, threat model, accessibility, dependency audit, quality gates, and extension API documentation
+- `docs/`: user guide, tutorials, troubleshooting, FAQ, architecture, migrations, release notes, rc checklist, security, release, threat model, accessibility, dependency audit, quality gates, and extension API documentation

@@ -124,7 +124,7 @@ fn default_chord_timeout_ms() -> u64 {
     1000
 }
 
-pub const CURRENT_SETTINGS_VERSION: u32 = 4;
+pub const CURRENT_SETTINGS_VERSION: u32 = 5;
 
 impl EditorConfig {
     pub fn migrate(&mut self) -> bool {
@@ -170,6 +170,9 @@ impl EditorConfig {
             if self.diagnostics.log_keep_files == 0 {
                 self.diagnostics.log_keep_files = 5;
             }
+        }
+        if self.settings_version < 5 {
+            self.keys.migrate();
         }
         self.settings_version = CURRENT_SETTINGS_VERSION;
         true

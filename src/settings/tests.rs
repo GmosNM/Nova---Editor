@@ -34,6 +34,7 @@ fn settings_migration_handles_every_historical_version() {
     for version in 0..CURRENT_SETTINGS_VERSION {
         let legacy_language_key = if version < 3 { "PY" } else { "py" };
         let missing_legacy_defaults = version == 0;
+        let legacy_ui_values = version < 4;
         let raw = format!(
             r#"{{
                 "settings_version": {version},
@@ -42,13 +43,27 @@ fn settings_migration_handles_every_historical_version() {
                 "chord_timeout_ms": {},
                 "font_fallbacks": "{}",
                 "language_settings": {{"{legacy_language_key}": {{"tab_size": 2}}}},
-                "ui": {{"ui_scale": 0.25, "locale": " "}},
-                "diagnostics": {{"log_max_kb": 0, "log_keep_files": 0}}
+                "ui": {{"ui_scale": {}, "locale": "{}"}},
+                "diagnostics": {{"log_max_kb": {}, "log_keep_files": {}}},
+                "keys": {{
+                    "save": " Ctrl+Alt+S ",
+                    "custom": {{
+                        "save": " Ctrl+Shift+X ",
+                        " toggle_comment ": " Ctrl+/ ",
+                        "": "ignored",
+                        "surround_selection": " Alt+S "
+                    }},
+                    "scopes": {{ " save ": "editor", "": "global" }}
+                }}
             }}"#,
             if missing_legacy_defaults { "0.0" } else { "1.5" },
             if missing_legacy_defaults { "0" } else { "9" },
             if missing_legacy_defaults { "0" } else { "777" },
             if missing_legacy_defaults { "" } else { "Consolas" },
+            if legacy_ui_values { "0.25" } else { "1.25" },
+            if legacy_ui_values { " " } else { "fr" },
+            if legacy_ui_values { "0" } else { "64" },
+            if legacy_ui_values { "0" } else { "2" },
         );
         let mut config: EditorConfig =
             serde_json::from_str(&raw).expect("historical config deserializes");
@@ -68,13 +83,34 @@ fn settings_migration_handles_every_historical_version() {
         }
         assert!(config.language_settings.contains_key("py"));
         assert!(!config.language_settings.contains_key("PY"));
-        assert_eq!(config.ui.ui_scale, defaults.ui.ui_scale);
-        assert_eq!(config.ui.locale, defaults.ui.locale);
-        assert_eq!(config.diagnostics.log_max_kb, defaults.diagnostics.log_max_kb);
+        if legacy_ui_values {
+            assert_eq!(config.ui.ui_scale, defaults.ui.ui_scale);
+            assert_eq!(config.ui.locale, defaults.ui.locale);
+            assert_eq!(config.diagnostics.log_max_kb, defaults.diagnostics.log_max_kb);
+            assert_eq!(
+                config.diagnostics.log_keep_files,
+                defaults.diagnostics.log_keep_files
+            );
+        } else {
+            assert_eq!(config.ui.ui_scale, 1.25);
+            assert_eq!(config.ui.locale, "fr");
+            assert_eq!(config.diagnostics.log_max_kb, 64);
+            assert_eq!(config.diagnostics.log_keep_files, 2);
+        }
+        assert_eq!(config.keys.save, "Ctrl+Shift+X");
+        assert_eq!(config.keys.toggle_comment, "Ctrl+/");
+        assert!(!config.keys.custom.contains_key("save"));
+        assert!(!config.keys.custom.contains_key(" toggle_comment "));
+        assert!(!config.keys.custom.contains_key(""));
         assert_eq!(
-            config.diagnostics.log_keep_files,
-            defaults.diagnostics.log_keep_files
+            config.keys.custom.get("surround_selection").map(String::as_str),
+            Some("Alt+S")
         );
+        assert_eq!(
+            config.keys.scopes.get("save"),
+            Some(&CommandScope::Editor)
+        );
+        assert!(!config.keys.scopes.contains_key(""));
         assert!(!config.migrate());
     }
 
@@ -92,6 +128,39 @@ fn settings_migration_handles_every_historical_version() {
     assert_eq!(current.ui.locale, "fr");
     assert_eq!(current.diagnostics.log_max_kb, 64);
     assert_eq!(current.diagnostics.log_keep_files, 2);
+}
+
+#[test]
+fn keybinding_migration_is_idempotent_and_preserves_custom_commands() {
+    let mut keys: Keybindings = serde_json::from_str(
+        r#"{
+            "definition": " F12 ",
+            "custom": {
+                "save": "Ctrl+Alt+S",
+                "custom_command": " Ctrl+K Ctrl+Alt+C ",
+                " custom_command ": "Ctrl+Alt+D"
+            },
+            "scopes": {"custom_command": "editor"}
+        }"#,
+    )
+    .expect("legacy keybindings deserialize");
+    assert_eq!(keys.binding_for("save").as_deref(), Some("Ctrl+Alt+S"));
+    assert!(keys.migrate());
+    assert_eq!(keys.save, "Ctrl+Alt+S");
+    assert_eq!(keys.definition, "F12");
+    assert!(!keys.custom.contains_key("save"));
+    // Duplicate trimmed ids keep the first entry in deterministic map order.
+    assert_eq!(keys.custom.len(), 1);
+    assert!(keys.custom.contains_key("custom_command"));
+    assert_eq!(
+        keys.custom.get("custom_command").map(String::as_str),
+        Some("Ctrl+Alt+D")
+    );
+    assert_eq!(
+        keys.scopes.get("custom_command"),
+        Some(&CommandScope::Editor)
+    );
+    assert!(!keys.migrate());
 }
 
 #[test]

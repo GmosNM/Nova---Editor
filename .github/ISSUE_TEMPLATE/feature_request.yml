@@ -1,0 +1,53 @@
+name: Feature request
+description: Suggest an improvement or new capability for Nova
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nova 1.0 is in feature freeze until release; post-1.0 ideas are welcome for tracking.
+        Check ROADMAP.md and existing issues first to see whether the idea is already planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow gap
+      description: What are you trying to do, and what makes it difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the change and how you would expect to invoke or configure it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing commands, settings, extensions, or manual workflows you tried.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Editing / files
+        - Workspace / search / navigation
+        - LSP / language features
+        - Git
+        - Terminal / tasks
+        - Debugger / testing
+        - AI
+        - Extensions / customization
+        - Accessibility / localization / RTL
+        - Platform / distribution / updates
+        - Documentation
+        - Other
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues, ROADMAP.md, and docs/FAQ.md.
+          required: true

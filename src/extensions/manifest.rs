@@ -401,6 +401,15 @@ pub struct LoadedManifest {
 }
 
 impl ExtensionManifest {
+    pub fn migrate(&mut self) -> bool {
+        if self.api_version == 0 {
+            self.api_version = EXTENSION_API_VERSION;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn id(&self) -> String {
         let publisher = self.publisher.trim().to_ascii_lowercase();
         let name = self.name.trim().to_ascii_lowercase();
@@ -811,8 +820,9 @@ pub fn load_manifest_from_dir(dir: &Path) -> Result<LoadedManifest, String> {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err("extension.json is too large".to_owned());
         }
-        let manifest: ExtensionManifest = serde_json::from_slice(&bytes)
+        let mut manifest: ExtensionManifest = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Invalid extension.json: {error}"))?;
+        manifest.migrate();
         let errors = manifest.validate();
         if !errors.is_empty() {
             return Err(errors.join("; "));
@@ -1010,6 +1020,59 @@ mod tests {
         .unwrap();
         let error = load_manifest_from_dir(&dir).unwrap_err();
         assert!(error.contains("unsupported extension apiVersion 2"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_manifests_migrate_to_api_v1_and_canonical_camel_case() {
+        let legacy: ExtensionManifest = serde_json::from_str(
+            r#"{
+                "name": "legacy",
+                "display_name": "Legacy Display",
+                "publisher": "acme",
+                "version": "0.1.0",
+                "api_version": 0,
+                "network_allowlist": [],
+                "activation_events": ["onLanguage:sample"],
+                "capabilities": ["ui"],
+                "contributes": {
+                    "status_bar": [{"id": "legacy", "text": "Legacy"}],
+                    "icon_themes": [{"id": "icons", "mappings": {"rs": "RS"}}],
+                    "workspace_templates": [{"id": "t", "label": "T"}]
+                }
+            }"#,
+        )
+        .expect("legacy manifest deserializes");
+        assert_eq!(legacy.api_version, 0);
+        assert!(legacy.validate().iter().any(|error| error.contains("apiVersion 0")));
+        let mut migrated = legacy;
+        assert!(migrated.migrate());
+        assert_eq!(migrated.api_version, EXTENSION_API_VERSION);
+        assert!(!migrated.migrate());
+        assert!(migrated.validate().is_empty(), "{:?}", migrated.validate());
+        let canonical = serde_json::to_value(&migrated).unwrap();
+        assert_eq!(canonical["apiVersion"], EXTENSION_API_VERSION);
+        assert!(canonical.get("api_version").is_none());
+        assert!(canonical["contributes"].get("iconThemes").is_some());
+        assert!(canonical["contributes"].get("icon_themes").is_none());
+
+        let dir = std::env::temp_dir().join(format!("nova-manifest-legacy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("extension.json"),
+            r#"{
+                "name": "legacy-load",
+                "publisher": "acme",
+                "version": "0.1.0",
+                "apiVersion": 0,
+                "capabilities": ["ui"],
+                "contributes": { "statusBar": [{"id": "s", "text": "S"}] }
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_manifest_from_dir(&dir).expect("legacy manifest loads");
+        assert_eq!(loaded.manifest.api_version, EXTENSION_API_VERSION);
         let _ = fs::remove_dir_all(&dir);
     }
 

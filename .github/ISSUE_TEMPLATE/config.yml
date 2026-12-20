@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/GmosNM/Nova---Editor/security/advisories/new
+    about: Report vulnerabilities privately. Do not open a public issue.
+  - name: Troubleshooting guide
+    url: https://github.com/GmosNM/Nova---Editor/blob/main/docs/TROUBLESHOOTING.md
+    about: Check setup, logs, diagnostics, LSP, terminal, extensions, and updater steps.
+  - name: User guide and FAQ
+    url: https://github.com/GmosNM/Nova---Editor/blob/main/docs/FAQ.md
+    about: Answers to common questions about features, privacy, extensions, and updates.

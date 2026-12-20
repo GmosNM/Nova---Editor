@@ -3,6 +3,12 @@
 Nova uses signed Windows artifacts, signed update manifests, and GitHub Actions
 workflows that fail closed when signing material is missing.
 
+The maintained release-note draft is [RELEASE_NOTES.md](RELEASE_NOTES.md). The
+tracked rc/stable sign-off record, including clean-machine/upgrade matrices,
+updater rollback evidence, soak/triage, and final performance/accessibility/
+security sign-off, is [RC_CHECKLIST.md](RC_CHECKLIST.md); use it alongside the
+manual checklist below and record evidence before publishing.
+
 ## Channels and versioning
 
 - `stable`: normal releases such as `1.0.0`. Published as the latest GitHub
@@ -213,7 +219,8 @@ The WiX source writes Start menu integration, file associations under
 
 ## Manual release checklist
 
-Before tagging:
+Before tagging (record completion and commit/run evidence in
+[RC_CHECKLIST.md](RC_CHECKLIST.md)):
 
 - [ ] `Cargo.toml` version matches the intended tag without `v`.
 - [ ] CI test, audit, and performance jobs pass.
@@ -224,9 +231,12 @@ Before tagging:
       budgets on the reference machine; CI artifact is reviewed.
 - [ ] `SECURITY.md`, `docs/THREAT_MODEL.md`, and dependency audit notes are
       current.
-- [ ] Settings migration tests pass (see `docs/QUALITY_GATES.md`).
+- [ ] Settings, keybinding, workspace, and extension API migration tests pass
+      (see [MIGRATIONS.md](MIGRATIONS.md) and [QUALITY_GATES.md](QUALITY_GATES.md)).
 - [ ] Accessibility manual screen-reader checklist in
       `docs/ACCESSIBILITY.md` is completed for the release build.
+- [ ] Release notes from [RELEASE_NOTES.md](RELEASE_NOTES.md) are updated with
+      any known issues or last-minute fixes.
 - [ ] Installer, portable ZIP, standalone package, update manifest, SBOM,
       inventory, checksums, and provenance attestation are present in the
       workflow artifact.
@@ -248,3 +258,6 @@ After the workflow completes:
 - [ ] Test the update rollback path by staging a deliberately failing build
       in a controlled environment.
 - [ ] Confirm release notes and prerelease/latest flags are correct.
+- [ ] Complete the clean-machine matrix (including upgrades from every prior
+      published release) and the community beta/rc soak/triage/sign-off record
+      in [RC_CHECKLIST.md](RC_CHECKLIST.md).

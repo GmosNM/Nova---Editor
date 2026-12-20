@@ -1,0 +1,68 @@
+name: Crash report
+description: Report a Nova crash with local crash report or diagnostics details
+title: "[Crash]: "
+labels: ["crash"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Crash reports are local by default; upload is opt-in. Never attach private keys or unredacted private source.
+        For suspected security vulnerabilities use private vulnerability reporting instead.
+  - type: input
+    id: version
+    attributes:
+      label: Nova version
+      placeholder: "1.0.0-rc.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: artifact
+    attributes:
+      label: Artifact
+      options:
+        - Per-user MSI installer
+        - Per-machine MSI installer
+        - Portable ZIP
+        - Standalone executable / update package
+        - Source build
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version, architecture, and GPU/driver
+      placeholder: "Windows 10 22H2 x64; GPU/driver version"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What were you doing when Nova crashed?
+      description: Include workspace type/trust state, open panels, and recent actions.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Note whether the crash is repeatable and on which artifact/machine.
+  - type: input
+    id: crash-report-path
+    attributes:
+      label: Crash report / diagnostics bundle location
+      description: Path under `<data dir>/crashes` and/or diagnostics ZIP exported via `Nova.exe --export-diagnostics`. Do not paste private material.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted log excerpt
+      description: Last lines of `<data dir>/logs/nova.log` around the crash.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I confirmed I am using a supported Windows 10/11 x64 build and checked docs/TROUBLESHOOTING.md.
+          required: true
+        - label: I removed secrets, tokens, private keys, and private source from attachments.
+          required: true

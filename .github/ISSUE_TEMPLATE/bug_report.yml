@@ -1,0 +1,96 @@
+name: Bug report
+description: Report reproducible incorrect behavior in Nova
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secrets, tokens, private keys, or unredacted private source.
+        For security vulnerabilities use private vulnerability reporting (see SECURITY.md).
+        Review docs/TROUBLESHOOTING.md before filing and attach redacted logs/diagnostics when possible.
+  - type: input
+    id: version
+    attributes:
+      label: Nova version
+      description: Output of `Nova.exe --version` or the release tag.
+      placeholder: "1.0.0-rc.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: artifact
+    attributes:
+      label: Artifact
+      options:
+        - Per-user MSI installer
+        - Per-machine MSI installer
+        - Portable ZIP
+        - Standalone executable / update package
+        - Source build
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and architecture
+      placeholder: "Windows 11 24H2 x64 (build 26100)"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Editing / files / recovery
+        - Workspace / Explorer / search
+        - LSP / language features
+        - Git
+        - Terminal / tasks
+        - Debugger / Test Explorer
+        - AI chat / providers
+        - Extensions / marketplace
+        - Settings / keybindings / themes
+        - Accessibility / localization / RTL
+        - Updater / installer / shell integration
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal, ordered steps. Include whether the workspace was trusted.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include error messages and whether data loss/corruption occurred.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics and environment
+      description: Attach or paste redacted logs (`<data dir>/logs/nova.log`) and diagnostics bundle details (`Nova.exe --export-diagnostics`). List relevant LSP/Git/AI CLI/extension versions and custom data directory/portable mode.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and docs/TROUBLESHOOTING.md.
+          required: true
+        - label: I removed secrets, tokens, private keys, and private source from attachments.
+          required: true

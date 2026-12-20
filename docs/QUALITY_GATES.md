@@ -58,7 +58,9 @@ allowlist-gated actions. See
 Manual OS-integration verification is listed in
 [MANUAL_VERIFICATION.md](../MANUAL_VERIFICATION.md). Accessibility manual steps
 are in [ACCESSIBILITY.md](ACCESSIBILITY.md). The release checklist is in
-[RELEASE.md](RELEASE.md).
+[RELEASE.md](RELEASE.md), and the tracked rc/stable sign-off record is
+[RC_CHECKLIST.md](RC_CHECKLIST.md). Persisted-format migration details are in
+[MIGRATIONS.md](MIGRATIONS.md).
 
 ## Performance and memory budgets
 
@@ -173,15 +175,34 @@ Manual checks for network shares, removable drives, locked files, and
 case-collision behavior are in `MANUAL_VERIFICATION.md`; run them on release
 candidates when filesystem-related code changes.
 
-## Settings migration
+## Settings and format migrations
 
-`CURRENT_SETTINGS_VERSION` is `4`. `settings_migration_handles_every_historical_version`
-deserializes configurations with `settings_version` 0, 1, 2, and 3, runs
-`migrate()`, asserts the version advances to current, verifies legacy
-normalization (legacy uppercase language keys, missing defaults from the
-0.1-era format, scale/locale/diagnostic bounds), and confirms a second
-`migrate()` is a no-op. A current-version config with explicit values is also
-checked to ensure valid user settings are preserved.
+`CURRENT_SETTINGS_VERSION` is `5`. `settings_migration_handles_every_historical_version`
+loops over every historical version (`0..CURRENT_SETTINGS_VERSION`),
+deserializes configurations with each `settings_version`, runs `migrate()`,
+asserts the version advances to current, verifies legacy normalization
+(uppercase language keys, missing defaults from the 0.1-era format,
+scale/locale/diagnostic bounds, keybinding trimming/consolidation), and
+confirms a second `migrate()` is a no-op. A current-version config with explicit
+values is also checked to ensure valid user settings are preserved.
+
+Additional migration tests cover:
+
+- `Keybindings::migrate`: legacy custom overrides are consolidated into named
+  fields, custom command/scope ids are trimmed with empty ids dropped, custom
+  command bindings and precedence are preserved, and migration is idempotent.
+- `.nova-workspace` files: v1 is written; unversioned v0 files load and
+  normalize (trim/drop empty folders, canonicalize/dedupe roots); files from a
+  future unsupported version are rejected with `InvalidData`.
+- Extension manifests and registry state: legacy explicit `apiVersion: 0`
+  manifests migrate to API v1, snake_case/camelCase aliases normalize, invalid
+  versions are rejected, and minimal legacy `state.json` files load with
+  defaults while preserving disabled/configuration/dev-link data.
+- Legacy VS Code `package.json` declarative import remains covered by the
+  extension importer tests.
+
+See [MIGRATIONS.md](MIGRATIONS.md) for the complete migration contract and
+test references.
 
 When changing settings fields:
 
@@ -189,6 +210,7 @@ When changing settings fields:
 2. Add migration logic and extend the historical-version test loop.
 3. Keep new fields serde-defaulted so older files parse.
 4. Add round-trip/validation tests for new fields.
+5. Update [MIGRATIONS.md](MIGRATIONS.md) for any user-visible format change.
 
 ## Severity-1 release gate
 
@@ -208,7 +230,8 @@ known-issues entry and maintainer approval.
 
 ## Release sign-off
 
-Before tagging a release, complete the checklist in `docs/RELEASE.md` plus:
+Before tagging a release, complete the checklist in [RC_CHECKLIST.md](RC_CHECKLIST.md)
+and [RELEASE.md](RELEASE.md), plus:
 
 - All automated CI jobs green on the release commit.
 - Manual verification sections relevant to changed subsystems executed and

@@ -5,10 +5,15 @@
 | Version | Supported |
 | --- | --- |
 | 1.0.x | Yes |
+| 1.0.0-rc prereleases | Yes (superseded by 1.0 stable fixes) |
 | Pre-1.0 development builds | No |
 
 Security fixes are made on the current 1.0 release line. Users should update to
 the latest stable release before reporting an issue that may already be fixed.
+1.0.0-rc and stable artifacts are not published without a signed release
+workflow; verify downloads against `SHA256SUMS.txt` and Authenticode signatures
+where published, and see [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) and
+[docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md) for release verification status.
 
 ## Reporting a vulnerability
 
@@ -115,6 +120,18 @@ enforces an HTTPS download host allowlist.
 - Release publication fails unless code-signing and update-signing secrets are
   configured. See [docs/RELEASE.md](docs/RELEASE.md) and
   [docs/DEPENDENCY_AUDIT.md](docs/DEPENDENCY_AUDIT.md).
+- Security boundaries, trust decisions, and known 1.0 limitations are described
+  in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md),
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and
+  [docs/EXTENSION_API.md](docs/EXTENSION_API.md). Final security sign-off
+  (`cargo audit`, SBOM/checksums/signatures, threat-model and secure-default
+  review) is recorded in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md).
+- Contributors should follow [CONTRIBUTING.md](CONTRIBUTING.md), including the
+  migration/security review expectations and zero-secret-in-repo rule; never
+  include real signing keys, tokens, or private source in issues, crash
+  reports, or diagnostics bundles. See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+  and [docs/FAQ.md](docs/FAQ.md) for what diagnostics collect and how to report
+  crashes through the issue templates.
 
 ## Secure defaults summary
 

@@ -1,0 +1,142 @@
+# Nova release notes
+
+This file is the maintained draft/source for the 1.0.0 release candidate and
+stable notes. The release workflow writes `dist/RELEASE_NOTES.md` from the
+`notes` input (or a default line) and publishes it with the GitHub release; copy
+the relevant section below into the workflow dispatch `notes` field or upload
+these notes when publishing. Do not claim artifact/soak/sign-off completion in
+a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
+recorded as complete.
+
+## 1.0.0-rc / 1.0.0 (draft)
+
+Nova 1.0 is the stable Windows x64 release line. This candidate is in feature
+freeze: remaining work is release-blocker fixes, migration verification,
+documentation, clean-machine checks, signed artifact publication, soak/triage,
+and final sign-off.
+
+### Highlights
+
+- Native Windows code editor built with Rust and `eframe`/`egui`, distributed
+  as per-user and per-machine MSI installers, a portable ZIP (`NovaData`
+  beside the executable), and a signed standalone executable/update package.
+- Multi-root workspaces with saved `.nova-workspace` files, workspace trust
+  (restricted by default), layered workspace settings, workspace switcher
+  tabs, pinning, templates, and health checks.
+- Fast editing with tabs/groups/splits, multi-cursor, undo/redo history,
+  snippets, line/case/whitespace tools, Tree-sitter highlighting, Markdown
+  preview, large-file mode, atomic saves, external-change detection, local
+  history/backups, encoding/line-ending handling, and crash recovery.
+- Language intelligence through external LSP servers: completion, hover,
+  signature help, diagnostics, code actions/quick fixes, rename preview,
+  references, definitions, formatting, and document/workspace symbols, with
+  clickable diagnostics in the terminal and optional AI fix proposals.
+- Search and navigation: Quick Open (lines/symbols/workspace symbols), Find
+  and replace, Find in Files with regex/multiline/selection/globs, persistent
+  search editor, cross-file replace preview/apply/undo, and background
+  workspace indexing.
+- Git workbench using system Git: status, staged/unstaged diffs, history,
+  branching/merging, conflict actions, remotes/push with confirmation, tags,
+  stash, worktrees, submodules, LFS status, and oplog.
+- Integrated ConPTY terminal with tabs/splits, ANSI/alternate screen, search,
+  profile editor (shell/args/cwd/env/icon/color/remote warning), shell
+  integration for PowerShell/cmd/Git Bash/WSL, path completion, clickable
+  URLs/locations, and Environment Diagnostics.
+- Task Center and run configurations with project detection (Cargo,
+  npm/pnpm/yarn/bun, Python, Go, Maven, Gradle, .NET, CMake, Make), variables,
+  dependency chains/input prompts, problem matchers, background tasks, and a
+  workspace-trust/allowlist execution model.
+- Debug Adapter Protocol support: adapter discovery/install prompts, launch
+  and attach configurations, line/function/exception breakpoints with
+  conditions/hit counts/logpoints, stepping, call stacks, lazy variables,
+  watches, evaluate console, loaded sources, adapter logs, multiple sessions,
+  and source-map path mappings.
+- Test Explorer with Cargo/pytest/unittest/Jest/Vitest/Go/.NET detection and
+  custom suites: run/debug scopes, rerun failed, failure diffs/output, Watch
+  mode, LCOV/Go coverage heatmap, and JUnit export.
+- Optional AI chat via user-installed GitHub Copilot CLI or Qoder CLI (plus
+  OpenAI-compatible/local endpoints): streamed chat, workspace-scoped context,
+  secret redaction/excluded paths, cancellable requests, and reviewable diffs
+  with stale-file/conflict validation. Provider credentials are never stored by
+  Nova.
+- Sandboxed extension platform: declarative contributions plus WASM ABI v1
+  (`wasmi`, fresh per-invocation sandbox, capabilities, fuel/memory/I/O/timeout
+  limits), Ed25519 signatures/trust policy, local marketplace sources, remote
+  VS Marketplace search/download with bounded VSIX extraction, VS Code
+  declarative importer (JavaScript entry points never executed), developer
+  scaffold/hot reload/CLI, bundled samples, and a Prettier external-formatter
+  bridge.
+- Customization: Dark/Light/High contrast themes, extension themes, token color
+  overrides, `nova-theme.json` import/export, UI/layout presets, status-bar
+  item visibility, icon styles/icon themes/custom badges, per-language
+  overrides, keybinding editor with chords/scopes/conflicts/reset, and
+  settings search/import/export.
+- Platform hardening: CLI targets/actions (`--goto`, `--new-window`,
+  `--new-instance`, `--portable`, `--data-dir`, `--export-diagnostics`,
+  `--register-shell`/`--unregister-shell`), single-instance forwarding,
+  per-user shell integration and file associations, structured redacted
+  logging with rotation, local crash reports/optional minidump, opt-in HTTPS
+  crash upload, diagnostics ZIP bundles, and an Ed25519-signed HTTPS updater
+  with staged health check/automatic rollback and stable/beta channels.
+- Accessibility and localization: keyboard navigation/focus rings, AccessKit
+  roles/labels, polite live announcements, high-contrast theme, color-blind
+  diagnostic palettes, 75–200% UI scaling, reduced-motion controls, built-in
+  English/Spanish/French/German/Portuguese (Brazil)/Arabic catalogs and user
+  overlay JSON, plus partial RTL shell/Settings mirroring.
+- Release engineering: CI quality gates (locked checks, tests, short soak
+  smoke, `cargo audit`, SBOM validation, release build, startup budget
+  benchmark, typing benchmarks), signed Windows release workflow with
+  Authenticode/update signing secrets, MSI/portable/standalone artifacts,
+  CycloneDX SBOM/dependency inventory, provenance attestation, and
+  `SHA256SUMS.txt`.
+
+### Compatibility and upgrades
+
+- User settings migrate automatically to `settings_version` 5: legacy
+  keybinding fields/custom overrides are consolidated, language keys are
+  normalized, and invalid legacy UI/log settings are reset to safe defaults.
+- `.nova-workspace` files are versioned (v1); unversioned v0 files migrate on
+  load, and files from newer unsupported versions are rejected with a clear
+  error instead of being guessed.
+- Extension manifests use API v1; snake_case aliases and legacy explicit
+  `apiVersion: 0` migrate/normalize to canonical camelCase/v1, while unknown
+  or later API versions are rejected. VS Code declarative packages continue to
+  import with warnings for unsupported contributions. Extension registry state
+  defaults missing sections while preserving disabled/configuration/dev-link
+  data.
+- See [MIGRATIONS.md](MIGRATIONS.md) for full details and test references.
+
+### Known limitations in 1.0
+
+- Windows 10/11 x64 only; macOS/Linux ports are post-1.0 direction.
+- RTL mirroring is partial (main shell and Settings navigation) with no bidi
+  text shaping; editor, terminal output, Markdown preview, Explorer rows, and
+  most dialogs remain LTR.
+- VS Code extension JavaScript/Node entry points are not executed; extension
+  menu `when` clauses are ignored. Extension HTTP allowlist currently permits
+  plain HTTP to allowlisted hosts (prefer HTTPS hosts).
+- Terminal auto-runs are N/A in 1.0 (no project/startup auto-run hook).
+- Not every background worker uses `catch_unwind`; panics are reported and
+  affected surfaces fail gracefully (see `docs/QUALITY_GATES.md`).
+
+### Release verification
+
+Before publishing rc/stable, complete [RC_CHECKLIST.md](RC_CHECKLIST.md) and
+the manual checklist in [RELEASE.md](RELEASE.md): tagged signed build, clean
+VM per-user/per-machine install/uninstall and portable checks, upgrades from
+every previously published release, stable/beta update rejection and rollback
+tests, community beta/rc soak with crash/issue triage, and final
+performance/accessibility/security sign-off.
+
+### Downloads
+
+Release assets are built and signed by the release workflow and verified with
+`SHA256SUMS.txt`:
+
+- `Nova-<version>-x64-perUser.msi`
+- `Nova-<version>-x64-perMachine.msi`
+- `Nova-<version>-x64-portable.zip`
+- `Nova-<version>-x64.exe` (standalone/update package)
+- `update-<channel>.json`, `update-trusted-keys.json`
+- `Nova-<version>-sbom.cdx.json`, `Nova-<version>-dependencies.json`
+- `SHA256SUMS.txt`, `RELEASE_NOTES.md`

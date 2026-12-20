@@ -1,11 +1,15 @@
 # Nova Roadmap to 1.0
 
-Nova is currently on the **1.0.0 development line**: the 0.2–0.9 feature
+Nova is currently on the **1.0.0 release candidate line**: the 0.2–0.9 feature
 work and the 0.10 platform, distribution, accessibility, security, and
-reliability work are implemented. Publishing a tagged 1.0 release still
-requires the release signing secrets, clean-machine installer/updater
-verification, and final soak/sign-off described in
-[docs/RELEASE.md](docs/RELEASE.md) and [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md).
+reliability work are implemented, and the rc migrations and documentation
+refresh (settings v5/keybindings, `.nova-workspace` v1, extension API v1) are
+complete locally. Publishing a tagged 1.0 release still requires the release
+signing secrets, clean-machine installer/upgrade verification, updater rollback
+test, public beta/rc soak, and final performance/accessibility/security
+sign-off tracked in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md). See
+[docs/RELEASE.md](docs/RELEASE.md), [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md),
+[docs/MIGRATIONS.md](docs/MIGRATIONS.md), and [docs/QUALITY_GATES.md](docs/QUALITY_GATES.md).
 The 1.0 goal is a mature, dependable daily-driver editor that competes with
 established editors on editing quality, language intelligence, Git, terminal
 workflows, debugging, AI assistance, extensibility, performance, and polish.
@@ -434,9 +438,16 @@ bidirectional text shaping (see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)).
 ## 1.0.0-rc and 1.0.0 — Stable release
 
 **Status:** `Cargo.toml` is set to `1.0.0`. Release workflows and local release
-tooling are ready; final rc/stable work is the checklist below (tagged build
-with signing secrets, clean-machine install/upgrade/uninstall runs, updater
-rollback test, soak/sign-off, and release notes).
+tooling are ready; migrations and documentation are complete locally (see
+[docs/MIGRATIONS.md](docs/MIGRATIONS.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
+[docs/TUTORIALS.md](docs/TUTORIALS.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md),
+[docs/FAQ.md](docs/FAQ.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+[docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md), and [CONTRIBUTING.md](CONTRIBUTING.md)).
+Remaining rc/stable work is tracked with evidence fields in
+[docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md): tagged build with signing secrets,
+clean-machine install/upgrade/uninstall runs, upgrades from every prior
+published release, updater rollback test, community beta/rc soak and triage,
+and final performance, accessibility, and security sign-off.
 
 ### 1.0.0-rc
 
