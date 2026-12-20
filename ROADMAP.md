@@ -437,23 +437,27 @@ bidirectional text shaping (see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)).
 
 ## 1.0.0-rc and 1.0.0 — Stable release
 
-**Status:** `Cargo.toml` is set to `1.0.0-rc.2`; unsigned prerelease
-`v1.0.0-rc.2` was published from `2a922a9`. Release workflows and local release
+**Status:** `Cargo.toml` is set to `1.0.0-rc.3`; unsigned prerelease
+`v1.0.0-rc.3` was published from `1bd5deb` (including `d5179cb` multi-server LSP
+and Git benchmark work plus `416443c` GitHub Releases API rate-limit feed
+fallback). Push CI run `50684870039` on `1bd5deb` is in progress at check time;
+signed Release workflow run `50684873541` failed at `Prepare signing material`
+because signing secrets are unset. Release workflows and local release
 tooling are ready; migrations and documentation are complete locally (see
 [docs/MIGRATIONS.md](docs/MIGRATIONS.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
 [docs/TUTORIALS.md](docs/TUTORIALS.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md),
 [docs/FAQ.md](docs/FAQ.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md), and [CONTRIBUTING.md](CONTRIBUTING.md)).
-The two local 1.0 definition-of-done gaps from the rc audit are now closed:
-concurrent multi-server LSP support (capability union, merged diagnostics,
-request routing, preferred-server priority, broadcast sync, and fixture tests)
-and a published Git operation latency benchmark/target (CI release job plus
-`docs/QUALITY_GATES.md` and `BENCHMARKS.md`). Remaining rc/stable work is
-tracked with evidence fields in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md):
-tagged build with signing secrets, clean-machine install/upgrade/uninstall
-runs, upgrades from every prior published release, updater rollback test,
-community beta/rc soak and triage, and final performance, accessibility, and
-security sign-off.
+The two local 1.0 definition-of-done gaps from the rc audit are now closed and
+included in rc.3: concurrent multi-server LSP support (capability union, merged
+diagnostics, request routing, preferred-server priority, broadcast sync, and
+fixture tests) and a published Git operation latency benchmark/target (CI
+release job plus `docs/QUALITY_GATES.md` and `BENCHMARKS.md`). Remaining
+rc/stable work is tracked with evidence fields in
+[docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md): tagged build with signing secrets,
+clean-machine install/upgrade/uninstall runs, upgrades from every prior
+published release, updater rollback test, community beta/rc soak and triage,
+and final performance, accessibility, and security sign-off.
 
 ### 1.0.0-rc
 

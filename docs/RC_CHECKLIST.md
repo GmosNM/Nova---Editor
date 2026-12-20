@@ -16,15 +16,15 @@ machine/VM details, issue/soak log, or sign-off owner). Items marked
 | Extension API migration | Locally complete | API v1 contract, legacy explicit apiVersion 0 migration, snake_case/camelCase alias normalization, legacy VS Code package import, legacy registry state defaults; tests in `src/extensions/manifest.rs` and `registry.rs`; docs updated. |
 | Documentation refresh | Locally complete | `docs/USER_GUIDE.md`, `TUTORIALS.md`, `TROUBLESHOOTING.md`, `FAQ.md`, `ARCHITECTURE.md`, `MIGRATIONS.md`, `RELEASE_NOTES.md`, `CONTRIBUTING.md`, refreshed `SECURITY.md` and cross-links. |
 | Multi-server LSP | Locally complete | `LspClient` now manages a primary server plus concurrent `PeerServer` instances per language/document: aggregate capability union, preferred-server ordering (first becomes primary), diagnostics merged across servers, document open/change/save and diagnostics pull broadcast to all servers, feature requests routed/arbitrated by capability, peer recovery/shutdown, and effective state/status/program labels. Fixture `tests/fixtures/lsp_fixture.ps1` gained `core` and `secondary` modes; tests `concurrent_multi_server_lsp_unions_capabilities_merges_diagnostics_and_routes_requests` and `multi_server_lsp_honors_preferred_server_and_arbitrates_missing_capabilities` pass locally alongside all 71 existing LSP tests. |
-| Git performance benchmark/target | Locally complete | `git_operations_latency_benchmark` (`src/app/benchmarks.rs`) creates a disposable 200-line repository and asserts published medians: status ≤ 400 ms, unstaged/staged diff ≤ 400 ms, stage ≤ 250 ms, commit ≤ 300 ms, 100-entry history ≤ 400 ms, full cycle ≤ 1500 ms. Local suite-build run passed (status 232.8 ms, diff 262.6 ms, stage 33.2 ms, commit 62.4 ms, history 33.1 ms, cycle 887.2 ms). CI performance job runs it in release mode and uploads `dist/git-benchmark.txt`; `BENCHMARKS.md`, `docs/QUALITY_GATES.md`, and `ROADMAP.md` updated. CI run on the new commit is pending commit/push. |
-| CI on current candidate | PASS on rc.2; new local changes pending CI | Push CI run [`50678101613`](https://github.com/GmosNM/Nova---Editor/actions/runs/50678101613) on `2a922a9`: Tests and soak smoke, Dependency audit, and Startup/typing/SBOM validation all succeeded. The multi-server LSP and Git benchmark changes are currently uncommitted in the working tree after `2a922a9`; push CI has not run for them yet. |
-| Tagged build with signing secrets | **External** | Unsigned prerelease `v1.0.0-rc.2` published from `2a922a9` ([release](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.2)) with `NovaSetup.exe`, standalone exe, portable ZIP, SBOM/inventory, `SHA256SUMS.txt`, and notes. Signed `Release` run [`50678340823`](https://github.com/GmosNM/Nova---Editor/actions/runs/50678340823) failed at `Prepare signing material` because `WINDOWS_CERT_PFX_BASE64`, `WINDOWS_CERT_PASSWORD`, and `NOVA_UPDATE_SIGNING_KEY` are unset; run the signed workflow for `1.0.0-rc.2`/`1.0.0` and record run URL/artifacts/checksums after secrets are configured. `NOVA_UNINSTALL_FEEDBACK_URL` is also needed for live uninstall-feedback issue creation (deploy `services/uninstall-feedback/`). |
+| Git performance benchmark/target | Locally complete | `git_operations_latency_benchmark` (`src/app/benchmarks.rs`) creates a disposable 200-line repository and asserts published medians: status ≤ 400 ms, unstaged/staged diff ≤ 400 ms, stage ≤ 250 ms, commit ≤ 300 ms, 100-entry history ≤ 400 ms, full cycle ≤ 1500 ms. Local suite-build run passed (status 232.8 ms, diff 262.6 ms, stage 33.2 ms, commit 62.4 ms, history 33.1 ms, cycle 887.2 ms). CI performance job runs it in release mode and uploads `dist/git-benchmark.txt`; `BENCHMARKS.md`, `docs/QUALITY_GATES.md`, and `ROADMAP.md` updated. Pushed in `d5179cb` and included in `v1.0.0-rc.3`; CI run `50684870039` on `1bd5deb` is in progress. |
+| CI on current candidate | PASS on rc.2; rc.3 CI in progress | Push CI run [`50678101613`](https://github.com/GmosNM/Nova---Editor/actions/runs/50678101613) on `2a922a9` (rc.2): Tests and soak smoke, Dependency audit, and Startup/typing/SBOM validation all succeeded. The rc.3 candidate commit `1bd5deb` (including `d5179cb` multi-server LSP/Git benchmark and `416443c` updater feed fallback) was pushed; push CI run [`50684870039`](https://github.com/GmosNM/Nova---Editor/actions/runs/50684870039) is in progress at check time. Earlier runs on `d5179cb` (`50683482845`) and `416443c` (`50684213397`) were cancelled after superseding pushes. |
+| Tagged build with signing secrets | **External** | Unsigned prerelease `v1.0.0-rc.3` published from `1bd5deb` ([release](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.3)) with `NovaSetup.exe`, standalone exe, portable ZIP, SBOM/inventory, `SHA256SUMS.txt`, and notes; 7 assets and SHA-256 digests verified. Signed `Release` run [`50684873541`](https://github.com/GmosNM/Nova---Editor/actions/runs/50684873541) on `1bd5deb` failed at `Prepare signing material` because `WINDOWS_CERT_PFX_BASE64`, `WINDOWS_CERT_PASSWORD`, and `NOVA_UPDATE_SIGNING_KEY` are unset (rc.2 run `50678340823` failed identically); run the signed workflow for `1.0.0-rc.3`/`1.0.0` and record run URL/artifacts/checksums after secrets are configured. `NOVA_UNINSTALL_FEEDBACK_URL` is also needed for live uninstall-feedback issue creation (deploy `services/uninstall-feedback/`). |
 | Clean-machine install/upgrade/uninstall | **External** | Pending clean Windows 10/11 VM matrix below; no clean-VM results are claimed in this pass. Automated tests cover portable marker, CLI, shell registration, and setup/uninstall logic. |
 | Updater rollback test | **External** | Automated health-cycle/rollback tests pass; controlled VM reproducer/log evidence for a deliberately failing candidate is still pending. |
-| Community beta/rc soak and triage | **External** | Unsigned `v1.0.0-rc.2` prerelease published; signed prerelease, announcement, community soak window, and triage evidence remain pending. GitHub issues/PRs open: 0 at check time (2026-12-21). |
-| Final performance sign-off | CI/local evidence recorded; new CI/Git evidence and long soak/sign-off pending | CI performance job passed on `2a922a9`: startup cold median 344.0 ms / warm 136.2 ms (budgets 3000/1000 ms), 10k typing 0.41 ms, split 1.5 ms; local rerun cold 264.9 ms / warm 291.9 ms, typing/large-file/memory benchmarks passed (details below). Git latency benchmark passes locally and is wired into the CI performance job; CI run on the updated working tree remains pending. The 7200 s (~10 h) soak and maintainer sign-off remain pending. |
+| Community beta/rc soak and triage | **External** | Unsigned `v1.0.0-rc.3` (and prior `rc.2`) prerelease published; signed prerelease, announcement, community soak window, and triage evidence remain pending. GitHub issues/PRs open: 0 at check time (2026-12-21). |
+| Final performance sign-off | CI/local evidence recorded; rc.3 CI/Git evidence and long soak/sign-off pending | CI performance job passed on `2a922a9`: startup cold median 344.0 ms / warm 136.2 ms (budgets 3000/1000 ms), 10k typing 0.41 ms, split 1.5 ms; local rerun cold 264.9 ms / warm 291.9 ms, typing/large-file/memory benchmarks passed (details below). Git latency benchmark passes locally and is wired into the CI performance job; rc.3 CI run `50684870039` on `1bd5deb` is in progress, so release-profile Git benchmark CI evidence is pending. The 7200 s (~10 h) soak and maintainer sign-off remain pending. |
 | Final accessibility sign-off | **External/manual** | Pending Narrator/NVDA and keyboard checklist in [ACCESSIBILITY.md](ACCESSIBILITY.md) on the release build; not executed in this pass. |
-| Final security sign-off | Audit/SBOM/checksums pass; signed artifacts + final review pending | CI `cargo audit` job succeeded (run `50678101613`, job `156377275730`); SBOM/dependency export validated in the CI performance job; published rc.2 asset checksums verified. Signed artifacts/signatures and final THREAT_MODEL/SECURITY sign-off remain pending because signing secrets are unset. |
+| Final security sign-off | Audit/SBOM/checksums pass; signed artifacts + final review pending | CI `cargo audit` job succeeded on `2a922a9` (run `50678101613`, job `156377275730`); rc.3 CI run `50684870039` on `1bd5deb` is in progress at check time. SBOM/dependency export validated locally for rc.3 and published rc.3 asset SHA-256 digests verified. Signed artifacts/signatures and final THREAT_MODEL/SECURITY sign-off remain pending because signing secrets are unset. |
 
 ## Local automated verification (run before tagging)
 
@@ -47,8 +47,8 @@ Record commit SHA, date, and output summary:
 - [x] Git operation latency benchmark: `git_operations_latency_benchmark`
   (ignored; local suite-build run passed within published targets; see
   post-rc.2 verification record below). CI performance job runs it in release
-  mode and uploads `dist/git-benchmark.txt`; CI result on the updated working
-  tree is pending commit/push.
+  mode and uploads `dist/git-benchmark.txt`; pushed in `d5179cb`/`v1.0.0-rc.3`;
+  rc.3 CI run `50684870039` on `1bd5deb` is in progress.
 - [ ] Longer local soak (run before stable sign-off; currently pending):
   `scripts/run-soak.ps1 -Seconds 7200 -Iterations 1` (~10 hours across five
   soak surfaces) with no memory/frame/handle failures. Short soak smoke passed
@@ -74,26 +74,30 @@ Record commit SHA, date, and output summary:
 | Typing/large-file/memory benchmarks | PASS | CI: 10k lines median 0.41 ms / max 0.67 ms; split median 1.5 ms / max 3.6 ms. Local: 10k lines median 0.64 ms / max 1.25 ms; split median 2.6 ms / max 4.6 ms; large-file/search listing 12.3 ms, search 41.6 ms, scan 29.3 ms, typing median 0.3 ms / max 0.4 ms; 100 MiB first edit 265.25 ms, median 0.35 ms / max 0.38 ms; memory profile UI 13,964 KB RSS / 5,004 KB private, workspace 20,704 KB RSS / 6,948 KB private; idle handles stable at 177 and private memory 5,540–5,964 KB across four 100-cycle batches. |
 | Longer local soak (`7200 s`) | PENDING | Not run in this pass; requires roughly 10 hours across five soak surfaces. Short soak smoke passed locally and in CI. |
 
-### Post-rc.2 local gap closure verification
+### Post-rc.2 local gap closure and rc.3 release verification
 
-- **Commit SHA:** uncommitted working tree based on `2a922a9c65a778e99e5faa977781f5b34ed424a4` (`2a922a9`) — not yet committed, pushed, or CI-validated.
+- **Commit SHA:** `d5179cb` (multi-server LSP + Git latency benchmark), `416443c` (GitHub Releases API 403 Atom-feed fallback), and `1bd5deb285bb8bc1e2126ca778d39b7ef1ecb15d` (`1bd5deb`, version bump) — matches tag `v1.0.0-rc.3`.
 - **Date:** 2026-12-21 (UTC+03:00)
-- **Scope:** concurrent multi-server LSP support and published Git operation latency benchmark/target, plus `ROADMAP.md`, performance docs, and CI workflow updates.
-- **Environment:** Windows 10 x64 local build/test using `D:/R/cargo_home` and `D:/R/cargo_target`.
+- **Scope:** concurrent multi-server LSP support, published Git operation latency benchmark/target, updater rate-limit fallback, rc.3 version/release packaging, plus `ROADMAP.md`, performance/release docs, and CI workflow updates.
+- **Environment:** Windows 10 x64 local build/test using `D:/R/cargo_home` and `D:/R/cargo_target`; GitHub Actions Windows runner for CI evidence.
 
 | Check | Result | Output summary |
 | --- | --- | --- |
-| `cargo check --locked --all-targets` | PASS | `Finished dev profile`; zero warnings. |
-| `cargo test --locked -- --test-threads=1` | PASS | 627 tests: 614 passed, 0 failed, 13 ignored; 100.63 s. |
+| `cargo check --locked --all-targets` | PASS | `Finished dev profile`; zero warnings on the rc.3 tree. |
+| `cargo test --locked -- --test-threads=1` | PASS | 628 tests: 615 passed, 0 failed, 13 ignored; 103.94 s on rc.3 version bump. |
 | Multi-server LSP tests | PASS | `concurrent_multi_server_lsp_unions_capabilities_merges_diagnostics_and_routes_requests` and `multi_server_lsp_honors_preferred_server_and_arbitrates_missing_capabilities` pass; all 71 pre-existing LSP tests also pass. |
+| Updater feed fallback | PASS | New `github_releases_feed_parser_selects_channels_and_synthesizes_download_urls` test passes; updater tests 9 passed. Live probe with GitHub API returning HTTP 403 resolved `1.0.0-rc.2` via the Atom feed, downloaded the 79,119,872-byte executable over HTTPS, verified it against `SHA256SUMS.txt`, and staged it successfully. |
 | Git latency benchmark (ignored; local suite build) | PASS | `git_status_median_ms=232.77` (≤ 400), `git_diff_median_ms=262.59` (≤ 400), `git_stage_median_ms=33.22` (≤ 250), `git_commit_median_ms=62.43` (≤ 300), `git_history_median_ms=33.07` (≤ 400), `git_cycle_median_ms=887.22` (≤ 1500); max values all within targets; 12 measured cycles after 2 warmup cycles; 12.77 s. |
-| CI on updated working tree | PENDING | Changes are uncommitted; push CI (including the new release-profile Git benchmark step and `dist/git-benchmark.txt` artifact) has not run yet. |
+| `cargo build --locked --release` | PASS | `Finished release profile`; executable reports `Nova 1.0.0-rc.3`. |
+| Published unsigned prerelease | PASS | `v1.0.0-rc.3` published from `1bd5deb`; 7 assets uploaded and SHA-256 digests verified against `SHA256SUMS.txt`: standalone/setup `4b26eaf14f165f90b3c8847939c661e3ab8432d3e1e45514cac953bd964f7319`, portable ZIP `b6e41eff7754f1b4814397cc020df8285cae4a01419d433f4c9216d0cf77d103`, SBOM `0ec820000d0b539cbc1a8a14cffc0ba64f8fac5480313bf7e22c773a922a6bf8`, dependencies `cd7f9b9746f13fdf8e015e478cef50143b6b30abadcb02779767b10cec2e091d`. |
+| CI on pushed rc.3 candidate | IN PROGRESS | Push CI run [`50684870039`](https://github.com/GmosNM/Nova---Editor/actions/runs/50684870039) on `1bd5deb` is in progress at check time; release-profile Git benchmark and `dist/git-benchmark.txt` artifact result pending. Earlier runs on `d5179cb` and `416443c` were cancelled after superseding pushes. |
+| Signed Release workflow | FAILED (secrets unset) | Run [`50684873541`](https://github.com/GmosNM/Nova---Editor/actions/runs/50684873541) on `1bd5deb` failed at `Prepare signing material` because Authenticode/update signing secrets are unset; signed artifacts, MSIs, signed update manifests, and trusted keys remain pending. |
 | Longer local soak (`7200 s`) | PENDING | Unchanged; not run in this pass. |
 
 ## Tagged signed build
 
-- [x] `Cargo.toml` version matches tag (`1.0.0-rc.2`/`1.0.0` without `v`);
-  verified `v1.0.0-rc.2` -> `2a922a9c65a778e99e5faa977781f5b34ed424a4`.
+- [x] `Cargo.toml` version matches tag (`1.0.0-rc.3`/`1.0.0` without `v`);
+  verified `v1.0.0-rc.3` -> `1bd5deb285bb8bc1e2126ca778d39b7ef1ecb15d`.
 - [ ] GitHub release secrets/variables configured and never committed/logged.
 - [ ] Release workflow completes `Resolve release metadata`, `Prepare signing
   material`, tests, locked build, Authenticode signing/verification, portable
@@ -186,20 +190,20 @@ pending.
   known issues in release notes.
 - [ ] Confirm no known data-loss or security bypass issues remain open.
 
-**Status (2026-12-21):** Unsigned prerelease `v1.0.0-rc.2` is published with
-notes and checksums, and the repository has 0 open issues/PRs at check time;
-signed artifact publication, community announcement/soak, and triage remain
-pending.
+**Status (2026-12-21):** Unsigned prerelease `v1.0.0-rc.3` (and prior `rc.2`) is
+published with notes and checksums, and the repository has 0 open issues/PRs at
+check time; signed artifact publication, community announcement/soak, and
+triage remain pending.
 
 ## Sign-off record
 
-- **Baseline commit / tag:** `2a922a9c65a778e99e5faa977781f5b34ed424a4` / `v1.0.0-rc.2` (unsigned prerelease)
-- **Release workflow run / artifacts / checksums verified by:** CI run `50678101613` passed; unsigned prerelease assets and `SHA256SUMS.txt` verified locally and from the published GitHub asset. Signed `Release` run `50678340823` failed at `Prepare signing material` because signing secrets are unset — signed workflow verification PENDING.
+- **Baseline commit / tag:** `1bd5deb285bb8bc1e2126ca778d39b7ef1ecb15d` / `v1.0.0-rc.3` (unsigned prerelease)
+- **Release workflow run / artifacts / checksums verified by:** Unsigned rc.3 release assets and `SHA256SUMS.txt` verified locally and against GitHub asset digests (7 assets; standalone/setup SHA-256 `4b26eaf14f165f90b3c8847939c661e3ab8432d3e1e45514cac953bd964f7319`, portable ZIP `b6e41eff7754f1b4814397cc020df8285cae4a01419d433f4c9216d0cf77d103`). Push CI run `50684870039` on `1bd5deb` is in progress at check time; rc.2 CI run `50678101613` passed. Signed `Release` run `50684873541` on `1bd5deb` failed at `Prepare signing material` because signing secrets are unset — signed workflow verification PENDING.
 - **Clean-machine matrix completed by (date):** PENDING — not executed (requires clean Windows 10/11 VMs).
 - **Prior-release upgrade matrix completed by (date):** PENDING — not executed on clean VMs.
 - **Updater rollback test completed by (date):** PENDING — automated health-cycle/rollback tests pass; controlled VM reproducer not run.
-- **Beta/rc soak window and triage summary:** PENDING — unsigned `v1.0.0-rc.2` prerelease published 2026-12-21; community announcement/soak/triage not started; 0 open issues/PRs at check time.
-- **Performance sign-off (startup/typing/memory/Git/soak results):** Benchmarks PASS locally and in CI (see verification record); Git latency benchmark passes locally and is wired into CI; CI run on the updated working tree, 7200 s soak, and maintainer sign-off PENDING.
+- **Beta/rc soak window and triage summary:** PENDING — unsigned `v1.0.0-rc.3` prerelease published 2026-12-21; community announcement/soak/triage not started; 0 open issues/PRs at check time.
+- **Performance sign-off (startup/typing/memory/Git/soak results):** Benchmarks PASS locally and in CI for rc.2 (see verification record); Git latency benchmark passes locally and is wired into CI; rc.3 CI run `50684870039` on `1bd5deb` is in progress, and the 7200 s soak and maintainer sign-off remain PENDING.
 - **Accessibility sign-off (Narrator/NVDA/keyboard/high-contrast/scale/RTL notes):** PENDING — Narrator/NVDA and manual accessibility checklist not executed.
-- **Security sign-off (`cargo audit`, SBOM, signatures, THREAT_MODEL/SECURITY review):** PENDING — CI `cargo audit` passed and SBOM/checksums verified; signed artifacts/signatures and final THREAT_MODEL/SECURITY sign-off not completed.
-- **Final go/no-go decision and notes:** Not yet ready for signed 1.0.0 sign-off — complete the external signed-build, clean-VM, rollback, community-soak/triage, accessibility, security, and multi-hour soak gates above. Unsigned `v1.0.0-rc.2` prerelease is published for testing.
+- **Security sign-off (`cargo audit`, SBOM, signatures, THREAT_MODEL/SECURITY review):** PENDING — CI `cargo audit` passed on rc.2; rc.3 CI run `50684870039` is in progress; rc.3 SBOM/checksums verified; signed artifacts/signatures and final THREAT_MODEL/SECURITY sign-off not completed.
+- **Final go/no-go decision and notes:** Not yet ready for signed 1.0.0 sign-off — complete the external signed-build, clean-VM, rollback, community-soak/triage, accessibility, security, and multi-hour soak gates above. Unsigned `v1.0.0-rc.3` prerelease is published for testing.
