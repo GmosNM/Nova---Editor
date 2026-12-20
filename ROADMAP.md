@@ -160,7 +160,7 @@ The 0.1 foundation included:
 
 ### LSP client
 
-- Multi-server-per-language support with capability arbitration and priority rules.
+- Multi-server-per-language support with capability arbitration and priority rules (implemented: concurrent primary/peer servers, capability union, merged diagnostics, request routing, `preferredServers` priority, broadcast document sync, peer recovery/shutdown, and fixture coverage).
 - Managed server installation/update flow with user approval and offline fallback.
 - Server lifecycle UI: status, logs, restart, crash recovery, workspace folder negotiation, and configuration editing.
 - Workspace symbol indexing cache and incremental document synchronization audit.
@@ -437,17 +437,23 @@ bidirectional text shaping (see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)).
 
 ## 1.0.0-rc and 1.0.0 — Stable release
 
-**Status:** `Cargo.toml` is set to `1.0.0`. Release workflows and local release
+**Status:** `Cargo.toml` is set to `1.0.0-rc.2`; unsigned prerelease
+`v1.0.0-rc.2` was published from `2a922a9`. Release workflows and local release
 tooling are ready; migrations and documentation are complete locally (see
 [docs/MIGRATIONS.md](docs/MIGRATIONS.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
 [docs/TUTORIALS.md](docs/TUTORIALS.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md),
 [docs/FAQ.md](docs/FAQ.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md), and [CONTRIBUTING.md](CONTRIBUTING.md)).
-Remaining rc/stable work is tracked with evidence fields in
-[docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md): tagged build with signing secrets,
-clean-machine install/upgrade/uninstall runs, upgrades from every prior
-published release, updater rollback test, community beta/rc soak and triage,
-and final performance, accessibility, and security sign-off.
+The two local 1.0 definition-of-done gaps from the rc audit are now closed:
+concurrent multi-server LSP support (capability union, merged diagnostics,
+request routing, preferred-server priority, broadcast sync, and fixture tests)
+and a published Git operation latency benchmark/target (CI release job plus
+`docs/QUALITY_GATES.md` and `BENCHMARKS.md`). Remaining rc/stable work is
+tracked with evidence fields in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md):
+tagged build with signing secrets, clean-machine install/upgrade/uninstall
+runs, upgrades from every prior published release, updater rollback test,
+community beta/rc soak and triage, and final performance, accessibility, and
+security sign-off.
 
 ### 1.0.0-rc
 
@@ -463,13 +469,13 @@ and final performance, accessibility, and security sign-off.
 Nova 1.0 ships when all of the following are true:
 
 - **Stable editing core:** no known data-loss bugs; undo, files, encodings, sessions, and large files are thoroughly tested.
-- **Reliable language intelligence:** LSP works across supported languages with crash recovery, multi-server support, and complete diagnostics UX.
+- **Reliable language intelligence:** LSP works across supported languages with crash recovery, concurrent multi-server support (implemented and fixture-tested), and complete diagnostics UX.
 - **Complete developer loop:** edit, navigate, search, run tasks, debug, test, inspect Git changes, and use AI assistance without leaving Nova.
 - **Trustworthy AI:** all AI edits are reviewable, cancellable, workspace-scoped, and protected from stale-file application; context redaction and prompt-injection defenses are tested.
 - **Extensible:** a documented sandboxed extension API with themes, languages, commands, and settings contributions.
 - **Safe distribution:** signed installer, verified updates, portable mode, CLI/file associations, crash diagnostics, and clear release notes.
 - **Accessible and themeable:** keyboard-complete workflows, screen-reader labels, high-contrast themes, and localization infrastructure.
-- **Performance under budget:** measured startup, typing, search, Git, and large-file performance meet published targets.
+- **Performance under budget:** measured startup, typing, search, Git, and large-file performance meet published targets (Git latency benchmark published in `docs/QUALITY_GATES.md` and enforced by `git_operations_latency_benchmark`).
 - **Documented and supported:** user documentation, release notes, migration guides, security policy, and issue-reporting workflow are in place.
 - **Quality signal:** automated tests, benchmark tracking, soak testing, and release checklists are consistently green.
 

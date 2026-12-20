@@ -312,7 +312,7 @@ impl EditorApp {
             "{}:{}:{}:{}",
             uri,
             version,
-            self.lsp.state.label(),
+            self.lsp.effective_state().label(),
             self.lsp.capabilities().enabled_feature_count()
         );
         if self.lsp_tools.document_features_key.as_deref() == Some(key.as_str()) {
@@ -805,14 +805,11 @@ impl EditorApp {
         }
         let palette = self.palette;
         let mut visible = true;
-        let state = self.lsp.state;
-        let status = self.lsp.status.clone();
-        let error = self.lsp.error_detail().map(str::to_owned);
-        let server_name = self.lsp.server_name().map(str::to_owned);
-        let server_program = self
-            .lsp
-            .server_program()
-            .map(|path| path.display().to_string());
+        let state = self.lsp.effective_state();
+        let status = self.lsp.effective_status();
+        let error = self.lsp.effective_error_detail().map(str::to_owned);
+        let server_name = self.lsp.server_name_label();
+        let server_program = self.lsp.server_program_label();
         let progress = self.lsp.active_progress_label();
         let recovery_attempts = self.lsp.recovery_attempts();
         let capabilities = self.lsp.capabilities().clone();

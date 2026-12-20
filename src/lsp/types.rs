@@ -130,6 +130,7 @@ impl ServerCapabilities {
             "document_symbols" => self.document_symbols,
             "workspace_symbols" => self.workspace_symbols,
             "code_action" => self.code_action,
+            "code_action_resolve" => self.code_action_resolve,
             "formatting" => self.formatting,
             "range_formatting" => self.range_formatting,
             "on_type_formatting" => self.on_type_formatting,
@@ -142,6 +143,10 @@ impl ServerCapabilities {
             "call_hierarchy" => self.call_hierarchy,
             "type_hierarchy" => self.type_hierarchy,
             "selection_ranges" => self.selection_ranges,
+            "pull_diagnostics" => self.pull_diagnostics,
+            "incremental_sync" => self.incremental_sync,
+            "workspace_folders" => self.workspace_folders,
+            "execute_command" => self.execute_command,
             _ => false,
         }
     }
@@ -156,8 +161,10 @@ impl ServerCapabilities {
             self.document_symbols,
             self.workspace_symbols,
             self.code_action,
+            self.code_action_resolve,
             self.formatting,
             self.range_formatting,
+            self.on_type_formatting,
             self.inlay_hints,
             self.signature_help,
             self.semantic_tokens,
@@ -167,6 +174,10 @@ impl ServerCapabilities {
             self.call_hierarchy,
             self.type_hierarchy,
             self.selection_ranges,
+            self.pull_diagnostics,
+            self.incremental_sync,
+            self.workspace_folders,
+            self.execute_command,
         ]
         .into_iter()
         .filter(|enabled| *enabled)

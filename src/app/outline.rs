@@ -25,7 +25,7 @@ impl EditorApp {
         let key = format!(
             "{}:{}:{}",
             uri,
-            self.lsp.state.label(),
+            self.lsp.effective_state().label(),
             self.lsp.capabilities().enabled_feature_count()
         );
         if self.workspace_state.outline_lsp_key.as_deref() == Some(key.as_str()) {

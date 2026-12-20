@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory = $true)][string]$LogPath
+    [Parameter(Mandatory = $true)][string]$LogPath,
+    [string]$Mode = 'full'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,6 +70,28 @@ function Changes($uri, $edits) {
 }
 
 function FixtureDiagnostics($uri) {
+    if ($Mode -eq 'core') {
+        return @(
+            @{
+                range = (Range 0 3 0 10)
+                severity = 1
+                code = 'CORE1'
+                source = 'fixture-core'
+                message = 'core diagnostic'
+            }
+        )
+    }
+    if ($Mode -eq 'secondary') {
+        return @(
+            @{
+                range = (Range 1 4 1 9)
+                severity = 2
+                code = 'SEC1'
+                source = 'fixture-secondary'
+                message = 'secondary diagnostic'
+            }
+        )
+    }
     $first = @{
         range = (Range 0 3 1 3)
         severity = 1
@@ -155,6 +178,23 @@ while ($true) {
                 executeCommandProvider = @{ commands = @('fixture.run') }
                 workspace = @{ workspaceFolders = @{ supported = $true } }
             }
+            if ($Mode -eq 'core') {
+                $capabilities.Remove('completionProvider')
+                $capabilities.Remove('documentFormattingProvider')
+                $capabilities.Remove('documentRangeFormattingProvider')
+                $capabilities.Remove('documentOnTypeFormattingProvider')
+                $capabilities.Remove('semanticTokensProvider')
+            } elseif ($Mode -eq 'secondary') {
+                $capabilities = @{
+                    textDocumentSync = @{ openClose = $true; change = 2; save = @{ includeText = $false } }
+                    completionProvider = @{ triggerCharacters = @('.') }
+                    documentFormattingProvider = $true
+                    documentRangeFormattingProvider = $true
+                    documentOnTypeFormattingProvider = @{ firstTriggerCharacter = ';' }
+                    diagnosticProvider = @{ interFileDependencies = $false; workspaceDiagnostics = $false }
+                    workspace = @{ workspaceFolders = @{ supported = $true } }
+                }
+            }
             Send-Notification '$/progress' @{
                 token = 'fixture-index'
                 value = @{ kind = 'begin'; title = 'Indexing fixture'; message = 'Starting'; percentage = 0; cancellable = $true }
@@ -177,7 +217,7 @@ while ($true) {
             Send-Notification 'textDocument/publishDiagnostics' @{
                 uri = $documentUri
                 version = $documentVersion
-                diagnostics = (FixtureDiagnostics $documentUri)
+                diagnostics = @(FixtureDiagnostics $documentUri)
             }
             Send-Notification '$/progress' @{
                 token = 'fixture-index'
@@ -220,7 +260,7 @@ while ($true) {
             Send-Notification 'textDocument/publishDiagnostics' @{
                 uri = $documentUri
                 version = $documentVersion
-                diagnostics = (FixtureDiagnostics $documentUri)
+                diagnostics = @(FixtureDiagnostics $documentUri)
             }
         }
         'textDocument/didSave' {
@@ -233,18 +273,34 @@ while ($true) {
         'textDocument/didClose' {
         }
         'textDocument/completion' {
-            Send-Response $id @{
-                isIncomplete = $false
-                items = @(
-                    @{ label = 'fixture_fn'; kind = 3; detail = 'fn fixture_fn()'; insertText = 'fixture_fn'; sortText = 'a' },
-                    @{ label = 'fixture_value'; kind = 6; detail = 'let fixture_value'; insertText = 'fixture_value'; sortText = 'b' }
-                )
+            if ($Mode -eq 'secondary') {
+                Send-Response $id @{
+                    isIncomplete = $false
+                    items = @(
+                        @{ label = 'secondary_fn'; kind = 3; detail = 'fn secondary_fn()'; insertText = 'secondary_fn'; sortText = 'a' },
+                        @{ label = 'secondary_value'; kind = 6; detail = 'let secondary_value'; insertText = 'secondary_value'; sortText = 'b' }
+                    )
+                }
+            } else {
+                Send-Response $id @{
+                    isIncomplete = $false
+                    items = @(
+                        @{ label = 'fixture_fn'; kind = 3; detail = 'fn fixture_fn()'; insertText = 'fixture_fn'; sortText = 'a' },
+                        @{ label = 'fixture_value'; kind = 6; detail = 'let fixture_value'; insertText = 'fixture_value'; sortText = 'b' }
+                    )
+                }
             }
         }
         'textDocument/hover' {
             Start-Sleep -Milliseconds 250
-            Send-Response $id @{
-                contents = @{ kind = 'markdown'; value = 'Fixture hover: fn fixture().' }
+            if ($Mode -eq 'core') {
+                Send-Response $id @{
+                    contents = @{ kind = 'markdown'; value = 'Core hover: fn fixture().' }
+                }
+            } else {
+                Send-Response $id @{
+                    contents = @{ kind = 'markdown'; value = 'Fixture hover: fn fixture().' }
+                }
             }
         }
         'textDocument/definition' {
@@ -260,13 +316,25 @@ while ($true) {
             Send-Response $id (Changes $documentUri (Edit 0 3 0 10 ([string]$message.params.newName)))
         }
         'textDocument/formatting' {
-            Send-Response $id @((Edit 0 0 0 4 'formatted'))
+            if ($Mode -eq 'secondary') {
+                Send-Response $id @((Edit 0 0 0 4 'secondary-formatted'))
+            } else {
+                Send-Response $id @((Edit 0 0 0 4 'formatted'))
+            }
         }
         'textDocument/rangeFormatting' {
-            Send-Response $id @((Edit 0 0 0 4 'range-formatted'))
+            if ($Mode -eq 'secondary') {
+                Send-Response $id @((Edit 0 0 0 4 'secondary-range-formatted'))
+            } else {
+                Send-Response $id @((Edit 0 0 0 4 'range-formatted'))
+            }
         }
         'textDocument/onTypeFormatting' {
-            Send-Response $id @((Edit 0 0 0 4 'typed-format'))
+            if ($Mode -eq 'secondary') {
+                Send-Response $id @((Edit 0 0 0 4 'secondary-typed-format'))
+            } else {
+                Send-Response $id @((Edit 0 0 0 4 'typed-format'))
+            }
         }
         'textDocument/codeAction' {
             $only = @()
@@ -423,7 +491,7 @@ while ($true) {
             )
         }
         'textDocument/diagnostic' {
-            Send-Response $id @{ kind = 'full'; items = (FixtureDiagnostics $documentUri) }
+            Send-Response $id @{ kind = 'full'; items = @(FixtureDiagnostics $documentUri) }
         }
         'workspace/executeCommand' {
             Send-Response $id $null

@@ -14,6 +14,91 @@ fn paths_match(left: &Path, right: &Path) -> bool {
             .eq_ignore_ascii_case(&right.to_string_lossy())
 }
 
+#[derive(Clone)]
+struct ResolvedServer {
+    program: PathBuf,
+    args: Vec<String>,
+    name: String,
+    language_id: String,
+}
+
+#[derive(Clone, Copy)]
+enum RequestTarget {
+    Primary,
+    Peer(usize),
+}
+
+fn merge_capabilities(target: &mut ServerCapabilities, source: &ServerCapabilities) {
+    target.completion |= source.completion;
+    target.hover |= source.hover;
+    target.definition |= source.definition;
+    target.references |= source.references;
+    target.rename |= source.rename;
+    target.document_symbols |= source.document_symbols;
+    target.workspace_symbols |= source.workspace_symbols;
+    target.code_action |= source.code_action;
+    target.code_action_resolve |= source.code_action_resolve;
+    target.formatting |= source.formatting;
+    target.range_formatting |= source.range_formatting;
+    target.on_type_formatting |= source.on_type_formatting;
+    target.inlay_hints |= source.inlay_hints;
+    target.signature_help |= source.signature_help;
+    target.semantic_tokens |= source.semantic_tokens;
+    target.code_lens |= source.code_lens;
+    target.folding_ranges |= source.folding_ranges;
+    target.document_links |= source.document_links;
+    target.call_hierarchy |= source.call_hierarchy;
+    target.type_hierarchy |= source.type_hierarchy;
+    target.selection_ranges |= source.selection_ranges;
+    target.pull_diagnostics |= source.pull_diagnostics;
+    target.incremental_sync |= source.incremental_sync;
+    target.workspace_folders |= source.workspace_folders;
+    target.execute_command |= source.execute_command;
+    for token_type in &source.semantic_token_types {
+        if !target.semantic_token_types.contains(token_type) {
+            target.semantic_token_types.push(token_type.clone());
+        }
+    }
+    for modifier in &source.semantic_token_modifiers {
+        if !target.semantic_token_modifiers.contains(modifier) {
+            target.semantic_token_modifiers.push(modifier.clone());
+        }
+    }
+}
+
+fn supports_server_feature(capabilities: &ServerCapabilities, feature: &str) -> bool {
+    capabilities.enabled_feature_count() == 0 || capabilities.supports(feature)
+}
+
+fn preference_rank(server: &ResolvedServer, preferred: Option<&str>) -> u8 {
+    let Some(preferred) = preferred.map(str::trim).filter(|value| !value.is_empty()) else {
+        return 0;
+    };
+    let preferred = preferred.to_ascii_lowercase();
+    let name = server.name.to_ascii_lowercase();
+    let program = server
+        .program
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let stem = program
+        .rsplit_once('.')
+        .map(|(value, _)| value)
+        .unwrap_or(program.as_str());
+    if preferred == name || preferred == program || preferred == stem {
+        0
+    } else if name.contains(&preferred)
+        || preferred.contains(&name)
+        || program.contains(&preferred)
+        || preferred.contains(stem)
+    {
+        1
+    } else {
+        2
+    }
+}
+
 impl Default for LspClient {
     fn default() -> Self {
         Self {
@@ -35,6 +120,10 @@ impl Default for LspClient {
             recovery_attempts: 0,
             sender: None,
             receiver: None,
+            peers: Vec::new(),
+            aggregate_capabilities: ServerCapabilities::default(),
+            merged_diagnostics: Vec::new(),
+            servers_dirty: false,
             repaint_context: None,
             version: 1,
             document_versions: HashMap::new(),
@@ -97,6 +186,45 @@ impl Default for LspClient {
     }
 }
 
+fn update_progress_list(
+    progress_list: &mut Vec<ProgressState>,
+    token: String,
+    kind: Option<&str>,
+    title: Option<String>,
+    message: Option<String>,
+    percentage: Option<u32>,
+    cancellable: Option<bool>,
+    done: bool,
+) {
+    if done || kind == Some("end") {
+        progress_list.retain(|progress| progress.token != token);
+    } else if let Some(existing) = progress_list.iter_mut().find(|progress| progress.token == token)
+    {
+        if let Some(title) = title {
+            existing.title = title;
+        }
+        if message.is_some() {
+            existing.message = message;
+        }
+        if percentage.is_some() {
+            existing.percentage = percentage;
+        }
+        if let Some(cancellable) = cancellable {
+            existing.cancellable = cancellable;
+        }
+        existing.done = false;
+    } else {
+        progress_list.push(ProgressState {
+            token,
+            title: title.unwrap_or_default(),
+            message,
+            percentage,
+            cancellable: cancellable.unwrap_or(false),
+            done: false,
+        });
+    }
+}
+
 impl LspClient {
     pub fn set_repaint_context(&mut self, context: eframe::egui::Context) {
         self.repaint_context = Some(context);
@@ -107,12 +235,17 @@ impl LspClient {
             left.language
                 .cmp(&right.language)
                 .then(left.program.cmp(&right.program))
+                .then(left.name.cmp(&right.name))
+                .then(left.args.cmp(&right.args))
+                .then(left.file_extensions.cmp(&right.file_extensions))
+                .then(left.install_hint.cmp(&right.install_hint))
         });
-        servers.dedup_by(|left, right| left.language == right.language);
+        servers.dedup();
         if self.extension_servers == servers {
             return false;
         }
         self.extension_servers = servers;
+        self.servers_dirty = true;
         true
     }
 
@@ -122,8 +255,17 @@ impl LspClient {
         }
         self.diagnostics_suppressed = suppressed;
         if suppressed {
-            if !self.diagnostics.is_empty() {
+            let had_diagnostics = !self.diagnostics.is_empty()
+                || self
+                    .peers
+                    .iter()
+                    .any(|peer| !peer.active_diagnostics.is_empty());
+            if had_diagnostics {
                 self.diagnostics.clear();
+                for peer in &mut self.peers {
+                    peer.active_diagnostics.clear();
+                }
+                self.rebuild_merged_diagnostics();
                 self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
             }
             self.diagnostics_token = self.diagnostics_token.wrapping_add(1);
@@ -202,6 +344,44 @@ impl LspClient {
         self.open_document_internal(path, workspace_root, source, configuration, false);
     }
 
+    fn launch_worker(
+        &self,
+        program: PathBuf,
+        args: Vec<String>,
+        server_name: String,
+        file_path: PathBuf,
+        root: Option<PathBuf>,
+        uri: String,
+        language_id: String,
+        version: i32,
+        source: String,
+        configuration: LspConfiguration,
+    ) -> (Sender<ClientCommand>, Receiver<ClientEvent>) {
+        let (sender, commands) = mpsc::channel();
+        let (event_sender, receiver) = mpsc::channel();
+        let events = WakingEventSender {
+            sender: event_sender,
+            context: self.repaint_context.clone(),
+        };
+        thread::spawn(move || {
+            run_lsp_worker(
+                program,
+                args,
+                server_name,
+                file_path,
+                root,
+                uri,
+                language_id,
+                version,
+                source,
+                configuration,
+                commands,
+                events,
+            );
+        });
+        (sender, receiver)
+    }
+
     fn open_document_internal(
         &mut self,
         path: &Path,
@@ -211,15 +391,17 @@ impl LspClient {
         recovering: bool,
     ) {
         let uri = path_to_uri(path);
-        let root = workspace_root
-            .map(Path::to_path_buf)
+        let workspace_root_owned = workspace_root.map(Path::to_path_buf);
+        let root = workspace_root_owned
+            .clone()
             .or_else(|| path.parent().map(Path::to_path_buf));
         let mut language = language_for_path(path);
-        if let Some(server) = self
+        let matching_path_server = self
             .extension_servers
             .iter()
             .find(|server| extension_server_matches_path(server, path))
-        {
+            .cloned();
+        if let Some(server) = matching_path_server.as_ref() {
             let unsupported_builtin = language
                 .as_deref()
                 .is_some_and(|language| server_spec(language).is_none());
@@ -239,7 +421,8 @@ impl LspClient {
         if !recovering {
             self.recovery_attempts = 0;
         }
-        if self.uri.as_deref() == Some(&uri)
+        if !self.servers_dirty
+            && self.uri.as_deref() == Some(&uri)
             && self.root == root
             && self.sender.is_some()
             && self.configuration == configuration
@@ -255,11 +438,13 @@ impl LspClient {
             self.status = format!("No language server mapping for {}", path.display());
             return;
         };
-        let extension_server = self
+        let extension_candidates: Vec<ExtensionLspServer> = self
             .extension_servers
             .iter()
-            .find(|server| server.language.eq_ignore_ascii_case(&language))
-            .cloned();
+            .filter(|server| server.language.eq_ignore_ascii_case(&language))
+            .cloned()
+            .collect();
+        let extension_requested = !extension_candidates.is_empty();
         let builtin_spec = server_spec(&language).map(|(language_id, candidates, hint)| {
             (
                 language_id,
@@ -268,7 +453,7 @@ impl LspClient {
                 prioritize_candidates(candidates, configuration.preferred_server(&language)),
             )
         });
-        if extension_server.is_none() && builtin_spec.is_none() {
+        if !extension_requested && builtin_spec.is_none() {
             self.deactivate_document();
             self.status = format!("No language server configured for {language}");
             return;
@@ -281,65 +466,77 @@ impl LspClient {
             .as_ref()
             .map(|(_, _, hint, _)| *hint)
             .unwrap_or("the extension language server");
-        #[cfg(test)]
-        let resolved_server = if let Some(server) = extension_server.clone() {
-            find_extension_server(&server).map(|program| {
-                (
+        let mut resolved: Vec<ResolvedServer> = Vec::new();
+        let mut missing_extension: Option<ExtensionLspServer> = None;
+        for server in &extension_candidates {
+            if let Some(program) = find_extension_server(server) {
+                resolved.push(ResolvedServer {
                     program,
-                    server.args.clone(),
-                    server.name.clone(),
-                    server.install_hint.clone(),
-                )
-            })
-        } else {
-            self.server_override
-                .clone()
-                .map(|(program, args, name)| {
-                    (
-                        program,
-                        args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
-                        name.to_owned(),
-                        String::new(),
-                    )
-                })
-                .or_else(|| {
-                    builtin_spec.as_ref().and_then(|(_, _, _, ordered)| {
-                        find_server(ordered).map(|(program, args, name)| {
-                            (
-                                program,
-                                args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
-                                name.to_owned(),
-                                String::new(),
-                            )
-                        })
-                    })
-                })
-        };
-        #[cfg(not(test))]
-        let resolved_server = if let Some(server) = extension_server.as_ref() {
-            find_extension_server(server).map(|program| {
-                (
-                    program,
-                    server.args.clone(),
-                    server.name.clone(),
-                    server.install_hint.clone(),
-                )
-            })
-        } else {
-            builtin_spec.as_ref().and_then(|(_, _, _, ordered)| {
-                find_server(ordered).map(|(program, args, name)| {
-                    (
-                        program,
-                        args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
-                        name.to_owned(),
-                        String::new(),
-                    )
-                })
-            })
-        };
-        let Some((program, args, server_name, _extension_hint)) = resolved_server else {
+                    args: server.args.clone(),
+                    name: server.name.clone(),
+                    language_id: language_id.to_owned(),
+                });
+            } else if missing_extension.is_none() {
+                missing_extension = Some(server.clone());
+            }
+        }
+        if extension_requested && resolved.is_empty() {
             self.deactivate_document();
-            if let Some(server) = extension_server.as_ref() {
+            if let Some(server) = missing_extension.as_ref() {
+                let hint = if server.install_hint.trim().is_empty() {
+                    server.name.as_str()
+                } else {
+                    server.install_hint.trim()
+                };
+                self.status = format!(
+                    "LSP: extension server `{}` command `{}` not found ({hint})",
+                    server.name, server.program
+                );
+            }
+            return;
+        }
+        #[cfg(test)]
+        let test_override = if extension_requested {
+            None
+        } else {
+            self.server_override.clone().map(|(program, args, name)| ResolvedServer {
+                program,
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                name: name.to_owned(),
+                language_id: language_id.to_owned(),
+            })
+        };
+        #[cfg(test)]
+        let use_builtin = extension_requested || test_override.is_none();
+        #[cfg(not(test))]
+        let use_builtin = true;
+        let builtin_resolved = if use_builtin {
+            builtin_spec
+                .as_ref()
+                .and_then(|(spec_language_id, _, _, ordered)| {
+                    find_server(ordered).map(|(program, args, name)| ResolvedServer {
+                        program,
+                        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                        name: name.to_owned(),
+                        language_id: (*spec_language_id).to_owned(),
+                            })
+                })
+        } else {
+            None
+        };
+        #[cfg(test)]
+        let builtin_resolved = if let Some(spec) = test_override {
+            resolved.push(spec);
+            None
+        } else {
+            builtin_resolved
+        };
+        if let Some(spec) = builtin_resolved {
+            resolved.push(spec);
+        }
+        if resolved.is_empty() {
+            self.deactivate_document();
+            if let Some(server) = missing_extension.as_ref().or(extension_candidates.first()) {
                 let hint = if server.install_hint.trim().is_empty() {
                     server.name.as_str()
                 } else {
@@ -353,17 +550,41 @@ impl LspClient {
                 self.status = format!("LSP: install {install_hint} and add it to PATH ({language})");
             }
             return;
-        };
+        }
+        if let Some(preferred) = configuration.preferred_server(&language) {
+            resolved.sort_by_key(|server| preference_rank(server, Some(preferred)));
+        }
+        let mut deduped: Vec<ResolvedServer> = Vec::new();
+        for server in resolved {
+            if !deduped.iter().any(|existing| {
+                existing.program == server.program
+                    && existing.args == server.args
+                    && existing.name == server.name
+            }) {
+                deduped.push(server);
+            }
+        }
+        resolved = deduped;
+        let primary = resolved.remove(0);
+        let plan_matches = self.peers.len() == resolved.len()
+            && self.peers.iter().zip(resolved.iter()).all(|(peer, spec)| {
+                peer.program == spec.program
+                    && peer.args == spec.args
+                    && peer.name == spec.name
+                    && peer.language_id == spec.language_id
+            });
 
         if can_reuse_server(
             self.sender.is_some(),
             self.root.as_deref(),
             self.server_program.as_deref(),
             root.as_deref(),
-            program.as_path(),
+            primary.program.as_path(),
         ) && self.configuration == configuration
+            && plan_matches
         {
-            if self.activate_document(uri.clone(), language_id, source) {
+            if self.activate_document(uri.clone(), &primary.language_id, source) {
+                self.servers_dirty = false;
                 return;
             }
         }
@@ -371,6 +592,7 @@ impl LspClient {
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(ClientCommand::Shutdown);
         }
+        self.stop_peers();
         self.receiver = None;
         self.server_program = None;
         self.server_name = None;
@@ -381,14 +603,17 @@ impl LspClient {
         self.workspace_symbol_cache.clear();
         self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
         self.capabilities = ServerCapabilities::default();
+        self.aggregate_capabilities = ServerCapabilities::default();
+        self.merged_diagnostics.clear();
         self.progress.clear();
         self.last_error = None;
         self.last_server_log = None;
-        self.open_request = Some(ActiveDocumentRequest {
+        let request = ActiveDocumentRequest {
             path: path.to_path_buf(),
-            workspace_root: workspace_root.map(Path::to_path_buf),
+            workspace_root: workspace_root_owned,
             configuration: configuration.clone(),
-        });
+        };
+        self.open_request = Some(request.clone());
 
         self.uri = Some(uri.clone());
         self.active_source = Some(source.to_owned());
@@ -396,50 +621,183 @@ impl LspClient {
         let version = self.next_document_version(&uri);
         self.workspace_diagnostics
             .remove(&(root.clone(), canonical_uri(&uri)));
-        let (sender, commands) = mpsc::channel();
-        let (event_sender, receiver) = mpsc::channel();
-        let events = WakingEventSender {
-            sender: event_sender,
-            context: self.repaint_context.clone(),
-        };
-        let file_path = path.to_path_buf();
-        let language_id = language_id.to_owned();
-        let initial_text = source.to_owned();
-        let worker_uri = uri.clone();
-        let worker_program = program.clone();
-        let worker_server_name = server_name.clone();
-        let worker_configuration = configuration.clone();
-        thread::spawn(move || {
-            run_lsp_worker(
-                worker_program,
-                args,
-                worker_server_name,
-                file_path,
-                root,
-                worker_uri,
-                language_id,
-                version,
-                initial_text,
-                worker_configuration,
-                commands,
-                events,
-            );
-        });
-
+        let (sender, receiver) = self.launch_worker(
+            primary.program.clone(),
+            primary.args,
+            primary.name.clone(),
+            path.to_path_buf(),
+            root.clone(),
+            uri.clone(),
+            primary.language_id.clone(),
+            version,
+            source.to_owned(),
+            configuration.clone(),
+        );
         self.sender = Some(sender);
         self.receiver = Some(receiver);
-        self.server_program = Some(program);
-        self.server_name = Some(server_name.clone());
-        self.configuration = configuration;
-        self.status = format!("LSP: starting {server_name}");
+        self.server_program = Some(primary.program);
+        self.server_name = Some(primary.name.clone());
+        self.configuration = configuration.clone();
+        self.status = format!("LSP: starting {}", primary.name);
         self.state = LspStatus::Connecting;
+
+        let mut peers = Vec::new();
+        for spec in resolved {
+            let (sender, receiver) = self.launch_worker(
+                spec.program.clone(),
+                spec.args.clone(),
+                spec.name.clone(),
+                path.to_path_buf(),
+                root.clone(),
+                uri.clone(),
+                spec.language_id.clone(),
+                version,
+                source.to_owned(),
+                configuration.clone(),
+            );
+            peers.push(PeerServer {
+                name: spec.name.clone(),
+                program: spec.program,
+                args: spec.args,
+                language_id: spec.language_id,
+                root: root.clone(),
+                configuration: configuration.clone(),
+                sender: Some(sender),
+                receiver: Some(receiver),
+                capabilities: ServerCapabilities::default(),
+                progress: Vec::new(),
+                recovery_attempts: 0,
+                state: LspStatus::Connecting,
+                status: format!("LSP: starting {}", spec.name),
+                last_error: None,
+                last_server_log: None,
+                open_request: Some(request.clone()),
+                active_diagnostics: Vec::new(),
+                workspace_diagnostics: HashMap::new(),
+            });
+        }
+        self.peers = peers;
+        self.servers_dirty = false;
+        self.recompute_aggregate_capabilities();
+        self.rebuild_merged_diagnostics();
+    }
+
+    fn stop_peers(&mut self) {
+        for peer in self.peers.drain(..) {
+            if let Some(sender) = peer.sender {
+                let _ = sender.send(ClientCommand::Shutdown);
+            }
+        }
+        self.recompute_aggregate_capabilities();
+        self.rebuild_merged_diagnostics();
+    }
+
+    fn recompute_aggregate_capabilities(&mut self) {
+        let mut merged = self.capabilities.clone();
+        for peer in &self.peers {
+            merge_capabilities(&mut merged, &peer.capabilities);
+        }
+        self.aggregate_capabilities = merged;
+    }
+
+    fn rebuild_merged_diagnostics(&mut self) {
+        let mut merged = self.diagnostics.clone();
+        for peer in &self.peers {
+            merged.extend(peer.active_diagnostics.iter().cloned());
+        }
+        self.merged_diagnostics = merged;
+    }
+
+    fn clear_peer_active_diagnostics(&mut self) {
+        let mut changed = false;
+        for peer in &mut self.peers {
+            if !peer.active_diagnostics.is_empty() {
+                peer.active_diagnostics.clear();
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild_merged_diagnostics();
+        }
+    }
+
+    fn has_any_sender(&self) -> bool {
+        self.sender.is_some() || self.peers.iter().any(|peer| peer.sender.is_some())
+    }
+
+    fn target_for_feature(&self, feature: &str) -> Option<RequestTarget> {
+        if self.sender.is_some() && supports_server_feature(&self.capabilities, feature) {
+            return Some(RequestTarget::Primary);
+        }
+        for (index, peer) in self.peers.iter().enumerate() {
+            if peer.sender.is_some() && supports_server_feature(&peer.capabilities, feature) {
+                return Some(RequestTarget::Peer(index));
+            }
+        }
+        None
+    }
+
+    fn supporting_targets(&self, feature: &str) -> Vec<RequestTarget> {
+        let mut targets = Vec::new();
+        if self.sender.is_some() && supports_server_feature(&self.capabilities, feature) {
+            targets.push(RequestTarget::Primary);
+        }
+        for (index, peer) in self.peers.iter().enumerate() {
+            if peer.sender.is_some() && supports_server_feature(&peer.capabilities, feature) {
+                targets.push(RequestTarget::Peer(index));
+            }
+        }
+        targets
+    }
+
+    fn send_to(&mut self, target: RequestTarget, command: ClientCommand) {
+        match target {
+            RequestTarget::Primary => self.send(command),
+            RequestTarget::Peer(index) => {
+                if self.uri.is_none() {
+                    return;
+                }
+                let failed = {
+                    let Some(peer) = self.peers.get_mut(index) else {
+                        return;
+                    };
+                    let Some(sender) = peer.sender.as_ref() else {
+                        return;
+                    };
+                    if sender.send(command).is_err() {
+                        peer.status = "LSP connection stopped".to_owned();
+                        peer.state = LspStatus::Error;
+                        peer.sender = None;
+                        peer.receiver = None;
+                        peer.capabilities = ServerCapabilities::default();
+                        peer.progress.clear();
+                        peer.configuration = LspConfiguration::default();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if failed {
+                    self.recompute_aggregate_capabilities();
+                }
+            }
+        }
+    }
+
+    fn send_to_all(&mut self, command: ClientCommand) {
+        self.send(command.clone());
+        for index in 0..self.peers.len() {
+            self.send_to(RequestTarget::Peer(index), command.clone());
+        }
     }
 
     pub fn deactivate_document(&mut self) {
+        self.stop_peers();
         self.clear_active_document_state();
         self.active_source = None;
         self.open_request = None;
         self.capabilities = ServerCapabilities::default();
+        self.aggregate_capabilities = ServerCapabilities::default();
         self.progress.clear();
         self.configuration = LspConfiguration::default();
         self.state = LspStatus::NoServer;
@@ -449,7 +807,74 @@ impl LspClient {
     }
 
     pub fn capabilities(&self) -> &ServerCapabilities {
-        &self.capabilities
+        if self.peers.is_empty() {
+            &self.capabilities
+        } else {
+            &self.aggregate_capabilities
+        }
+    }
+
+    pub fn effective_state(&self) -> LspStatus {
+        if self.peers.is_empty() {
+            return self.state;
+        }
+        let mut state = LspStatus::NoServer;
+        for candidate in std::iter::once(self.state).chain(self.peers.iter().map(|peer| peer.state))
+        {
+            state = match (state, candidate) {
+                (_, LspStatus::Error) | (LspStatus::Error, _) => LspStatus::Error,
+                (_, LspStatus::Connecting) | (LspStatus::Connecting, _) => LspStatus::Connecting,
+                (_, LspStatus::Indexing) | (LspStatus::Indexing, _) => LspStatus::Indexing,
+                (_, LspStatus::Warning) | (LspStatus::Warning, _) => LspStatus::Warning,
+                (LspStatus::NoServer, LspStatus::Connected)
+                | (LspStatus::Connected, LspStatus::Connected) => LspStatus::Connected,
+                (current, _) => current,
+            };
+        }
+        state
+    }
+
+    pub fn effective_status(&self) -> String {
+        if self.peers.is_empty() {
+            return self.status.clone();
+        }
+        let mut parts: Vec<String> = Vec::new();
+        for status in std::iter::once(&self.status).chain(self.peers.iter().map(|peer| &peer.status))
+        {
+            let status = status.trim();
+            if !status.is_empty() && !parts.iter().any(|part| part == status) {
+                parts.push(status.to_owned());
+            }
+        }
+        parts.join(" · ")
+    }
+
+    pub fn server_name_label(&self) -> Option<String> {
+        let mut names: Vec<&str> = Vec::new();
+        for name in std::iter::once(self.server_name.as_deref())
+            .chain(self.peers.iter().map(|peer| Some(peer.name.as_str())))
+            .flatten()
+        {
+            let name = name.trim();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        (!names.is_empty()).then(|| names.join(" + "))
+    }
+
+    pub fn server_program_label(&self) -> Option<String> {
+        let mut programs: Vec<String> = Vec::new();
+        for program in std::iter::once(self.server_program.as_deref())
+            .chain(self.peers.iter().map(|peer| Some(peer.program.as_path())))
+            .flatten()
+        {
+            let program = program.display().to_string();
+            if !program.is_empty() && !programs.contains(&program) {
+                programs.push(program);
+            }
+        }
+        (!programs.is_empty()).then(|| programs.join(" · "))
     }
 
     #[cfg(test)]
@@ -458,9 +883,19 @@ impl LspClient {
     }
 
     pub fn active_progress_label(&self) -> Option<String> {
-        let active = self.progress.iter().rev().find(|progress| !progress.done)?;
-        let mut label = active.title.clone();
-        if let Some(message) = active.message.as_deref()
+        let progress = self
+            .progress
+            .iter()
+            .rev()
+            .find(|progress| !progress.done)
+            .or_else(|| {
+                self.peers
+                    .iter()
+                    .rev()
+                    .find_map(|peer| peer.progress.iter().rev().find(|progress| !progress.done))
+            })?;
+        let mut label = progress.title.clone();
+        if let Some(message) = progress.message.as_deref()
             && !message.trim().is_empty()
         {
             if !label.is_empty() {
@@ -468,7 +903,7 @@ impl LspClient {
             }
             label.push_str(message);
         }
-        if let Some(percentage) = active.percentage {
+        if let Some(percentage) = progress.percentage {
             label.push_str(&format!(" ({percentage}%)"));
         }
         Some(label)
@@ -483,7 +918,12 @@ impl LspClient {
     }
 
     pub fn recovery_attempts(&self) -> u8 {
-        self.recovery_attempts
+        self.peers
+            .iter()
+            .map(|peer| peer.recovery_attempts)
+            .max()
+            .unwrap_or(0)
+            .max(self.recovery_attempts)
     }
 
     pub fn active_document_key(&self) -> Option<(String, i32)> {
@@ -541,6 +981,11 @@ impl LspClient {
         self.diagnostics.clear();
         self.extension_diagnostics = None;
         self.workspace_diagnostics.clear();
+        for peer in &mut self.peers {
+            peer.active_diagnostics.clear();
+            peer.workspace_diagnostics.clear();
+        }
+        self.rebuild_merged_diagnostics();
         self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
     }
 
@@ -560,12 +1005,14 @@ impl LspClient {
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(ClientCommand::Shutdown);
         }
+        self.stop_peers();
         self.receiver = None;
         self.uri = None;
         self.root = None;
         self.server_program = None;
         self.server_name = None;
         self.capabilities = ServerCapabilities::default();
+        self.aggregate_capabilities = ServerCapabilities::default();
         self.progress.clear();
         self.recovery_attempts = 0;
         self.record_trace("restart requested".to_owned());
@@ -576,7 +1023,7 @@ impl LspClient {
             &request.2,
             false,
         );
-        self.sender.is_some()
+        self.has_any_sender()
     }
 
     fn record_trace(&mut self, line: String) {
@@ -615,27 +1062,86 @@ impl LspClient {
             &request.2,
             true,
         );
-        self.sender.is_some()
+        self.has_any_sender()
+    }
+
+    fn maybe_recover_peer(&mut self, index: usize) -> bool {
+        const MAX_RECOVERY_ATTEMPTS: u8 = 2;
+        let Some(uri) = self.uri.clone() else {
+            return false;
+        };
+        let Some(source) = self.active_source.clone() else {
+            return false;
+        };
+        let Some(peer) = self.peers.get(index) else {
+            return false;
+        };
+        if peer.recovery_attempts >= MAX_RECOVERY_ATTEMPTS || peer.open_request.is_none() {
+            return false;
+        }
+        let attempts = peer.recovery_attempts.saturating_add(1);
+        let request = peer.open_request.clone().expect("peer open request checked");
+        let program = peer.program.clone();
+        let args = peer.args.clone();
+        let name = peer.name.clone();
+        let language_id = peer.language_id.clone();
+        let root = peer.root.clone();
+        {
+            let peer = &mut self.peers[index];
+            peer.recovery_attempts = attempts;
+            peer.sender = None;
+            peer.receiver = None;
+            peer.capabilities = ServerCapabilities::default();
+            peer.progress.clear();
+            peer.configuration = LspConfiguration::default();
+            peer.state = LspStatus::Connecting;
+            peer.status = format!("LSP: restarting {name}");
+            peer.last_error = None;
+        }
+        self.record_trace(format!(
+            "{name} disconnected; recovery attempt {attempts}"
+        ));
+        let (sender, receiver) = self.launch_worker(
+            program,
+            args,
+            name,
+            request.path.clone(),
+            root,
+            uri,
+            language_id,
+            self.version,
+            source,
+            request.configuration.clone(),
+        );
+        let peer = &mut self.peers[index];
+        peer.sender = Some(sender);
+        peer.receiver = Some(receiver);
+        peer.open_request = Some(request);
+        self.recompute_aggregate_capabilities();
+        true
     }
 
     pub fn has_active_document(&self) -> bool {
-        self.uri.is_some() && self.sender.is_some()
+        self.uri.is_some() && self.has_any_sender()
     }
 
     pub fn error_detail(&self) -> Option<&str> {
-        self.last_error.as_deref()
+        self.effective_error_detail()
+    }
+
+    pub fn effective_error_detail(&self) -> Option<&str> {
+        self.last_error
+            .as_deref()
+            .or_else(|| self.peers.iter().find_map(|peer| peer.last_error.as_deref()))
     }
 
     pub fn server_log_tail(&self) -> Option<&str> {
-        self.last_server_log.as_deref()
-    }
-
-    pub fn server_name(&self) -> Option<&str> {
-        self.server_name.as_deref()
-    }
-
-    pub fn server_program(&self) -> Option<&Path> {
-        self.server_program.as_deref()
+        self.last_server_log.as_deref().or_else(|| {
+            self.peers
+                .iter()
+                .rev()
+                .find_map(|peer| peer.last_server_log.as_deref())
+        })
     }
 
     fn clear_active_document_state(&mut self) {
@@ -647,6 +1153,7 @@ impl LspClient {
         self.completions.clear();
         self.completion_prefix.clear();
         self.diagnostics.clear();
+        self.clear_peer_active_diagnostics();
         self.hover = None;
         self.hover_token += 1;
         self.hover_definition = None;
@@ -718,24 +1225,42 @@ impl LspClient {
             self.configuration = LspConfiguration::default();
             return false;
         }
-        self.uri = Some(uri);
+        self.uri = Some(uri.clone());
         self.active_source = Some(source.to_owned());
+        let peer_languages: Vec<String> = self
+            .peers
+            .iter()
+            .map(|peer| peer.language_id.clone())
+            .collect();
+        for (index, peer_language_id) in peer_languages.into_iter().enumerate() {
+            self.send_to(
+                RequestTarget::Peer(index),
+                ClientCommand::SwitchDocument {
+                    uri: uri.clone(),
+                    language_id: peer_language_id,
+                    version,
+                    text: source.to_owned(),
+                },
+            );
+        }
         true
     }
 
     pub fn change_document(&mut self, source: &str) {
-        if self.uri.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return;
         }
-        let Some(sender) = self.sender.as_ref() else {
-            return;
-        };
         self.version = self.version.saturating_add(1);
         self.diagnostics_token += 1;
         if let Some(uri) = self.uri.as_ref() {
+            let canonical = canonical_uri(uri);
             self.document_versions.insert(uri.clone(), self.version);
             self.workspace_diagnostics
-                .remove(&(self.root.clone(), canonical_uri(uri)));
+                .remove(&(self.root.clone(), canonical.clone()));
+            for peer in &mut self.peers {
+                peer.workspace_diagnostics
+                    .remove(&(peer.root.clone(), canonical.clone()));
+            }
         }
         self.active_source = Some(source.to_owned());
         self.inlay_token += 1;
@@ -747,21 +1272,10 @@ impl LspClient {
         self.document_links.clear();
         self.selection_ranges.clear();
         self.workspace_symbol_cache.clear();
-        if sender
-            .send(ClientCommand::Change {
-                version: self.version,
-                text: source.to_owned(),
-            })
-            .is_err()
-        {
-            self.status = "LSP connection stopped".to_owned();
-            self.state = LspStatus::Error;
-            self.sender = None;
-            self.receiver = None;
-            self.server_program = None;
-            self.server_name = None;
-            self.configuration = LspConfiguration::default();
-        }
+        self.send_to_all(ClientCommand::Change {
+            version: self.version,
+            text: source.to_owned(),
+        });
     }
 
     pub fn request_completion_for_prefix(&mut self, position: Position, prefix: &str) {
@@ -769,13 +1283,18 @@ impl LspClient {
         self.completions.clear();
         self.completion_open = false;
         self.completion_prefix = prefix.to_owned();
-        if let Some(uri) = self.uri.clone() {
-            self.send(ClientCommand::Completion {
-                token: self.completion_token,
-                uri,
-                version: self.version,
-                position,
-            });
+        if let Some(uri) = self.uri.clone()
+            && let Some(target) = self.target_for_feature("completion")
+        {
+            self.send_to(
+                target,
+                ClientCommand::Completion {
+                    token: self.completion_token,
+                    uri,
+                    version: self.version,
+                    position,
+                },
+            );
         }
     }
 
@@ -783,10 +1302,15 @@ impl LspClient {
         self.hover_token += 1;
         self.hover = None;
         self.hover_definition = None;
-        self.send(ClientCommand::Hover {
-            token: self.hover_token,
-            position,
-        });
+        if let Some(target) = self.target_for_feature("hover") {
+            self.send_to(
+                target,
+                ClientCommand::Hover {
+                    token: self.hover_token,
+                    position,
+                },
+            );
+        }
     }
 
     pub fn request_hover_details(&mut self, position: Position) {
@@ -794,45 +1318,62 @@ impl LspClient {
         let token = self.hover_token;
         self.hover = None;
         self.hover_definition = None;
-        self.send(ClientCommand::Hover { token, position });
-        self.send(ClientCommand::HoverDefinition { token, position });
+        if let Some(target) = self.target_for_feature("hover") {
+            self.send_to(target, ClientCommand::Hover { token, position });
+            self.send_to(target, ClientCommand::HoverDefinition { token, position });
+        }
     }
 
     pub fn request_definition(&mut self, position: Position) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("definition") else {
+            return false;
+        };
         self.definition = None;
-        self.send(ClientCommand::Definition(position));
+        self.send_to(target, ClientCommand::Definition(position));
         true
     }
 
     pub fn request_references(&mut self, position: Position) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("references") else {
+            return false;
+        };
         self.references_token += 1;
         self.references = None;
-        self.send(ClientCommand::References {
-            token: self.references_token,
-            version: self.version,
-            position,
-        });
+        self.send_to(
+            target,
+            ClientCommand::References {
+                token: self.references_token,
+                version: self.version,
+                position,
+            },
+        );
         true
     }
 
     pub fn request_rename(&mut self, position: Position, new_name: String) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("rename") else {
+            return false;
+        };
         self.rename_token += 1;
         self.rename = None;
-        self.send(ClientCommand::Rename {
-            token: self.rename_token,
-            version: self.version,
-            position,
-            new_name,
-        });
+        self.send_to(
+            target,
+            ClientCommand::Rename {
+                token: self.rename_token,
+                version: self.version,
+                position,
+                new_name,
+            },
+        );
         true
     }
 
@@ -842,21 +1383,22 @@ impl LspClient {
     }
 
     pub fn request_format_with_tab_size(&mut self, tab_size: u32) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
-        if !self.capabilities.supports("formatting")
-            && self.capabilities.enabled_feature_count() > 0
-        {
+        let Some(target) = self.target_for_feature("formatting") else {
             return false;
-        }
+        };
         self.action_token += 1;
         self.format_result = None;
-        self.send(ClientCommand::Format {
-            token: self.action_token,
-            version: self.version,
-            tab_size: tab_size.clamp(1, 16),
-        });
+        self.send_to(
+            target,
+            ClientCommand::Format {
+                token: self.action_token,
+                version: self.version,
+                tab_size: tab_size.clamp(1, 16),
+            },
+        );
         true
     }
 
@@ -866,45 +1408,59 @@ impl LspClient {
         end: Position,
         tab_size: u32,
     ) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
-        if !self.capabilities.supports("range_formatting") && self.capabilities.enabled_feature_count() > 0 {
-            self.status = "Language server does not support format selection".to_owned();
+        let Some(target) = self.target_for_feature("range_formatting") else {
+            if self.capabilities().enabled_feature_count() > 0 {
+                self.status = "Language server does not support format selection".to_owned();
+            }
             return false;
-        }
+        };
         self.action_token += 1;
         self.format_result = None;
-        self.send(ClientCommand::FormatRange {
-            token: self.action_token,
-            version: self.version,
-            tab_size: tab_size.clamp(1, 16),
-            start,
-            end,
-        });
+        self.send_to(
+            target,
+            ClientCommand::FormatRange {
+                token: self.action_token,
+                version: self.version,
+                tab_size: tab_size.clamp(1, 16),
+                start,
+                end,
+            },
+        );
         true
     }
 
     pub fn request_format_on_type(&mut self, position: Position, ch: &str, tab_size: u32) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("on_type_formatting") else {
+            return false;
+        };
         self.action_token += 1;
         self.format_result = None;
-        self.send(ClientCommand::FormatOnType {
-            token: self.action_token,
-            version: self.version,
-            tab_size: tab_size.clamp(1, 16),
-            position,
-            character: ch.chars().take(1).collect(),
-        });
+        self.send_to(
+            target,
+            ClientCommand::FormatOnType {
+                token: self.action_token,
+                version: self.version,
+                tab_size: tab_size.clamp(1, 16),
+                position,
+                character: ch.chars().take(1).collect(),
+            },
+        );
         true
     }
 
     pub fn request_organize_imports(&mut self) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("code_action") else {
+            return false;
+        };
         self.action_token += 1;
         self.organize_imports_result = None;
         let end_line = self
@@ -912,54 +1468,72 @@ impl LspClient {
             .as_deref()
             .map(|source| source.lines().count().max(1) as u32)
             .unwrap_or(1);
-        self.send(ClientCommand::OrganizeImports {
-            token: self.action_token,
-            version: self.version,
-            start: Position::default(),
-            end: Position {
-                line: end_line,
-                character: 0,
+        self.send_to(
+            target,
+            ClientCommand::OrganizeImports {
+                token: self.action_token,
+                version: self.version,
+                start: Position::default(),
+                end: Position {
+                    line: end_line,
+                    character: 0,
+                },
             },
-        });
+        );
         true
     }
 
     pub fn save_document(&mut self) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
         self.diagnostics_token += 1;
-        self.send(ClientCommand::Save);
+        self.send_to_all(ClientCommand::Save);
         true
     }
 
     pub fn request_diagnostics(&mut self) -> bool {
-        if self.diagnostics_suppressed || self.uri.is_none() || self.sender.is_none() {
+        if self.diagnostics_suppressed || self.uri.is_none() {
+            return false;
+        }
+        let targets = self.supporting_targets("pull_diagnostics");
+        if targets.is_empty() {
             return false;
         }
         self.diagnostics_token += 1;
-        self.send(ClientCommand::PullDiagnostics {
-            token: self.diagnostics_token,
-            version: self.version,
-        });
+        for target in targets {
+            self.send_to(
+                target,
+                ClientCommand::PullDiagnostics {
+                    token: self.diagnostics_token,
+                    version: self.version,
+                },
+            );
+        }
         true
     }
 
     pub fn request_inlay_hints(&mut self) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("inlay_hints") else {
+            return false;
+        };
         self.inlay_token += 1;
         let end_line = self
             .active_source
             .as_deref()
             .map(|source| source.lines().count().max(1) as u32)
             .unwrap_or(1);
-        self.send(ClientCommand::InlayHints {
-            token: self.inlay_token,
-            version: self.version,
-            end_line,
-        });
+        self.send_to(
+            target,
+            ClientCommand::InlayHints {
+                token: self.inlay_token,
+                version: self.version,
+                end_line,
+            },
+        );
         true
     }
 
@@ -972,31 +1546,40 @@ impl LspClient {
     }
 
     pub fn request_quick_fix_with_only(&mut self, position: Position, only: Option<&str>) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("code_action") else {
+            return false;
+        };
         self.action_token += 1;
         self.quick_fix_result = None;
         let diagnostics = self
-            .diagnostics
+            .diagnostics()
             .iter()
             .filter(|item| item.line <= position.line && item.end_line >= position.line)
             .cloned()
             .collect();
-        self.send(ClientCommand::CodeActionsAt {
-            token: self.action_token,
-            version: self.version,
-            position,
-            diagnostics,
-            only: only.map(str::to_owned),
-        });
+        self.send_to(
+            target,
+            ClientCommand::CodeActionsAt {
+                token: self.action_token,
+                version: self.version,
+                position,
+                diagnostics,
+                only: only.map(str::to_owned),
+            },
+        );
         true
     }
 
     pub fn request_source_action(&mut self, kind: &str) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("code_action") else {
+            return false;
+        };
         self.action_token += 1;
         self.quick_fix_result = None;
         let end_line = self
@@ -1004,52 +1587,70 @@ impl LspClient {
             .as_deref()
             .map(|source| source.lines().count().max(1) as u32)
             .unwrap_or(1);
-        let diagnostics = self.diagnostics.clone();
-        self.send(ClientCommand::SourceAction {
-            token: self.action_token,
-            version: self.version,
-            kind: kind.to_owned(),
-            start: Position::default(),
-            end: Position {
-                line: end_line,
-                character: 0,
+        let diagnostics = self.diagnostics().to_vec();
+        self.send_to(
+            target,
+            ClientCommand::SourceAction {
+                token: self.action_token,
+                version: self.version,
+                kind: kind.to_owned(),
+                start: Position::default(),
+                end: Position {
+                    line: end_line,
+                    character: 0,
+                },
+                diagnostics,
             },
-            diagnostics,
-        });
+        );
         true
     }
 
     pub fn resolve_code_action(&mut self, action: &CodeAction) -> bool {
-        if self.uri.is_none() || self.sender.is_none() || !action.resolvable {
+        if self.uri.is_none() || !self.has_any_sender() || !action.resolvable {
             return false;
         }
+        let Some(target) = self.target_for_feature("code_action_resolve") else {
+            return false;
+        };
         self.action_token += 1;
         self.code_action_resolved = None;
-        self.send(ClientCommand::ResolveCodeAction {
-            token: self.action_token,
-            version: self.version,
-            action: action.raw.clone(),
-        });
+        self.send_to(
+            target,
+            ClientCommand::ResolveCodeAction {
+                token: self.action_token,
+                version: self.version,
+                action: action.raw.clone(),
+            },
+        );
         true
     }
 
     pub fn request_document_symbols(&mut self) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("document_symbols") else {
+            return false;
+        };
         self.document_symbols_token += 1;
         self.document_symbols = None;
-        self.send(ClientCommand::DocumentSymbols {
-            token: self.document_symbols_token,
-            version: self.version,
-        });
+        self.send_to(
+            target,
+            ClientCommand::DocumentSymbols {
+                token: self.document_symbols_token,
+                version: self.version,
+            },
+        );
         true
     }
 
     pub fn request_workspace_symbols(&mut self, query: String) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("workspace_symbols") else {
+            return false;
+        };
         self.workspace_symbols_token += 1;
         let cache_key = query.to_lowercase();
         if let Some(cached) = self.workspace_symbol_cache.get(&cache_key) {
@@ -1058,26 +1659,31 @@ impl LspClient {
         }
         self.workspace_symbol_query = cache_key;
         self.workspace_symbols = None;
-        self.send(ClientCommand::WorkspaceSymbols {
-            token: self.workspace_symbols_token,
-            query,
-        });
+        self.send_to(
+            target,
+            ClientCommand::WorkspaceSymbols {
+                token: self.workspace_symbols_token,
+                query,
+            },
+        );
         true
     }
 
     pub fn request_semantic_tokens(&mut self) -> bool {
-        if self.uri.is_none()
-            || self.sender.is_none()
-            || (!self.capabilities.supports("semantic_tokens")
-                && self.capabilities.enabled_feature_count() > 0)
-        {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("semantic_tokens") else {
+            return false;
+        };
         self.semantic_tokens_token += 1;
-        self.send(ClientCommand::SemanticTokens {
-            token: self.semantic_tokens_token,
-            version: self.version,
-        });
+        self.send_to(
+            target,
+            ClientCommand::SemanticTokens {
+                token: self.semantic_tokens_token,
+                version: self.version,
+            },
+        );
         true
     }
 
@@ -1087,18 +1693,20 @@ impl LspClient {
     }
 
     pub fn request_code_lenses(&mut self) -> bool {
-        if self.uri.is_none()
-            || self.sender.is_none()
-            || (!self.capabilities.supports("code_lens")
-                && self.capabilities.enabled_feature_count() > 0)
-        {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("code_lens") else {
+            return false;
+        };
         self.code_lens_token += 1;
-        self.send(ClientCommand::CodeLens {
-            token: self.code_lens_token,
-            version: self.version,
-        });
+        self.send_to(
+            target,
+            ClientCommand::CodeLens {
+                token: self.code_lens_token,
+                version: self.version,
+            },
+        );
         true
     }
 
@@ -1108,18 +1716,20 @@ impl LspClient {
     }
 
     pub fn request_folding_ranges(&mut self) -> bool {
-        if self.uri.is_none()
-            || self.sender.is_none()
-            || (!self.capabilities.supports("folding_ranges")
-                && self.capabilities.enabled_feature_count() > 0)
-        {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("folding_ranges") else {
+            return false;
+        };
         self.folding_ranges_token += 1;
-        self.send(ClientCommand::FoldingRanges {
-            token: self.folding_ranges_token,
-            version: self.version,
-        });
+        self.send_to(
+            target,
+            ClientCommand::FoldingRanges {
+                token: self.folding_ranges_token,
+                version: self.version,
+            },
+        );
         true
     }
 
@@ -1129,18 +1739,20 @@ impl LspClient {
     }
 
     pub fn request_document_links(&mut self) -> bool {
-        if self.uri.is_none()
-            || self.sender.is_none()
-            || (!self.capabilities.supports("document_links")
-                && self.capabilities.enabled_feature_count() > 0)
-        {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("document_links") else {
+            return false;
+        };
         self.document_links_token += 1;
-        self.send(ClientCommand::DocumentLinks {
-            token: self.document_links_token,
-            version: self.version,
-        });
+        self.send_to(
+            target,
+            ClientCommand::DocumentLinks {
+                token: self.document_links_token,
+                version: self.version,
+            },
+        );
         true
     }
 
@@ -1150,20 +1762,22 @@ impl LspClient {
     }
 
     pub fn request_selection_ranges(&mut self, position: Position) -> bool {
-        if self.uri.is_none()
-            || self.sender.is_none()
-            || (!self.capabilities.supports("selection_ranges")
-                && self.capabilities.enabled_feature_count() > 0)
-        {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("selection_ranges") else {
+            return false;
+        };
         self.selection_ranges_token += 1;
         self.selection_ranges.clear();
-        self.send(ClientCommand::SelectionRanges {
-            token: self.selection_ranges_token,
-            version: self.version,
-            positions: vec![position],
-        });
+        self.send_to(
+            target,
+            ClientCommand::SelectionRanges {
+                token: self.selection_ranges_token,
+                version: self.version,
+                positions: vec![position],
+            },
+        );
         true
     }
 
@@ -1172,35 +1786,43 @@ impl LspClient {
     }
 
     pub fn request_call_hierarchy(&mut self, position: Position) -> bool {
-        if self.uri.is_none()
-            || self.sender.is_none()
-            || (!self.capabilities.supports("call_hierarchy")
-                && self.capabilities.enabled_feature_count() > 0)
-        {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("call_hierarchy") else {
+            return false;
+        };
         self.call_hierarchy_token += 1;
         self.call_hierarchy_prepared = None;
         self.call_hierarchy_incoming = None;
-        self.send(ClientCommand::CallHierarchyPrepare {
-            token: self.call_hierarchy_token,
-            version: self.version,
-            position,
-        });
+        self.send_to(
+            target,
+            ClientCommand::CallHierarchyPrepare {
+                token: self.call_hierarchy_token,
+                version: self.version,
+                position,
+            },
+        );
         true
     }
 
     pub fn request_incoming_calls(&mut self, item: &HierarchyItem) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("call_hierarchy") else {
+            return false;
+        };
         self.call_hierarchy_token += 1;
         self.call_hierarchy_incoming = None;
-        self.send(ClientCommand::CallHierarchyIncoming {
-            token: self.call_hierarchy_token,
-            version: self.version,
-            item: item.raw.clone(),
-        });
+        self.send_to(
+            target,
+            ClientCommand::CallHierarchyIncoming {
+                token: self.call_hierarchy_token,
+                version: self.version,
+                item: item.raw.clone(),
+            },
+        );
         true
     }
 
@@ -1213,35 +1835,43 @@ impl LspClient {
     }
 
     pub fn request_type_hierarchy(&mut self, position: Position) -> bool {
-        if self.uri.is_none()
-            || self.sender.is_none()
-            || (!self.capabilities.supports("type_hierarchy")
-                && self.capabilities.enabled_feature_count() > 0)
-        {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("type_hierarchy") else {
+            return false;
+        };
         self.type_hierarchy_token += 1;
         self.type_hierarchy_prepared = None;
         self.type_hierarchy_supertypes = None;
-        self.send(ClientCommand::TypeHierarchyPrepare {
-            token: self.type_hierarchy_token,
-            version: self.version,
-            position,
-        });
+        self.send_to(
+            target,
+            ClientCommand::TypeHierarchyPrepare {
+                token: self.type_hierarchy_token,
+                version: self.version,
+                position,
+            },
+        );
         true
     }
 
     pub fn request_supertypes(&mut self, item: &HierarchyItem) -> bool {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return false;
         }
+        let Some(target) = self.target_for_feature("type_hierarchy") else {
+            return false;
+        };
         self.type_hierarchy_token += 1;
         self.type_hierarchy_supertypes = None;
-        self.send(ClientCommand::TypeHierarchySupertypes {
-            token: self.type_hierarchy_token,
-            version: self.version,
-            item: item.raw.clone(),
-        });
+        self.send_to(
+            target,
+            ClientCommand::TypeHierarchySupertypes {
+                token: self.type_hierarchy_token,
+                version: self.version,
+                item: item.raw.clone(),
+            },
+        );
         true
     }
 
@@ -1255,17 +1885,23 @@ impl LspClient {
 
     #[cfg(test)]
     pub fn execute_command(&mut self, command: &str, arguments: Vec<Value>) -> bool {
-        if self.uri.is_none() || self.sender.is_none() || command.trim().is_empty() {
+        if self.uri.is_none() || !self.has_any_sender() || command.trim().is_empty() {
             return false;
         }
+        let Some(target) = self.target_for_feature("execute_command") else {
+            return false;
+        };
         self.execute_command_token += 1;
         self.execute_command_result = None;
-        self.send(ClientCommand::ExecuteCommand {
-            token: self.execute_command_token,
-            version: self.version,
-            command: command.to_owned(),
-            arguments,
-        });
+        self.send_to(
+            target,
+            ClientCommand::ExecuteCommand {
+                token: self.execute_command_token,
+                version: self.version,
+                command: command.to_owned(),
+                arguments,
+            },
+        );
         true
     }
 
@@ -1274,153 +1910,408 @@ impl LspClient {
     }
 
     pub fn request_signature_help(&mut self, position: Position) {
-        if self.uri.is_none() || self.sender.is_none() {
+        if self.uri.is_none() || !self.has_any_sender() {
             return;
         }
+        let Some(target) = self.target_for_feature("signature_help") else {
+            return;
+        };
         self.signature_token += 1;
         self.signature_active = true;
-        self.send(ClientCommand::SignatureHelp {
-            token: self.signature_token,
-            position,
-        });
+        self.send_to(
+            target,
+            ClientCommand::SignatureHelp {
+                token: self.signature_token,
+                position,
+            },
+        );
     }
 
     pub fn poll(&mut self) {
-        let Some(receiver) = self.receiver.as_ref() else {
+        self.poll_primary();
+        self.poll_peers();
+    }
+
+    fn poll_primary(&mut self) {
+        let Some(receiver) = self.receiver.take() else {
             return;
         };
+        let mut events = Vec::new();
         let mut disconnected = false;
         loop {
             match receiver.try_recv() {
-                Ok(ClientEvent::Ready(name)) if self.uri.is_some() => {
-                    self.status = format!("LSP: {name} connected; project loading may continue");
-                    self.state = LspStatus::Connected;
-                    self.last_error = None;
+                Ok(event) => events.push(event),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
                 }
-                Ok(ClientEvent::Ready(_)) => {}
-                Ok(ClientEvent::Log(line)) => {
-                    eprintln!("{line}");
-                    if self.server_logs.len() >= 50 {
-                        self.server_logs.remove(0);
+            }
+        }
+        self.receiver = Some(receiver);
+        for event in events {
+            self.handle_primary_event(event);
+        }
+        if disconnected {
+            self.status = self
+                .last_error
+                .as_deref()
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.last_server_log
+                        .as_deref()
+                        .map(|line| format!("LSP: {line}"))
+                })
+                .unwrap_or_else(|| "LSP connection stopped".to_owned());
+            self.state = LspStatus::Error;
+            self.sender = None;
+            self.receiver = None;
+            self.server_program = None;
+            self.server_name = None;
+            self.capabilities = ServerCapabilities::default();
+            self.progress.clear();
+            self.configuration = LspConfiguration::default();
+            self.recompute_aggregate_capabilities();
+            self.rebuild_merged_diagnostics();
+            let status = self.status.clone();
+            if self.maybe_recover() {
+                self.status = format!("LSP: server stopped; recovering ({status})");
+            }
+        }
+    }
+
+    fn poll_peers(&mut self) {
+        let mut index = 0;
+        while index < self.peers.len() {
+            let Some(receiver) = self.peers[index].receiver.take() else {
+                index += 1;
+                continue;
+            };
+            let mut events = Vec::new();
+            let mut disconnected = false;
+            loop {
+                match receiver.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
                     }
-                    self.server_logs.push(line.clone());
-                    self.last_server_log = Some(line);
                 }
-                Ok(ClientEvent::Trace(line)) => {
-                    if self.trace.len() >= 200 {
-                        self.trace.pop_front();
+            }
+            self.peers[index].receiver = Some(receiver);
+            for event in events {
+                self.handle_peer_event(index, event);
+            }
+            if disconnected {
+                let status = {
+                    let peer = &mut self.peers[index];
+                    let status = peer
+                        .last_error
+                        .as_deref()
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            peer.last_server_log
+                                .as_deref()
+                                .map(|line| format!("LSP: {line}"))
+                        })
+                        .unwrap_or_else(|| "LSP connection stopped".to_owned());
+                    peer.status = status.clone();
+                    peer.state = LspStatus::Error;
+                    peer.sender = None;
+                    peer.receiver = None;
+                    peer.capabilities = ServerCapabilities::default();
+                    peer.progress.clear();
+                    peer.configuration = LspConfiguration::default();
+                    status
+                };
+                self.recompute_aggregate_capabilities();
+                if self.maybe_recover_peer(index) {
+                    if let Some(peer) = self.peers.get_mut(index) {
+                        peer.status = format!("LSP: server stopped; recovering ({status})");
                     }
-                    self.trace.push_back(line);
                 }
-                Ok(ClientEvent::Capabilities(capabilities)) => {
-                    self.capabilities = capabilities;
+            }
+            index += 1;
+        }
+    }
+
+    fn handle_primary_event(&mut self, event: ClientEvent) {
+        match event {
+            ClientEvent::Ready(name) if self.uri.is_some() => {
+                self.status = format!("LSP: {name} connected; project loading may continue");
+                self.state = LspStatus::Connected;
+                self.last_error = None;
+            }
+            ClientEvent::Ready(_) => {}
+            ClientEvent::Log(line) => {
+                eprintln!("{line}");
+                if self.server_logs.len() >= 50 {
+                    self.server_logs.remove(0);
                 }
-                Ok(ClientEvent::Progress {
+                self.server_logs.push(line.clone());
+                self.last_server_log = Some(line);
+            }
+            ClientEvent::Trace(line) => {
+                if self.trace.len() >= 200 {
+                    self.trace.pop_front();
+                }
+                self.trace.push_back(line);
+            }
+            ClientEvent::Capabilities(capabilities) => {
+                self.capabilities = capabilities;
+                self.recompute_aggregate_capabilities();
+            }
+            ClientEvent::Progress {
+                token,
+                kind,
+                title,
+                message,
+                percentage,
+                cancellable,
+                done,
+            } => {
+                update_progress_list(
+                    &mut self.progress,
                     token,
-                    kind,
+                    kind.as_deref(),
                     title,
                     message,
                     percentage,
                     cancellable,
                     done,
-                }) => {
-                    if done || kind.as_deref() == Some("end") {
-                        self.progress.retain(|progress| progress.token != token);
-                    } else if let Some(existing) =
-                        self.progress.iter_mut().find(|progress| progress.token == token)
-                    {
-                        if let Some(title) = title {
-                            existing.title = title;
-                        }
-                        if message.is_some() {
-                            existing.message = message;
-                        }
-                        if percentage.is_some() {
-                            existing.percentage = percentage;
-                        }
-                        if let Some(cancellable) = cancellable {
-                            existing.cancellable = cancellable;
-                        }
-                        existing.done = false;
-                    } else {
-                        self.progress.push(ProgressState {
-                            token,
-                            title: title.unwrap_or_default(),
-                            message,
-                            percentage,
-                            cancellable: cancellable.unwrap_or(false),
-                            done: false,
-                        });
-                    }
-                }
-                Ok(ClientEvent::ServerStatus {
-                    health,
-                    quiescent,
-                    message,
-                }) if self.uri.is_some() => {
-                    self.state = match health.as_str() {
-                        "error" => LspStatus::Error,
-                        "warning" => LspStatus::Warning,
-                        _ if !quiescent => LspStatus::Indexing,
-                        _ => LspStatus::Connected,
-                    };
-                    self.status = message.unwrap_or_else(|| self.state.label().to_owned());
-                }
-                Ok(ClientEvent::ServerStatus { .. }) => {}
-                Ok(ClientEvent::Diagnostics {
-                    uri,
-                    version,
-                    items,
-                }) => {
-                    if !self.diagnostics_suppressed
-                        && diagnostic_version_is_current(&self.document_versions, &uri, version)
-                        && (!self
-                            .uri
-                            .as_deref()
-                            .is_some_and(|active| same_uri(active, &uri))
-                            || version.is_none_or(|version| version == self.version))
-                    {
-                        if self
-                            .uri
-                            .as_deref()
-                            .is_some_and(|active_uri| same_uri(active_uri, &uri))
-                        {
-                            self.diagnostics = items.clone();
-                        }
-                        store_workspace_diagnostics(
-                            &mut self.workspace_diagnostics,
-                            self.root.clone(),
-                            uri,
-                            items,
-                        );
-                        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
-                    }
-                }
-                Ok(ClientEvent::PulledDiagnostics {
-                    uri,
-                    token,
-                    version,
-                    items,
-                }) => {
-                    if !self.diagnostics_suppressed
-                        && token == self.diagnostics_token
-                        && self
-                            .uri
-                            .as_deref()
-                            .is_some_and(|active| same_uri(active, &uri))
-                        && version == self.version
-                        && diagnostic_version_is_current(&self.document_versions, &uri, Some(version))
+                );
+            }
+            ClientEvent::ServerStatus {
+                health,
+                quiescent,
+                message,
+            } if self.uri.is_some() => {
+                self.state = match health.as_str() {
+                    "error" => LspStatus::Error,
+                    "warning" => LspStatus::Warning,
+                    _ if !quiescent => LspStatus::Indexing,
+                    _ => LspStatus::Connected,
+                };
+                self.status = message.unwrap_or_else(|| self.state.label().to_owned());
+            }
+            ClientEvent::ServerStatus { .. } => {}
+            ClientEvent::Diagnostics {
+                uri,
+                version,
+                items,
+            } => {
+                if !self.diagnostics_suppressed
+                    && diagnostic_version_is_current(&self.document_versions, &uri, version)
+                    && (!self
+                        .uri
+                        .as_deref()
+                        .is_some_and(|active| same_uri(active, &uri))
+                        || version.is_none_or(|version| version == self.version))
+                {
+                    if self
+                        .uri
+                        .as_deref()
+                        .is_some_and(|active_uri| same_uri(active_uri, &uri))
                     {
                         self.diagnostics = items.clone();
+                    }
+                    store_workspace_diagnostics(
+                        &mut self.workspace_diagnostics,
+                        self.root.clone(),
+                        uri,
+                        items,
+                    );
+                    self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+                    self.rebuild_merged_diagnostics();
+                }
+            }
+            ClientEvent::PulledDiagnostics {
+                uri,
+                token,
+                version,
+                items,
+            } => {
+                if !self.diagnostics_suppressed
+                    && token == self.diagnostics_token
+                    && self
+                        .uri
+                        .as_deref()
+                        .is_some_and(|active| same_uri(active, &uri))
+                    && version == self.version
+                    && diagnostic_version_is_current(&self.document_versions, &uri, Some(version))
+                {
+                    self.diagnostics = items.clone();
+                    store_workspace_diagnostics(
+                        &mut self.workspace_diagnostics,
+                        self.root.clone(),
+                        uri,
+                        items,
+                    );
+                    self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+                    self.rebuild_merged_diagnostics();
+                }
+            }
+            ClientEvent::Error(error) => {
+                let status = format!("LSP: {error}");
+                if self.last_error.is_none() {
+                    self.last_error = Some(status.clone());
+                }
+                self.status = status;
+                self.state = LspStatus::Error;
+            }
+            other => self.handle_response_event(other),
+        }
+    }
+
+    fn handle_peer_event(&mut self, index: usize, event: ClientEvent) {
+        match event {
+            ClientEvent::Ready(name) => {
+                if self.uri.is_some() {
+                    if let Some(peer) = self.peers.get_mut(index) {
+                        peer.status = format!("LSP: {name} connected; project loading may continue");
+                        peer.state = LspStatus::Connected;
+                        peer.last_error = None;
+                    }
+                }
+            }
+            ClientEvent::Log(line) => {
+                eprintln!("{line}");
+                if self.server_logs.len() >= 50 {
+                    self.server_logs.remove(0);
+                }
+                self.server_logs.push(line.clone());
+                if let Some(peer) = self.peers.get_mut(index) {
+                    peer.last_server_log = Some(line);
+                }
+            }
+            ClientEvent::Trace(line) => {
+                if self.trace.len() >= 200 {
+                    self.trace.pop_front();
+                }
+                self.trace.push_back(line);
+            }
+            ClientEvent::Capabilities(capabilities) => {
+                if let Some(peer) = self.peers.get_mut(index) {
+                    peer.capabilities = capabilities;
+                }
+                self.recompute_aggregate_capabilities();
+            }
+            ClientEvent::Progress {
+                token,
+                kind,
+                title,
+                message,
+                percentage,
+                cancellable,
+                done,
+            } => {
+                if let Some(peer) = self.peers.get_mut(index) {
+                    update_progress_list(
+                        &mut peer.progress,
+                        token,
+                        kind.as_deref(),
+                        title,
+                        message,
+                        percentage,
+                        cancellable,
+                        done,
+                    );
+                }
+            }
+            ClientEvent::ServerStatus {
+                health,
+                quiescent,
+                message,
+            } => {
+                if self.uri.is_some() {
+                    if let Some(peer) = self.peers.get_mut(index) {
+                        peer.state = match health.as_str() {
+                            "error" => LspStatus::Error,
+                            "warning" => LspStatus::Warning,
+                            _ if !quiescent => LspStatus::Indexing,
+                            _ => LspStatus::Connected,
+                        };
+                        peer.status = message.unwrap_or_else(|| peer.state.label().to_owned());
+                    }
+                }
+            }
+            ClientEvent::Diagnostics {
+                uri,
+                version,
+                items,
+            } => {
+                let active = self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active_uri| same_uri(active_uri, &uri));
+                if !self.diagnostics_suppressed
+                    && diagnostic_version_is_current(&self.document_versions, &uri, version)
+                    && (!active || version.is_none_or(|version| version == self.version))
+                {
+                    let root = self.root.clone();
+                    if let Some(peer) = self.peers.get_mut(index) {
+                        if active {
+                            peer.active_diagnostics = items.clone();
+                        }
                         store_workspace_diagnostics(
-                            &mut self.workspace_diagnostics,
-                            self.root.clone(),
+                            &mut peer.workspace_diagnostics,
+                            root,
                             uri,
                             items,
                         );
-                        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
                     }
+                    self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+                    self.rebuild_merged_diagnostics();
                 }
+            }
+            ClientEvent::PulledDiagnostics {
+                uri,
+                token,
+                version,
+                items,
+            } => {
+                let active = self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active_uri| same_uri(active_uri, &uri));
+                if !self.diagnostics_suppressed
+                    && token == self.diagnostics_token
+                    && active
+                    && version == self.version
+                    && diagnostic_version_is_current(&self.document_versions, &uri, Some(version))
+                {
+                    let root = self.root.clone();
+                    if let Some(peer) = self.peers.get_mut(index) {
+                        peer.active_diagnostics = items.clone();
+                        store_workspace_diagnostics(
+                            &mut peer.workspace_diagnostics,
+                            root,
+                            uri,
+                            items,
+                        );
+                    }
+                    self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
+                    self.rebuild_merged_diagnostics();
+                }
+            }
+            ClientEvent::Error(error) => {
+                if let Some(peer) = self.peers.get_mut(index) {
+                    let status = format!("LSP: {error}");
+                    if peer.last_error.is_none() {
+                        peer.last_error = Some(status.clone());
+                    }
+                    peer.status = status;
+                    peer.state = LspStatus::Error;
+                }
+            }
+            other => self.handle_response_event(other),
+        }
+    }
+
+    fn handle_response_event(&mut self, event: ClientEvent) {
+        let event: Result<ClientEvent, TryRecvError> = Ok(event);
+        match event {
                 Ok(ClientEvent::Completions {
                     token,
                     uri,
@@ -1803,49 +2694,16 @@ impl LspClient {
                     self.signature_help = contents;
                 }
                 Ok(ClientEvent::Definition { .. } | ClientEvent::SignatureHelp { .. }) => {}
-                Ok(ClientEvent::Error(error)) => {
-                    let status = format!("LSP: {error}");
-                    if self.last_error.is_none() {
-                        self.last_error = Some(status.clone());
-                    }
-                    self.status = status;
-                    self.state = LspStatus::Error;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.status = self
-                        .last_error
-                        .as_deref()
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            self.last_server_log
-                                .as_deref()
-                                .map(|line| format!("LSP: {line}"))
-                        })
-                        .unwrap_or_else(|| "LSP connection stopped".to_owned());
-                    disconnected = true;
-                    self.state = LspStatus::Error;
-                    break;
-                }
-            }
-        }
-        if disconnected {
-            self.sender = None;
-            self.receiver = None;
-            self.server_program = None;
-            self.server_name = None;
-            self.capabilities = ServerCapabilities::default();
-            self.progress.clear();
-            self.configuration = LspConfiguration::default();
-            let status = self.status.clone();
-            if self.maybe_recover() {
-                self.status = format!("LSP: server stopped; recovering ({status})");
-            }
+            _ => {}
         }
     }
 
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+        if self.peers.is_empty() {
+            &self.diagnostics
+        } else {
+            &self.merged_diagnostics
+        }
     }
 
     pub fn diagnostic_revision(&self) -> u64 {
@@ -1866,27 +2724,43 @@ impl LspClient {
     }
 
     fn lsp_diagnostics_for_path(&self, path: &Path) -> Vec<Diagnostic> {
-        for entry in self.workspace_diagnostics.values() {
-            if entry
-                .path
-                .as_deref()
-                .is_some_and(|cached| paths_match(cached, path))
-            {
-                return entry.items.clone();
+        let mut items = Vec::new();
+        let mut found = false;
+        let maps = std::iter::once(&self.workspace_diagnostics)
+            .chain(self.peers.iter().map(|peer| &peer.workspace_diagnostics));
+        for map in maps.clone() {
+            for entry in map.values() {
+                if entry
+                    .path
+                    .as_deref()
+                    .is_some_and(|cached| paths_match(cached, path))
+                {
+                    found = true;
+                    items.extend(entry.items.iter().cloned());
+                }
             }
         }
+        if found {
+            return items;
+        }
         let uri = path_to_uri_lexical(path);
-        for ((_, cached_uri), entry) in &self.workspace_diagnostics {
-            if uri_matches_fast(cached_uri, &uri) {
-                return entry.items.clone();
+        for map in maps {
+            for ((_, cached_uri), entry) in map {
+                if uri_matches_fast(cached_uri, &uri) {
+                    found = true;
+                    items.extend(entry.items.iter().cloned());
+                }
             }
+        }
+        if found {
+            return items;
         }
         if self
             .uri
             .as_deref()
             .is_some_and(|active| uri_matches_fast(active, &uri))
         {
-            return self.diagnostics.clone();
+            return self.diagnostics().to_vec();
         }
         Vec::new()
     }
@@ -1900,21 +2774,25 @@ impl LspClient {
         if roots.is_empty() && active.is_none() {
             return counts;
         }
-        let mut active_counts = None;
-        for entry in self.workspace_diagnostics.values() {
-            let cached = entry.path.as_deref();
-            let in_roots = cached
-                .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)));
-            let is_active = cached
-                .zip(active)
-                .is_some_and(|(cached, active)| paths_match(cached, active));
-            if in_roots && !is_active {
-                counts.add_all(&entry.items);
-            }
-            if is_active && active_counts.is_none() {
-                let mut entry_counts = DiagnosticCounts::default();
-                entry_counts.add_all(&entry.items);
-                active_counts = Some(entry_counts);
+        let mut active_counts = DiagnosticCounts::default();
+        let mut active_found = false;
+        let maps = std::iter::once(&self.workspace_diagnostics)
+            .chain(self.peers.iter().map(|peer| &peer.workspace_diagnostics));
+        for map in maps {
+            for entry in map.values() {
+                let cached = entry.path.as_deref();
+                let in_roots = cached
+                    .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)));
+                let is_active = cached
+                    .zip(active)
+                    .is_some_and(|(cached, active)| paths_match(cached, active));
+                if in_roots && !is_active {
+                    counts.add_all(&entry.items);
+                }
+                if is_active {
+                    active_counts.add_all(&entry.items);
+                    active_found = true;
+                }
             }
         }
         let Some(active) = active else {
@@ -1924,7 +2802,7 @@ impl LspClient {
             counts
                 .add_all(self.extension_diagnostics_for_path(active));
         }
-        if let Some(active_counts) = active_counts {
+        if active_found {
             counts.add_counts(active_counts);
         } else {
             let uri = path_to_uri_lexical(active);
@@ -1933,7 +2811,7 @@ impl LspClient {
                 .as_deref()
                 .is_some_and(|active_uri| uri_matches_fast(active_uri, &uri));
             if active_matches {
-                counts.add_all(&self.diagnostics);
+                counts.add_all(self.diagnostics());
             }
         }
         counts
@@ -1946,15 +2824,19 @@ impl LspClient {
     #[cfg(test)]
     pub fn workspace_diagnostics(&self, root: &Path) -> Vec<(PathBuf, Diagnostic)> {
         let mut results = Vec::new();
-        for ((worker_root, _), entry) in &self.workspace_diagnostics {
-            if worker_root.as_deref() != Some(root) {
-                continue;
-            }
-            let Some(path) = entry.path.as_ref() else {
-                continue;
-            };
-            if path.starts_with(root) {
-                results.extend(entry.items.iter().cloned().map(|item| (path.clone(), item)));
+        let maps = std::iter::once(&self.workspace_diagnostics)
+            .chain(self.peers.iter().map(|peer| &peer.workspace_diagnostics));
+        for map in maps {
+            for ((worker_root, _), entry) in map {
+                if worker_root.as_deref() != Some(root) {
+                    continue;
+                }
+                let Some(path) = entry.path.as_ref() else {
+                    continue;
+                };
+                if path.starts_with(root) {
+                    results.extend(entry.items.iter().cloned().map(|item| (path.clone(), item)));
+                }
             }
         }
         results.sort_by(|left, right| {
@@ -1968,8 +2850,9 @@ impl LspClient {
 
     #[cfg(test)]
     pub fn workspace_diagnostic_count(&self, root: &Path) -> usize {
-        self.workspace_diagnostics
-            .iter()
+        let maps = std::iter::once(&self.workspace_diagnostics)
+            .chain(self.peers.iter().map(|peer| &peer.workspace_diagnostics));
+        maps.flat_map(|map| map.iter())
             .filter(|((worker_root, _), _)| worker_root.as_deref() == Some(root))
             .map(|(_, entry)| entry.items.len())
             .sum()
@@ -1985,12 +2868,16 @@ impl LspClient {
         {
             results.extend(items.iter().cloned().map(|item| (path.clone(), item)));
         }
-        for entry in self.workspace_diagnostics.values() {
-            let Some(path) = entry.path.as_ref() else {
-                continue;
-            };
-            if roots.iter().any(|root| path.starts_with(root)) {
-                results.extend(entry.items.iter().cloned().map(|item| (path.clone(), item)));
+        let maps = std::iter::once(&self.workspace_diagnostics)
+            .chain(self.peers.iter().map(|peer| &peer.workspace_diagnostics));
+        for map in maps {
+            for entry in map.values() {
+                let Some(path) = entry.path.as_ref() else {
+                    continue;
+                };
+                if roots.iter().any(|root| path.starts_with(root)) {
+                    results.extend(entry.items.iter().cloned().map(|item| (path.clone(), item)));
+                }
             }
         }
         results.sort_by(|left, right| {
@@ -2103,6 +2990,7 @@ impl LspClient {
     }
 
     fn stop(&mut self) {
+        self.stop_peers();
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(ClientCommand::Shutdown);
         }

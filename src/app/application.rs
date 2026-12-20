@@ -645,12 +645,12 @@ impl EditorApp {
         }
         self.poll_search_jobs(&ctx);
         self.poll_index_jobs(&ctx);
-        let previous_lsp_state = self.lsp.state;
+        let previous_lsp_state = self.lsp.effective_state();
         let previous_lsp_diagnostics = self.lsp.diagnostic_revision();
         self.lsp.poll();
         self.sync_document_features();
         self.poll_lsp_tools();
-        if (self.lsp.state != previous_lsp_state
+        if (self.lsp.effective_state() != previous_lsp_state
             || self.lsp.diagnostic_revision() != previous_lsp_diagnostics)
             && self.config.inlay_hints
             && self.lsp.has_active_document()
@@ -1681,7 +1681,8 @@ impl EditorApp {
                     };
                     status_mode_badge(ui, mode_name, mode_color);
                     ui.add_space(4.0);
-                    let lsp_color = match self.lsp.state {
+                    let lsp_state = self.lsp.effective_state();
+                    let lsp_color = match lsp_state {
                         LspStatus::NoServer => self.palette.muted,
                         LspStatus::Connecting | LspStatus::Indexing | LspStatus::Warning => {
                             Color32::from_rgb(240, 185, 80)
@@ -1690,7 +1691,7 @@ impl EditorApp {
                         LspStatus::Error => Color32::LIGHT_RED,
                     };
                     let lsp_label = if status_window_width >= 900.0 {
-                        self.lsp.state.label().to_owned()
+                        lsp_state.label().to_owned()
                     } else {
                         "LSP".to_owned()
                     };
@@ -1736,21 +1737,22 @@ impl EditorApp {
                     {
                         self.lsp_tools.language_status_open = true;
                     }
-                    if self.lsp.state == LspStatus::Error && status_window_width >= 900.0 {
+                    if lsp_state == LspStatus::Error && status_window_width >= 900.0 {
                         let error_label = self
                             .lsp
-                            .error_detail()
-                            .unwrap_or(&self.lsp.status);
+                            .effective_error_detail()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| self.lsp.effective_status());
                         ui.add_sized(
                             [240.0, 20.0],
                             egui::Label::new(
-                                RichText::new(error_label)
+                                RichText::new(&error_label)
                                     .size(11.0)
                                     .color(Color32::LIGHT_RED),
                             )
                             .truncate(),
                         )
-                        .on_hover_text(error_label);
+                        .on_hover_text(&error_label);
                         ui.add_space(4.0);
                     }
                     for item in extension_status_items

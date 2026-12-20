@@ -6,6 +6,7 @@ pub(super) struct ServerCommand {
     pub(super) args: &'static [&'static str],
 }
 
+#[derive(Clone)]
 pub(super) enum ClientCommand {
     Change {
         version: i32,

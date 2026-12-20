@@ -836,3 +836,193 @@ fn idle_cpu_and_memory_leak_benchmark() {
     fs::remove_dir_all(&root).unwrap();
     let _ = (memory_before, handles_before);
 }
+
+#[test]
+#[ignore = "measures Git status, diff, stage, commit, and history latency against published targets"]
+fn git_operations_latency_benchmark() {
+    const GIT_CYCLE_MEDIAN_TARGET_MS: f64 = 1500.0;
+    const GIT_STATUS_MEDIAN_TARGET_MS: f64 = 400.0;
+    const GIT_DIFF_MEDIAN_TARGET_MS: f64 = 400.0;
+    const GIT_STAGE_MEDIAN_TARGET_MS: f64 = 250.0;
+    const GIT_COMMIT_MEDIAN_TARGET_MS: f64 = 300.0;
+    const GIT_HISTORY_MEDIAN_TARGET_MS: f64 = 400.0;
+    const CYCLES: usize = 12;
+    const WARMUP_CYCLES: usize = 2;
+
+    let base = env::temp_dir().join(format!(
+        "nova-git-benchmark-{}-{}",
+        std::process::id(),
+        NEXT_ATOMIC_SAVE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let repo = base.join("repo");
+    let template = base.join("template");
+    fs::create_dir_all(&repo).unwrap();
+    fs::create_dir_all(&template).unwrap();
+    let template_arg = format!("--template={}", template.display());
+    let git = |args: &[&str]| {
+        crate::git::run_git(&repo, args).expect("git setup command succeeds");
+    };
+    git(&["init", "-q", "-b", "main", &template_arg]);
+    git(&["config", "user.name", "Nova benchmark"]);
+    git(&["config", "user.email", "nova-benchmark@example.invalid"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    git(&["config", "core.autocrlf", "false"]);
+    let path = repo.join("file.txt");
+    fs::write(
+        &path,
+        (0..200)
+            .map(|line| format!("line {line}: baseline content\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    let commit = |message: &str| {
+        let output = crate::git::run_git_raw(
+            &repo,
+            &[
+                "-c",
+                "user.name=Nova benchmark",
+                "-c",
+                "user.email=nova-benchmark@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        )
+        .expect("git commit runs");
+        assert!(
+            output.status.success(),
+            "git commit failed: {}",
+            crate::git::failure_detail(&output)
+        );
+    };
+    commit("initial benchmark commit");
+
+    let mut status_ms = Vec::with_capacity(CYCLES);
+    let mut diff_ms = Vec::with_capacity(CYCLES);
+    let mut stage_ms = Vec::with_capacity(CYCLES);
+    let mut commit_ms = Vec::with_capacity(CYCLES);
+    let mut history_ms = Vec::with_capacity(CYCLES);
+    let mut cycle_ms = Vec::with_capacity(CYCLES);
+    for iteration in 0..(WARMUP_CYCLES + CYCLES) {
+        let cycle_started = Instant::now();
+        fs::write(
+            &path,
+            (0..200)
+                .map(|line| {
+                    if line == 42 || line == 120 {
+                        format!("line {line}: changed at cycle {iteration}\n")
+                    } else {
+                        format!("line {line}: baseline content\n")
+                    }
+                })
+                .collect::<String>(),
+        )
+        .unwrap();
+
+        let started = Instant::now();
+        let status = crate::git::repo_status(&repo).expect("status succeeds");
+        let status_elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(status.entries.len(), 1);
+
+        let started = Instant::now();
+        let diff = crate::git::file_diff(&repo, "file.txt", false).expect("diff succeeds");
+        let diff_elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(!diff.hunks.is_empty());
+
+        let started = Instant::now();
+        crate::git::stage_path(&repo, "file.txt").expect("stage succeeds");
+        let stage_elapsed = started.elapsed().as_secs_f64() * 1000.0;
+
+        let started = Instant::now();
+        let staged = crate::git::file_diff(&repo, "file.txt", true).expect("staged diff succeeds");
+        let staged_elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(!staged.hunks.is_empty());
+        let diff_elapsed = diff_elapsed.max(staged_elapsed);
+
+        let started = Instant::now();
+        commit(&format!("benchmark cycle {iteration}"));
+        let commit_elapsed = started.elapsed().as_secs_f64() * 1000.0;
+
+        let started = Instant::now();
+        let history = crate::git::commit_graph(&repo, 100).expect("history succeeds");
+        let history_elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(history.len() >= 2);
+
+        let started = Instant::now();
+        let clean = crate::git::repo_status(&repo).expect("clean status succeeds");
+        let clean_elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(clean.entries.is_empty());
+        let status_elapsed = status_elapsed.max(clean_elapsed);
+        let cycle_elapsed = cycle_started.elapsed().as_secs_f64() * 1000.0;
+
+        if iteration >= WARMUP_CYCLES {
+            status_ms.push(status_elapsed);
+            diff_ms.push(diff_elapsed);
+            stage_ms.push(stage_elapsed);
+            commit_ms.push(commit_elapsed);
+            history_ms.push(history_elapsed);
+            cycle_ms.push(cycle_elapsed);
+        }
+    }
+
+    fn summarize(samples: &mut Vec<f64>) -> (f64, f64) {
+        samples.sort_by(f64::total_cmp);
+        (samples[samples.len() / 2], samples[samples.len() - 1])
+    }
+    let (status_median, status_max) = summarize(&mut status_ms);
+    let (diff_median, diff_max) = summarize(&mut diff_ms);
+    let (stage_median, stage_max) = summarize(&mut stage_ms);
+    let (commit_median, commit_max) = summarize(&mut commit_ms);
+    let (history_median, history_max) = summarize(&mut history_ms);
+    let (cycle_median, cycle_max) = summarize(&mut cycle_ms);
+    println!(
+        "BENCH git_status_median_ms={:.2} git_status_max_ms={:.2} git_diff_median_ms={:.2} git_diff_max_ms={:.2} git_stage_median_ms={:.2} git_stage_max_ms={:.2} git_commit_median_ms={:.2} git_commit_max_ms={:.2} git_history_median_ms={:.2} git_history_max_ms={:.2} git_cycle_median_ms={:.2} git_cycle_max_ms={:.2} cycles={}",
+        status_median,
+        status_max,
+        diff_median,
+        diff_max,
+        stage_median,
+        stage_max,
+        commit_median,
+        commit_max,
+        history_median,
+        history_max,
+        cycle_median,
+        cycle_max,
+        CYCLES
+    );
+    assert!(
+        status_median <= GIT_STATUS_MEDIAN_TARGET_MS,
+        "git status median {status_median:.2} ms exceeds {GIT_STATUS_MEDIAN_TARGET_MS} ms"
+    );
+    assert!(
+        diff_median <= GIT_DIFF_MEDIAN_TARGET_MS,
+        "git diff median {diff_median:.2} ms exceeds {GIT_DIFF_MEDIAN_TARGET_MS} ms"
+    );
+    assert!(
+        stage_median <= GIT_STAGE_MEDIAN_TARGET_MS,
+        "git stage median {stage_median:.2} ms exceeds {GIT_STAGE_MEDIAN_TARGET_MS} ms"
+    );
+    assert!(
+        commit_median <= GIT_COMMIT_MEDIAN_TARGET_MS,
+        "git commit median {commit_median:.2} ms exceeds {GIT_COMMIT_MEDIAN_TARGET_MS} ms"
+    );
+    assert!(
+        history_median <= GIT_HISTORY_MEDIAN_TARGET_MS,
+        "git history median {history_median:.2} ms exceeds {GIT_HISTORY_MEDIAN_TARGET_MS} ms"
+    );
+    assert!(
+        cycle_median <= GIT_CYCLE_MEDIAN_TARGET_MS,
+        "git cycle median {cycle_median:.2} ms exceeds {GIT_CYCLE_MEDIAN_TARGET_MS} ms"
+    );
+    for _ in 0..100 {
+        if fs::remove_dir_all(&base).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}

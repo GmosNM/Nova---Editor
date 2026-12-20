@@ -1041,15 +1041,12 @@ impl EditorApp {
     pub(super) fn show_lsp_setup(&mut self, ctx: &egui::Context) {
         let palette = self.palette;
         let mut visible = self.lsp_setup_open;
-        let state = self.lsp.state;
-        let status = self.lsp.status.clone();
-        let error = self.lsp.error_detail().map(str::to_owned);
+        let state = self.lsp.effective_state();
+        let status = self.lsp.effective_status();
+        let error = self.lsp.effective_error_detail().map(str::to_owned);
         let log = self.lsp.server_log_tail().map(str::to_owned);
-        let server_name = self.lsp.server_name().map(str::to_owned);
-        let server_program = self
-            .lsp
-            .server_program()
-            .map(|path| path.display().to_string());
+        let server_name = self.lsp.server_name_label();
+        let server_program = self.lsp.server_program_label();
         let active_file = self.file.as_ref().map(|path| path.display().to_string());
         let language = self
             .file

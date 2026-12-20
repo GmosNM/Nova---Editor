@@ -1463,9 +1463,30 @@ fn wait_for_client(
             return;
         }
         if Instant::now() >= deadline {
+            let peerdbg: Vec<_> = client
+                .peers
+                .iter()
+                .map(|peer| {
+                    (
+                        peer.name.clone(),
+                        peer.state,
+                        peer.status.clone(),
+                        peer.active_diagnostics.len(),
+                        peer.workspace_diagnostics.len(),
+                        peer.sender.is_some(),
+                        peer.receiver.is_some(),
+                    )
+                })
+                .collect();
             panic!(
-                "timed out waiting for {what}: state={:?} status={} logs={:?} trace={:?}",
-                client.state, client.status, client.server_logs, client.trace
+                "timed out waiting for {what}: state={:?} effective={:?} status={} diagnostics={} logs={:?} trace={:?} peers={:?}",
+                client.state,
+                client.effective_state(),
+                client.status,
+                client.diagnostics().len(),
+                client.server_logs,
+                client.trace,
+                peerdbg
             );
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -1932,4 +1953,283 @@ fn fixture_server_protocol_transcript_covers_full_language_intelligence() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!directory.exists());
+}
+
+fn multi_server_fixture_server(
+    directory: &Path,
+    name: &str,
+    mode: &str,
+) -> (ExtensionLspServer, PathBuf) {
+    let log_path = directory.join(format!("{name}-transcript.jsonl"));
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("lsp_fixture.ps1");
+    let args = vec![
+        "-NoLogo".to_owned(),
+        "-NoProfile".to_owned(),
+        "-ExecutionPolicy".to_owned(),
+        "Bypass".to_owned(),
+        "-File".to_owned(),
+        script.to_string_lossy().into_owned(),
+        log_path.to_string_lossy().into_owned(),
+        mode.to_owned(),
+    ];
+    (
+        ExtensionLspServer {
+            language: "multi-lang".to_owned(),
+            program: "powershell.exe".to_owned(),
+            args,
+            name: name.to_owned(),
+            install_hint: String::new(),
+            file_extensions: vec![".multi".to_owned()],
+        },
+        log_path,
+    )
+}
+
+fn cleanup_fixture_directory(directory: &Path) {
+    for _ in 0..100 {
+        if std::fs::remove_dir_all(directory).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!directory.exists());
+}
+
+#[test]
+fn concurrent_multi_server_lsp_unions_capabilities_merges_diagnostics_and_routes_requests() {
+    let directory = std::env::temp_dir().join(format!(
+        "nova-lsp-multi-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let file = directory.join("main.multi");
+    let source = "fn fixture() {}\nlet value = 1;\n";
+    std::fs::write(&file, source).unwrap();
+    let (core, core_log) = multi_server_fixture_server(&directory, "fixture-core", "core");
+    let (secondary, secondary_log) =
+        multi_server_fixture_server(&directory, "fixture-secondary", "secondary");
+
+    let mut client = LspClient::default();
+    assert!(client.set_extension_servers(vec![secondary.clone(), core.clone()]));
+    assert!(!client.set_extension_servers(vec![core.clone(), secondary.clone()]));
+    client.open_document(&file, Some(&directory), source, &LspConfiguration::default());
+    wait_for_client(
+        &mut client,
+        Duration::from_secs(30),
+        "both fixture servers connected with merged diagnostics",
+        |client| {
+            client.effective_state() == LspStatus::Connected && client.diagnostics().len() == 2
+        },
+    );
+
+    assert_eq!(
+        client.server_name_label().as_deref(),
+        Some("fixture-core + fixture-secondary")
+    );
+    assert!(client.effective_status().contains("fixture-core"));
+    assert!(client.effective_status().contains("fixture-secondary"));
+    let capabilities = client.capabilities();
+    assert!(capabilities.hover);
+    assert!(capabilities.definition);
+    assert!(capabilities.document_symbols);
+    assert!(capabilities.completion);
+    assert!(capabilities.formatting);
+    assert!(capabilities.range_formatting);
+    assert!(capabilities.on_type_formatting);
+    assert!(!capabilities.semantic_tokens);
+
+    let diagnostics = client.diagnostics().to_vec();
+    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.source() == Some("fixture-core") && diagnostic.code().as_deref() == Some("CORE1")
+    }));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic.source() == Some("fixture-secondary")
+            && diagnostic.code().as_deref() == Some("SEC1")
+    }));
+    assert_eq!(client.diagnostics_for_path(&file).len(), 2);
+    assert_eq!(
+        client.status_diagnostic_counts(std::slice::from_ref(&directory), Some(&file)),
+        DiagnosticCounts {
+            errors: 1,
+            warnings: 1,
+            ..DiagnosticCounts::default()
+        }
+    );
+    assert_eq!(client.workspace_diagnostic_count(&directory), 2);
+
+    client.clear_hover();
+    client.request_hover(Position {
+        line: 0,
+        character: 4,
+    });
+    wait_for_client(&mut client, Duration::from_secs(20), "core hover routed", |client| {
+        client
+            .hover()
+            .is_some_and(|hover| hover.contains("Core hover"))
+    });
+
+    client.request_completion_for_prefix(
+        Position {
+            line: 0,
+            character: 4,
+        },
+        "sec",
+    );
+    wait_for_client(
+        &mut client,
+        Duration::from_secs(20),
+        "secondary completion routed",
+        |client| {
+            client
+                .completions()
+                .iter()
+                .any(|item| item.label == "secondary_fn")
+        },
+    );
+
+    assert!(client.request_format());
+    wait_for_client(&mut client, Duration::from_secs(20), "secondary format routed", |client| {
+        client.format_result.is_some()
+    });
+    let format = client.take_format().unwrap().unwrap();
+    assert_eq!(format[0].edits[0].1, "secondary-formatted");
+
+    let updated = "fn fixture() {}\nlet value = 2;\n";
+    client.change_document(updated);
+    for (log_path, label) in [(&core_log, "core"), (&secondary_log, "secondary")] {
+        wait_for_log(
+            log_path,
+            Duration::from_secs(20),
+            &format!("{label} didChange broadcast"),
+            |messages| {
+                messages.iter().any(|message| {
+                    message["method"] == "textDocument/didChange"
+                        && message["params"]["textDocument"]["version"] == json!(2)
+                })
+            },
+        );
+    }
+    client.save_document();
+    for (log_path, label) in [(&core_log, "core"), (&secondary_log, "secondary")] {
+        wait_for_log(
+            log_path,
+            Duration::from_secs(20),
+            &format!("{label} didSave broadcast"),
+            |messages| {
+                messages
+                    .iter()
+                    .any(|message| message["method"] == "textDocument/didSave")
+            },
+        );
+    }
+    wait_for_client(&mut client, Duration::from_secs(20), "both remain connected", |client| {
+        client.effective_state() == LspStatus::Connected && client.diagnostics().len() == 2
+    });
+
+    drop(client);
+    cleanup_fixture_directory(&directory);
+}
+
+#[test]
+fn multi_server_lsp_honors_preferred_server_and_arbitrates_missing_capabilities() {
+    let directory = std::env::temp_dir().join(format!(
+        "nova-lsp-multi-preferred-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let file = directory.join("main.multi");
+    let source = "fn fixture() {}\nlet value = 1;\n";
+    std::fs::write(&file, source).unwrap();
+    let (core, core_log) = multi_server_fixture_server(&directory, "fixture-core", "core");
+    let (secondary, secondary_log) =
+        multi_server_fixture_server(&directory, "fixture-secondary", "secondary");
+
+    let mut client = LspClient::default();
+    client.set_extension_servers(vec![core, secondary]);
+    let mut configuration = LspConfiguration::default();
+    configuration
+        .preferred_servers
+        .insert("multi-lang".to_owned(), "fixture-secondary".to_owned());
+    client.open_document(&file, Some(&directory), source, &configuration);
+    wait_for_client(
+        &mut client,
+        Duration::from_secs(30),
+        "preferred fixture servers connected",
+        |client| {
+            client.effective_state() == LspStatus::Connected && client.diagnostics().len() == 2
+        },
+    );
+
+    assert_eq!(
+        client.server_name_label().as_deref(),
+        Some("fixture-secondary + fixture-core")
+    );
+    assert!(client.capabilities().completion);
+    assert!(client.capabilities().hover);
+
+    assert!(client.request_format());
+    wait_for_client(
+        &mut client,
+        Duration::from_secs(20),
+        "preferred server formats",
+        |client| client.format_result.is_some(),
+    );
+    let format = client.take_format().unwrap().unwrap();
+    assert_eq!(format[0].edits[0].1, "secondary-formatted");
+
+    client.request_completion_for_prefix(
+        Position {
+            line: 0,
+            character: 4,
+        },
+        "sec",
+    );
+    wait_for_client(
+        &mut client,
+        Duration::from_secs(20),
+        "preferred server completes",
+        |client| {
+            client
+                .completions()
+                .iter()
+                .any(|item| item.label == "secondary_fn")
+        },
+    );
+
+    client.clear_hover();
+    client.request_hover(Position {
+        line: 0,
+        character: 4,
+    });
+    wait_for_client(
+        &mut client,
+        Duration::from_secs(20),
+        "peer hover arbitration",
+        |client| {
+            client
+                .hover()
+                .is_some_and(|hover| hover.contains("Core hover"))
+        },
+    );
+
+    let hover_log = std::fs::read_to_string(&core_log).unwrap_or_default();
+    let completion_log = std::fs::read_to_string(&secondary_log).unwrap_or_default();
+    assert!(hover_log.contains("textDocument/hover"));
+    assert!(completion_log.contains("textDocument/completion"));
+    assert!(completion_log.contains("textDocument/formatting"));
+
+    drop(client);
+    cleanup_fixture_directory(&directory);
 }

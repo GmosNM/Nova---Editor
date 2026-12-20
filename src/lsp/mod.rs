@@ -198,10 +198,32 @@ pub struct ExtensionLspServer {
     pub file_extensions: Vec<String>,
 }
 
+#[derive(Clone)]
 struct ActiveDocumentRequest {
     path: PathBuf,
     workspace_root: Option<PathBuf>,
     configuration: LspConfiguration,
+}
+
+struct PeerServer {
+    name: String,
+    program: PathBuf,
+    args: Vec<String>,
+    language_id: String,
+    root: Option<PathBuf>,
+    configuration: LspConfiguration,
+    sender: Option<Sender<ClientCommand>>,
+    receiver: Option<Receiver<ClientEvent>>,
+    capabilities: ServerCapabilities,
+    progress: Vec<ProgressState>,
+    recovery_attempts: u8,
+    state: LspStatus,
+    status: String,
+    last_error: Option<String>,
+    last_server_log: Option<String>,
+    open_request: Option<ActiveDocumentRequest>,
+    active_diagnostics: Vec<Diagnostic>,
+    workspace_diagnostics: HashMap<(Option<PathBuf>, String), WorkspaceDiagnosticEntry>,
 }
 
 pub struct LspClient {
@@ -223,6 +245,10 @@ pub struct LspClient {
     recovery_attempts: u8,
     sender: Option<Sender<ClientCommand>>,
     receiver: Option<Receiver<ClientEvent>>,
+    peers: Vec<PeerServer>,
+    aggregate_capabilities: ServerCapabilities,
+    merged_diagnostics: Vec<Diagnostic>,
+    servers_dirty: bool,
     repaint_context: Option<eframe::egui::Context>,
     version: i32,
     document_versions: HashMap<String, i32>,

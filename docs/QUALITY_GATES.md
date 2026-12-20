@@ -12,8 +12,9 @@ dispatch:
 2. `cargo test --locked -- --test-threads=1`
 3. Short soak smoke: `NOVA_SOAK_SECONDS=8 NOVA_SOAK_ITERATIONS=1 cargo test --locked soak_ -- --ignored --nocapture --test-threads=1`
 4. `cargo audit` on the locked dependency graph
-5. SBOM/inventory validation, release build, startup benchmark, and the
-   ten-thousand-line and split-file typing benchmarks
+5. SBOM/inventory validation, release build, startup benchmark, the
+   ten-thousand-line and split-file typing benchmarks, and the Git operation
+   latency benchmark
 
 A release additionally runs the full test suite, produces signed artifacts and
 signed update manifests, verifies signatures, and requires all signing
@@ -81,6 +82,12 @@ are in [ACCESSIBILITY.md](ACCESSIBILITY.md). The release checklist is in
   `ten_thousand_line_typing_budget`, `split_file_typing_benchmark`,
   `large_file_typing_and_project_search`, and
   `hundred_mb_large_file_typing_budget`. See [BENCHMARKS.md](../BENCHMARKS.md).
+- **Git:** `git_operations_latency_benchmark` (ignored; run in CI's release
+  performance job) creates a disposable repository and measures published
+  median budgets: `git status` ≤ 400 ms, unstaged/staged `git diff` ≤ 400 ms
+  each, `git add` stage ≤ 250 ms, `git commit` ≤ 300 ms, 100-entry history
+  graph ≤ 400 ms, and a full edit → status → diff → stage → commit → history
+  cycle ≤ 1500 ms. Results are written to `dist/git-benchmark.txt`.
 - **Memory/leaks:** `ui_memory_profile_benchmark` and
   `idle_cpu_and_memory_leak_benchmark` inspect RSS/private bytes, handle
   counts, idle CPU, and tab-lifecycle batches. Soak tests sample memory after
