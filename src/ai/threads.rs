@@ -211,17 +211,8 @@ impl AiThreadStore {
             .and_then(|id| self.threads.iter().find(|thread| thread.id == id))
     }
 
-    pub fn active_mut(&mut self) -> Option<&mut AiThread> {
-        let id = self.active_id?;
-        self.threads.iter_mut().find(|thread| thread.id == id)
-    }
-
     pub fn thread(&self, id: u64) -> Option<&AiThread> {
         self.threads.iter().find(|thread| thread.id == id)
-    }
-
-    pub fn thread_mut(&mut self, id: u64) -> Option<&mut AiThread> {
-        self.threads.iter_mut().find(|thread| thread.id == id)
     }
 
     pub fn set_active(&mut self, id: u64) -> bool {
@@ -441,6 +432,7 @@ impl AiMemory {
     }
 }
 
+#[cfg(test)]
 pub fn load_memory_if_opted_in(root: &Path, opted_in: bool) -> Result<AiMemory, String> {
     if opted_in {
         AiMemory::load(root)
@@ -449,6 +441,7 @@ pub fn load_memory_if_opted_in(root: &Path, opted_in: bool) -> Result<AiMemory, 
     }
 }
 
+#[cfg(test)]
 pub fn save_memory_if_opted_in(root: &Path, opted_in: bool, memory: &AiMemory) -> Result<(), String> {
     if opted_in {
         memory.save(root)

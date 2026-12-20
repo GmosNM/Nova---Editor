@@ -1,10 +1,10 @@
 use crate::ai::safety::{
-    SecretScan, UNTRUSTED_END, injection_warnings, is_excluded_relative, is_within_workspace,
+    UNTRUSTED_END, injection_warnings, is_excluded_relative, is_within_workspace,
     redact_secrets, untrusted_block,
 };
 use crate::testing::{TestResult, TestStatus};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAX_ATTACHMENT_BYTES: usize = 256 * 1024;
 
@@ -59,13 +59,6 @@ impl ContextAttachment {
         format!("{}: {}", self.kind.label(), self.label)
     }
 
-    pub fn wrapped(&self) -> String {
-        untrusted_block(self.kind.tag(), &self.label, &self.content)
-    }
-
-    pub fn secret_scan(&self) -> SecretScan {
-        redact_secrets(&self.content)
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -129,6 +122,7 @@ impl ContextManager {
         build_context(&self.attachments, budget, redact)
     }
 
+    #[cfg(test)]
     pub fn redaction_preview(&self) -> RedactionPreview {
         redaction_preview(&self.attachments)
     }
@@ -207,6 +201,7 @@ pub fn build_context(
     bundle
 }
 
+#[cfg(test)]
 pub fn redaction_preview(attachments: &[ContextAttachment]) -> RedactionPreview {
     redaction_preview_for(attachments, true)
 }
@@ -455,6 +450,7 @@ pub fn attachment_for_folder(
     })
 }
 
+#[cfg(test)]
 pub fn attachment_for_symbol(
     path: &Path,
     relative: &str,
@@ -624,6 +620,7 @@ fn filter_git_diff_excluded(raw: &str, excluded_paths: &str) -> String {
     output
 }
 
+#[cfg(test)]
 pub fn attachment_for_git_diff(
     workspace: &Path,
     staged: bool,
@@ -767,6 +764,7 @@ pub fn attachment_for_test_failures(failures: &[&TestResult]) -> Option<ContextA
 mod tests {
     use super::*;
     use crate::testing::{FailureDetail, TestFramework};
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);

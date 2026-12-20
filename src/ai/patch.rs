@@ -161,6 +161,7 @@ impl FilePatchProposal {
         self.hunks.iter().filter(|hunk| hunk.accepted).count()
     }
 
+    #[cfg(test)]
     pub fn set_hunk_accepted(&mut self, index: usize, accepted: bool) -> bool {
         if let Some(hunk) = self.hunks.get_mut(index) {
             hunk.accepted = accepted;
@@ -229,6 +230,7 @@ impl FilePatchProposal {
         }
     }
 
+    #[cfg(test)]
     pub fn is_stale(&self) -> bool {
         self.stale_reason.is_some()
     }
@@ -487,10 +489,6 @@ impl AiApplyHistory {
         Err("No applied AI edit transaction to undo".into())
     }
 
-    pub fn latest(&self) -> Option<&ApplyTransaction> {
-        self.transactions.last().map(|(_, transaction)| transaction)
-    }
-
     pub fn latest_undoable(&self) -> Option<&ApplyTransaction> {
         self.transactions
             .iter()
@@ -499,6 +497,7 @@ impl AiApplyHistory {
             .map(|(_, transaction)| transaction)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.transactions.len()
     }
@@ -506,20 +505,6 @@ impl AiApplyHistory {
     pub fn clear(&mut self) {
         self.transactions.clear();
     }
-}
-
-pub fn file_changes_for_review(files: &[FilePatchProposal]) -> Vec<(String, bool, usize, usize)> {
-    files
-        .iter()
-        .map(|file| {
-            (
-                file.relative.clone(),
-                file.is_new_file(),
-                file.accepted_hunk_count(),
-                file.hunk_count(),
-            )
-        })
-        .collect()
 }
 
 #[cfg(test)]

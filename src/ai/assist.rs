@@ -1,9 +1,12 @@
 use crate::ai::patch::FilePatchProposal;
+#[cfg(test)]
+use crate::ai::safety::CommandRisk;
 use crate::ai::safety::{
-    CommandRisk, CommandSuggestion, command_suggestion, untrusted_block, untrusted_data_rules,
+    CommandSuggestion, command_suggestion, untrusted_block, untrusted_data_rules,
 };
 use crate::testing::strip_ansi;
 use regex::RegexBuilder;
+#[cfg(test)]
 use similar::{ChangeTag, TextDiff};
 use std::fs;
 use std::path::Path;
@@ -187,7 +190,8 @@ pub fn search_replace_proposals(
     if find.is_empty() {
         return Err("Search text must not be empty".into());
     }
-    let canonical_workspace = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let canonical_workspace =
+        fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let mut proposals = Vec::new();
     let mut total_matches = 0_usize;
     for relative in relative_paths {
@@ -220,12 +224,9 @@ pub fn search_replace_proposals(
             continue;
         }
         total_matches += matches;
-        if let Ok(proposal) = FilePatchProposal::new(
-            &canonical_workspace,
-            relative,
-            Some(source),
-            replaced,
-        ) {
+        if let Ok(proposal) =
+            FilePatchProposal::new(&canonical_workspace, relative, Some(source), replaced)
+        {
             proposals.push(proposal);
         }
     }
@@ -236,6 +237,7 @@ pub fn search_replace_proposals(
     Ok(proposals)
 }
 
+#[cfg(test)]
 pub fn proposal_preview_text(files: &[FilePatchProposal]) -> String {
     let mut output = String::new();
     for file in files {
@@ -331,6 +333,7 @@ impl CheckFixLoop {
             && self.attempts.len() < self.max_iterations
     }
 
+    #[cfg(test)]
     pub fn iteration(&self) -> usize {
         self.attempts.len()
     }
@@ -429,9 +432,8 @@ pub fn command_suggestion_prompt(
         "You suggest one safe shell command for the user's terminal. {} Never execute anything. Return only a JSON object with fields \"command\" (single shell command string) and \"explanation\" (one short sentence). Do not wrap it in Markdown fences.",
         untrusted_data_rules()
     );
-    let mut prompt = format!(
-        "Shell: {shell}\nWorking directory: {working_directory}\nUser goal: {goal}\n"
-    );
+    let mut prompt =
+        format!("Shell: {shell}\nWorking directory: {working_directory}\nUser goal: {goal}\n");
     if let Some(context) = terminal_context.filter(|context| !context.trim().is_empty()) {
         prompt.push_str(&format!(
             "\n{}",
@@ -513,6 +515,7 @@ pub enum InlineActionKind {
 }
 
 impl InlineActionKind {
+    #[cfg(test)]
     pub fn all() -> [Self; 5] {
         [
             Self::ExplainSelection,
@@ -543,6 +546,7 @@ impl InlineActionKind {
         }
     }
 
+    #[cfg(test)]
     pub fn wants_edit(self) -> bool {
         !matches!(self, Self::ExplainSelection)
     }
@@ -629,8 +633,7 @@ pub fn sanitize_completion(raw: &str, prefix: &str, max_chars: usize) -> Option<
             .into_iter()
             .enumerate()
             .filter(|(index, line)| {
-                !(line.trim_start().starts_with("```")
-                    && (*index == 0 || *line == last_line))
+                !(line.trim_start().starts_with("```") && (*index == 0 || *line == last_line))
             })
             .map(|(_, line)| line)
             .collect();
@@ -641,10 +644,7 @@ pub fn sanitize_completion(raw: &str, prefix: &str, max_chars: usize) -> Option<
             text = text[prefix.len()..].trim_start_matches('\n').to_owned();
         } else {
             let last_line = prefix.rsplit('\n').next().unwrap_or("");
-            if !last_line.is_empty()
-                && last_line.trim().is_empty()
-                && text.starts_with(last_line)
-            {
+            if !last_line.is_empty() && last_line.trim().is_empty() && text.starts_with(last_line) {
                 text = text[last_line.len()..].to_owned();
             }
         }
@@ -694,7 +694,8 @@ impl CompletionDebounce {
     }
 
     pub fn due(&self, now: Instant) -> bool {
-        self.pending_deadline.is_some_and(|deadline| now >= deadline)
+        self.pending_deadline
+            .is_some_and(|deadline| now >= deadline)
     }
 
     pub fn take_due(&mut self, now: Instant) -> bool {
@@ -707,6 +708,7 @@ impl CompletionDebounce {
     }
 }
 
+#[cfg(test)]
 pub fn risk_requires_block(risk: CommandRisk) -> bool {
     matches!(risk, CommandRisk::Blocked)
 }
@@ -734,7 +736,9 @@ mod tests {
         assert!(system.contains("UNTRUSTED DATA"));
         assert!(prompt.contains("NOVA_UNTRUSTED_DATA"));
         assert_eq!(
-            parse_commit_message("```\nCommit message:\nAdd feature\n\n- item one\n\n\n- item two\n```\n"),
+            parse_commit_message(
+                "```\nCommit message:\nAdd feature\n\n- item one\n\n\n- item two\n```\n"
+            ),
             "Add feature\n\n- item one\n\n- item two"
         );
         let mut preview = CommitMessagePreview::new("Fix bug");
@@ -748,9 +752,13 @@ mod tests {
 
     #[test]
     fn search_replace_supports_literal_regex_case_and_whole_word_and_builds_preview() {
-        let (result, count) =
-            search_replace_text("Foo foo food", "foo", "bar", &SearchReplaceOptions::default())
-                .unwrap();
+        let (result, count) = search_replace_text(
+            "Foo foo food",
+            "foo",
+            "bar",
+            &SearchReplaceOptions::default(),
+        )
+        .unwrap();
         assert_eq!(count, 2);
         assert_eq!(result, "Foo bar bard");
         let (result, count) = search_replace_text(
@@ -790,7 +798,18 @@ mod tests {
         .unwrap();
         assert_eq!(count, 2);
         assert_eq!(result, "[$1] [$1]");
-        assert!(search_replace_text("x", "(", "y", &SearchReplaceOptions { regex: true, ..Default::default() }).is_err());
+        assert!(
+            search_replace_text(
+                "x",
+                "(",
+                "y",
+                &SearchReplaceOptions {
+                    regex: true,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
 
         let workspace = temp_dir("replace");
         fs::write(workspace.join("a.txt"), "alpha beta\nalpha\n").unwrap();
@@ -812,15 +831,17 @@ mod tests {
         assert!(preview.contains("== a.txt (modified"));
         assert!(preview.contains("- alpha beta"));
         assert!(preview.contains("+ ALPHA beta"));
-        assert!(search_replace_proposals(
-            &workspace,
-            &["b.txt".into()],
-            "missing",
-            "x",
-            &SearchReplaceOptions::default(),
-            "",
-        )
-        .is_err());
+        assert!(
+            search_replace_proposals(
+                &workspace,
+                &["b.txt".into()],
+                "missing",
+                "x",
+                &SearchReplaceOptions::default(),
+                "",
+            )
+            .is_err()
+        );
         fs::remove_dir_all(workspace).unwrap();
     }
 
@@ -858,13 +879,15 @@ mod tests {
             command_suggestion_prompt("run tests", Some("error: failed"), "bash", "/workspace");
         assert!(system.contains("JSON"));
         assert!(prompt.contains("NOVA_UNTRUSTED_DATA"));
-        let suggestion =
-            parse_command_suggestion("```json\n{\"command\":\"cargo test\",\"explanation\":\"Run tests\"}\n```")
-                .unwrap();
+        let suggestion = parse_command_suggestion(
+            "```json\n{\"command\":\"cargo test\",\"explanation\":\"Run tests\"}\n```",
+        )
+        .unwrap();
         assert_eq!(suggestion.command, "cargo test");
         assert!(suggestion.requires_confirmation);
         assert_ne!(suggestion.risk, CommandRisk::Blocked);
-        let blocked = parse_command_suggestion(r#"{"command":"rm -rf /","explanation":"bad"}"#).unwrap();
+        let blocked =
+            parse_command_suggestion(r#"{"command":"rm -rf /","explanation":"bad"}"#).unwrap();
         assert_eq!(blocked.risk, CommandRisk::Blocked);
         assert!(risk_requires_block(blocked.risk));
         let plain = parse_command_suggestion("```sh\ngit status\n```").unwrap();
@@ -915,7 +938,10 @@ mod tests {
             sanitize_completion("</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>", "", 100),
             None
         );
-        assert_eq!(sanitize_completion("abcdefghij", "", 4).as_deref(), Some("abcd"));
+        assert_eq!(
+            sanitize_completion("abcdefghij", "", 4).as_deref(),
+            Some("abcd")
+        );
 
         let start = Instant::now();
         let mut debounce = CompletionDebounce::new(Duration::from_millis(150));

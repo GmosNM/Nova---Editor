@@ -1,5 +1,5 @@
 use crate::ai::safety::{UNTRUSTED_END, is_excluded_relative, untrusted_block};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,26 +42,6 @@ pub enum IndexStatus {
     Error(String),
 }
 
-impl IndexStatus {
-    pub fn label(&self) -> String {
-        match self {
-            Self::Idle => "AI index: not built".into(),
-            Self::Indexing => "AI index: indexing…".into(),
-            Self::Ready(stats) => {
-                if stats.truncated {
-                    format!(
-                        "AI index: {} files (truncated, {} skipped)",
-                        stats.files_indexed, stats.files_skipped
-                    )
-                } else {
-                    format!("AI index: {} files", stats.files_indexed)
-                }
-            }
-            Self::Error(error) => format!("AI index: error ({error})"),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct IndexedDocument {
     pub path: PathBuf,
@@ -74,7 +54,6 @@ pub struct IndexedDocument {
 
 #[derive(Clone, Debug)]
 pub struct AiIndex {
-    root: PathBuf,
     documents: Vec<IndexedDocument>,
     document_frequencies: HashMap<String, usize>,
     average_length: f32,
@@ -299,16 +278,11 @@ impl AiIndex {
             total_tokens as f32 / documents.len() as f32
         };
         Ok(Self {
-            root,
             documents,
             document_frequencies,
             average_length,
             stats,
         })
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     pub fn stats(&self) -> &IndexStats {
@@ -383,14 +357,6 @@ impl AiIndex {
         hits
     }
 
-    pub fn path_for_relative(&self, relative: &str) -> Option<&Path> {
-        let key = relative.replace('\\', "/");
-        self.documents
-            .iter()
-            .find(|document| document.relative == key)
-            .map(|document| document.path.as_path())
-    }
-
     pub fn context_for_query(&self, query: &str, budget: usize) -> (String, Vec<RetrievalHit>) {
         if budget == 0 {
             return (String::new(), Vec::new());
@@ -430,12 +396,6 @@ impl AiIndex {
         (context, included)
     }
 
-    pub fn index_files(&self) -> HashSet<PathBuf> {
-        self.documents
-            .iter()
-            .map(|document| document.path.clone())
-            .collect()
-    }
 }
 
 fn best_snippet(content: &str, query_tokens: &[String]) -> String {
