@@ -1811,6 +1811,49 @@ fn extension_language_configuration_grammar_menus_and_status_are_wired() {
 }
 
 #[test]
+fn marketplace_search_focuses_query_and_blocks_editor_typing() {
+    let directory = temp_dir("marketplace-focus");
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.mode = Mode::Insert;
+    editor.lines = vec!["draft".to_owned()];
+    editor.col = 5;
+    editor.open_extension_manager(Some(0));
+
+    let ctx = egui::Context::default();
+    let run = |editor: &mut EditorApp, events: Vec<Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                editor.show_editor(ui, &ctx);
+                editor.show_extensions_window(&ctx);
+            },
+        );
+        output.textures_delta.clear();
+    };
+
+    run(&mut editor, Vec::new());
+    run(&mut editor, Vec::new());
+    let editor_focus = editor.editor_widget_id.expect("editor widget id");
+    let focused = ctx.memory(|memory| memory.focused());
+    assert!(focused.is_some());
+    assert_ne!(focused, Some(editor_focus));
+
+    run(&mut editor, vec![Event::Text("d".to_owned())]);
+    assert_eq!(editor.extensions_ui.query, "d");
+    assert_eq!(editor.lines, ["draft"]);
+
+    editor.extensions_ui.open = false;
+    run(&mut editor, Vec::new());
+    run(&mut editor, vec![Event::Text("x".to_owned())]);
+    assert_eq!(editor.lines, ["draftx"]);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
 fn marketplace_prettier_commands_and_format_document_work_in_editor() {
     if std::process::Command::new("node")
         .arg("--version")

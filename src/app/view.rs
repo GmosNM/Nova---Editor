@@ -250,6 +250,8 @@ impl EditorApp {
             && !self.commands.open
             && !self.git_panel.open
             && !self.git_push_confirmation_open()
+            && !self.extensions_ui.open
+            && self.extensions_ui.review.is_none()
             && !shortcut_pressed(ctx, &self.config.keys.command_palette)
             && !shortcut_pressed(ctx, &self.config.keys.project_run)
             && !shortcut_pressed(ctx, &self.config.keys.project_test)
@@ -529,6 +531,8 @@ impl EditorApp {
             || self.goto_open
             || self.open_folder_open
             || self.settings_open
+            || self.extensions_ui.open
+            || self.extensions_ui.review.is_some()
             || self.recent_open
             || self.diagnostics_open
             || self.quick_fixes_open

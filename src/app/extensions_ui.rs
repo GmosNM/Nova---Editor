@@ -27,6 +27,7 @@ pub(super) struct ExtensionsUiState {
     pub open: bool,
     pub tab: usize,
     pub query: String,
+    pub focus_search: bool,
     pub scan: Option<MarketplaceScan>,
     pub scan_revision: u64,
     pub review: Option<PackageReview>,
@@ -71,6 +72,9 @@ impl EditorApp {
         self.extensions_ui.open = true;
         if let Some(tab) = tab {
             self.extensions_ui.tab = tab.min(3);
+        }
+        if self.extensions_ui.tab == 0 {
+            self.extensions_ui.focus_search = true;
         }
         self.refresh_extensions_scan();
     }
@@ -757,6 +761,9 @@ impl EditorApp {
                     .clicked()
                 {
                     self.extensions_ui.tab = index;
+                    if index == 0 {
+                        self.extensions_ui.focus_search = true;
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -806,7 +813,14 @@ impl EditorApp {
         let mut start_search = false;
         ui.horizontal(|ui| {
             ui.label("Search");
-            let edit = ui.text_edit_singleline(&mut self.extensions_ui.query);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.extensions_ui.query)
+                    .id(egui::Id::unique("extensions_marketplace_search")),
+            );
+            if self.extensions_ui.focus_search {
+                edit.request_focus();
+                self.extensions_ui.focus_search = false;
+            }
             let enter = edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             let button_label = if remote_downloading.is_some() {
                 "Downloading..."
@@ -1106,6 +1120,7 @@ impl EditorApp {
         if start_search {
             let query = self.extensions_ui.query.clone();
             self.start_remote_search(&ctx, query, 1, false);
+            self.extensions_ui.focus_search = true;
         }
         if load_more_request {
             let query = self.extensions_ui.remote_query.clone();
