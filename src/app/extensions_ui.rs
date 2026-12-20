@@ -2,9 +2,25 @@ use super::*;
 use crate::extensions::manifest::{
     ConfigPropertySchema, ExtensionManifest, LanguageContribution, PackageFormat, StatusAlignment,
 };
+use crate::extensions::marketplace::{RemoteExtension, RemoteSearchResult};
 use crate::extensions::registry::{MarketplaceScan, PackageReview};
 use crate::extensions::{LintDiagnostic, extension_templates};
 use std::collections::BTreeMap;
+
+const REMOTE_PAGE_SIZE: u32 = 24;
+
+pub(super) enum RemoteJobMessage {
+    Search {
+        page: u32,
+        result: Result<RemoteSearchResult, String>,
+    },
+    Download {
+        extension_id: String,
+        display_name: String,
+        version: String,
+        result: Result<PathBuf, String>,
+    },
+}
 
 #[derive(Default)]
 pub(super) struct ExtensionsUiState {
@@ -20,6 +36,15 @@ pub(super) struct ExtensionsUiState {
     pub config_drafts: BTreeMap<(String, String), String>,
     pub config_errors: BTreeMap<(String, String), String>,
     pub template_extension: Option<String>,
+    pub remote_results: Vec<RemoteExtension>,
+    pub remote_total: u64,
+    pub remote_page: u32,
+    pub remote_query: String,
+    pub remote_has_more: bool,
+    pub remote_error: Option<String>,
+    pub remote_job: Option<Receiver<RemoteJobMessage>>,
+    pub remote_downloading: Option<String>,
+    pub remote_staging: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -73,11 +98,201 @@ impl EditorApp {
             }
             ctx.request_repaint_after(Duration::from_millis(750));
         }
+        if self.extensions_ui.remote_job.is_some() {
+            let outcome = self
+                .extensions_ui
+                .remote_job
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(message) => Some(Ok(message)),
+                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                        "VS Marketplace background task stopped unexpectedly".to_string(),
+                    )),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+            match outcome {
+                Some(Ok(message)) => {
+                    self.extensions_ui.remote_job = None;
+                    self.handle_remote_job_message(message);
+                }
+                Some(Err(error)) => {
+                    self.extensions_ui.remote_job = None;
+                    self.extensions_ui.remote_downloading = None;
+                    self.extensions_ui.remote_error = Some(error.clone());
+                    self.status = format!("VS Marketplace task failed: {error}");
+                }
+                None => ctx.request_repaint_after(Duration::from_millis(80)),
+            }
+        }
         if self.extensions_ui.open {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if self.extension_revision_seen != self.extensions.revision {
             self.on_extensions_changed();
+        }
+    }
+
+    fn cleanup_remote_staging(&mut self) {
+        if let Some(staging) = self.extensions_ui.remote_staging.take() {
+            let _ = fs::remove_dir_all(staging);
+        }
+    }
+
+    fn start_remote_search(
+        &mut self,
+        ctx: &egui::Context,
+        query: String,
+        page: u32,
+        append: bool,
+    ) {
+        if self.extensions_ui.remote_job.is_some() {
+            return;
+        }
+        let query = query.trim().to_string();
+        let thread_query = query.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = crate::extensions::marketplace::search(
+                &thread_query,
+                page,
+                REMOTE_PAGE_SIZE,
+            );
+            let _ = sender.send(RemoteJobMessage::Search { page, result });
+        });
+        self.extensions_ui.remote_job = Some(receiver);
+        self.extensions_ui.remote_downloading = None;
+        self.extensions_ui.remote_error = None;
+        if !append {
+            self.extensions_ui.remote_query = query.clone();
+            self.extensions_ui.remote_results.clear();
+            self.extensions_ui.remote_total = 0;
+            self.extensions_ui.remote_page = 0;
+            self.extensions_ui.remote_has_more = false;
+        }
+        self.status = if append {
+            "Loading more VS Marketplace extensions...".to_string()
+        } else if query.is_empty() {
+            "Loading popular VS Marketplace extensions...".to_string()
+        } else {
+            format!("Searching VS Marketplace for \"{query}\"...")
+        };
+        ctx.request_repaint();
+    }
+
+    fn start_remote_download(&mut self, ctx: &egui::Context, entry: RemoteExtension) {
+        if self.extensions_ui.remote_job.is_some() {
+            return;
+        }
+        if self.extensions_ui.review.is_some() {
+            self.extensions_ui.remote_error =
+                Some("Close the current extension review before downloading another package.".to_string());
+            return;
+        }
+        self.cleanup_remote_staging();
+        let root = self.extensions.registry().root().to_path_buf();
+        let extension_id = entry.id.clone();
+        let display_name = entry.display_name.clone();
+        let version = entry.version.clone();
+        let thread_entry = entry.clone();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result =
+                crate::extensions::marketplace::download_and_extract(&thread_entry, &root);
+            let _ = sender.send(RemoteJobMessage::Download {
+                extension_id,
+                display_name,
+                version,
+                result,
+            });
+        });
+        self.extensions_ui.remote_job = Some(receiver);
+        self.extensions_ui.remote_downloading = Some(entry.id.clone());
+        self.extensions_ui.remote_error = None;
+        self.status = format!(
+            "Downloading {} v{} from VS Marketplace...",
+            entry.display_name, entry.version
+        );
+        ctx.request_repaint();
+    }
+
+    fn handle_remote_job_message(&mut self, message: RemoteJobMessage) {
+        match message {
+            RemoteJobMessage::Search { page, result } => match result {
+                Ok(result) => {
+                    let page_nonempty = !result.entries.is_empty();
+                    if page <= 1 {
+                        self.extensions_ui.remote_results = result.entries;
+                    } else {
+                        for entry in result.entries {
+                            if !self
+                                .extensions_ui
+                                .remote_results
+                                .iter()
+                                .any(|existing| existing.id == entry.id)
+                            {
+                                self.extensions_ui.remote_results.push(entry);
+                            }
+                        }
+                    }
+                    let total = result
+                        .total
+                        .max(self.extensions_ui.remote_results.len() as u64);
+                    self.extensions_ui.remote_total = total;
+                    self.extensions_ui.remote_page = page;
+                    self.extensions_ui.remote_has_more = page_nonempty
+                        && u64::from(page.saturating_mul(REMOTE_PAGE_SIZE)) < total;
+                    self.extensions_ui.remote_error = None;
+                    let count = self.extensions_ui.remote_results.len();
+                    self.status = if count == 0 {
+                        "VS Marketplace search returned no compatible packages.".to_string()
+                    } else {
+                        format!(
+                            "VS Marketplace: {count} extension(s) shown ({} total)",
+                            self.extensions_ui.remote_total
+                        )
+                    };
+                }
+                Err(error) => {
+                    self.extensions_ui.remote_error = Some(error.clone());
+                    self.status = format!("VS Marketplace search failed: {error}");
+                }
+            },
+            RemoteJobMessage::Download {
+                extension_id,
+                display_name,
+                version,
+                result,
+            } => {
+                self.extensions_ui.remote_downloading = None;
+                match result {
+                    Ok(path) => match self.extensions.registry().review_package(&path) {
+                        Ok(review) => {
+                            self.extensions_ui.review = Some(review);
+                            self.extensions_ui.trust_signer = false;
+                            self.extensions_ui.remote_staging = Some(path);
+                            self.extensions_ui.remote_error = None;
+                            self.status = format!(
+                                "Downloaded {display_name} v{version} from VS Marketplace. Review before installing."
+                            );
+                        }
+                        Err(error) => {
+                            let _ = fs::remove_dir_all(&path);
+                            let message = format!("Downloaded package could not be reviewed: {error}");
+                            self.extensions_ui.remote_error = Some(message.clone());
+                            self.status = format!("Extension import failed: {error}");
+                        }
+                    },
+                    Err(error) => {
+                        let message = if error.contains(&extension_id) {
+                            error
+                        } else {
+                            format!("{extension_id}: {error}")
+                        };
+                        self.extensions_ui.remote_error = Some(message.clone());
+                        self.status = format!("VS Marketplace download failed: {message}");
+                    }
+                }
+            }
         }
     }
 
@@ -585,10 +800,31 @@ impl EditorApp {
     }
 
     fn show_marketplace_tab(&mut self, ui: &mut egui::Ui) {
+        let job_active = self.extensions_ui.remote_job.is_some();
+        let remote_downloading = self.extensions_ui.remote_downloading.clone();
         let registry_root = self.extensions.registry().root().to_path_buf();
+        let mut start_search = false;
         ui.horizontal(|ui| {
             ui.label("Search");
-            ui.text_edit_singleline(&mut self.extensions_ui.query);
+            let edit = ui.text_edit_singleline(&mut self.extensions_ui.query);
+            let enter = edit.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            let button_label = if remote_downloading.is_some() {
+                "Downloading..."
+            } else if job_active {
+                "Searching..."
+            } else {
+                "Search VS Marketplace"
+            };
+            let button = ui.add_enabled(!job_active, egui::Button::new(button_label));
+            if button
+                .on_hover_text(
+                    "Search the public Visual Studio Marketplace. Leave the search box empty to list popular extensions.",
+                )
+                .clicked()
+                || (enter && !job_active)
+            {
+                start_search = true;
+            }
             ui.label(
                 RichText::new(format!("Registry: {}", registry_root.display()))
                     .color(self.palette.muted),
@@ -596,8 +832,15 @@ impl EditorApp {
         });
         let query = self.extensions_ui.query.trim().to_ascii_lowercase();
         let scan = self.extensions_ui.scan.clone();
+        let remote_entries = self.extensions_ui.remote_results.clone();
+        let remote_error = self.extensions_ui.remote_error.clone();
+        let remote_query = self.extensions_ui.remote_query.clone();
+        let remote_total = self.extensions_ui.remote_total;
+        let remote_has_more = self.extensions_ui.remote_has_more;
         let mut review_request: Option<PackageReview> = None;
         let mut install_request: Option<(PathBuf, bool)> = None;
+        let mut remote_download_request: Option<RemoteExtension> = None;
+        let mut load_more_request = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
             if let Some(scan) = &scan {
                 for error in &scan.errors {
@@ -711,7 +954,164 @@ impl EditorApp {
                     );
                 }
             }
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("VS Marketplace").strong().size(14.0));
+                if job_active && remote_downloading.is_none() {
+                    ui.label(RichText::new("Searching...").color(self.palette.accent));
+                } else if remote_total > 0 {
+                    ui.label(
+                        RichText::new(format!("{remote_total} results")).color(self.palette.muted),
+                    );
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Remote catalog: downloads VSIX packages on demand from Visual Studio Marketplace. Nova imports declarative contributions and sandboxed WASM/Nova opt-ins only; JavaScript entry points are never executed.",
+                )
+                .size(11.0)
+                .color(self.palette.muted),
+            );
+            if let Some(error) = &remote_error {
+                ui.label(RichText::new(error).color(self.palette.error));
+            }
+            if let Some(downloading) = &remote_downloading {
+                ui.label(
+                    RichText::new(format!("Downloading {downloading} from VS Marketplace..."))
+                        .size(11.0)
+                        .color(self.palette.accent),
+                );
+            }
+            if remote_entries.is_empty() {
+                if job_active {
+                    ui.label(
+                        RichText::new("Loading VS Marketplace catalog...")
+                            .color(self.palette.muted),
+                    );
+                } else if !remote_query.is_empty() && remote_error.is_none() {
+                    ui.label(
+                        RichText::new(format!(
+                            "No VS Marketplace results for \"{remote_query}\"."
+                        ))
+                        .color(self.palette.muted),
+                    );
+                } else if remote_error.is_none() {
+                    ui.label(
+                        RichText::new(
+                            "Search VS Marketplace, or leave the search box empty to browse popular extensions.",
+                        )
+                        .color(self.palette.muted),
+                    );
+                }
+            }
+            for entry in &remote_entries {
+                let installed = self.extensions.registry().get(&entry.id);
+                let update_available = installed.is_some_and(|extension| {
+                    crate::extensions::manifest::version_is_newer(
+                        &entry.version,
+                        extension.version(),
+                    )
+                });
+                egui::Frame::NONE
+                    .fill(self.palette.surface)
+                    .stroke(Stroke::new(1.0, self.palette.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} v{}",
+                                    entry.display_name, entry.version
+                                ))
+                                .strong(),
+                            );
+                            ui.label(
+                                RichText::new(format!("by {}", entry.publisher_display))
+                                    .color(self.palette.muted),
+                            );
+                            if entry.verified {
+                                ui.label(RichText::new("Verified").color(self.palette.accent));
+                            }
+                            if update_available {
+                                ui.label(
+                                    RichText::new("Update available").color(self.palette.warning),
+                                );
+                            } else if installed.is_some() {
+                                ui.label(RichText::new("Installed").color(self.palette.insert));
+                            }
+                        });
+                        if !entry.description.is_empty() {
+                            ui.label(RichText::new(&entry.description).size(12.0));
+                        }
+                        let mut metadata = Vec::new();
+                        if entry.installs > 0 {
+                            metadata.push(format!(
+                                "{} installs",
+                                format_marketplace_count(entry.installs)
+                            ));
+                        }
+                        if entry.rating_count > 0 {
+                            metadata.push(format!(
+                                "{:.1} rating ({})",
+                                entry.rating,
+                                format_marketplace_count(entry.rating_count)
+                            ));
+                        }
+                        metadata.push("VSIX · declarative/WASM only".to_string());
+                        ui.label(
+                            RichText::new(metadata.join(" · "))
+                                .size(11.0)
+                                .color(self.palette.muted),
+                        );
+                        ui.horizontal(|ui| {
+                            let is_downloading =
+                                remote_downloading.as_deref() == Some(entry.id.as_str());
+                            let label = if is_downloading {
+                                "Downloading..."
+                            } else if update_available {
+                                "Download update & Review"
+                            } else {
+                                "Download & Review"
+                            };
+                            let response =
+                                ui.add_enabled(!job_active, egui::Button::new(label));
+                            if response.clicked() {
+                                remote_download_request = Some(entry.clone());
+                            }
+                            if let Some(extension) = installed {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Installed v{}",
+                                        extension.version()
+                                    ))
+                                    .size(11.0)
+                                    .color(self.palette.insert),
+                                );
+                            }
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            if remote_has_more && !job_active {
+                if ui.button("Load more results").clicked() {
+                    load_more_request = true;
+                }
+            }
         });
+        let ctx = ui.ctx().clone();
+        if start_search {
+            let query = self.extensions_ui.query.clone();
+            self.start_remote_search(&ctx, query, 1, false);
+        }
+        if load_more_request {
+            let query = self.extensions_ui.remote_query.clone();
+            let page = self.extensions_ui.remote_page.saturating_add(1);
+            self.start_remote_search(&ctx, query, page, true);
+        }
         if let Some(review) = review_request {
             self.extensions_ui.review = Some(review);
             self.extensions_ui.trust_signer = false;
@@ -728,12 +1128,16 @@ impl EditorApp {
             }
             self.refresh_extensions_scan();
         }
+        if let Some(entry) = remote_download_request {
+            self.start_remote_download(&ctx, entry);
+        }
     }
 
     fn show_extension_review_window(&mut self, ctx: &egui::Context) {
         let Some(review) = self.extensions_ui.review.clone() else {
             return;
         };
+        let remote_review = self.extensions_ui.remote_staging.is_some();
         let mut review_open = self.extensions_ui.review.is_some();
         let mut install = false;
         let mut close = false;
@@ -755,6 +1159,15 @@ impl EditorApp {
                     .show(ui, |ui| {
                         ui.label(RichText::new(crate::extensions::package_summary(&review)).strong());
                         ui.label(review.path.display().to_string());
+                        if remote_review {
+                            ui.label(
+                                RichText::new(
+                                    "Downloaded from VS Marketplace. Only declarative contributions and explicit Nova/WASM hooks are imported; JavaScript entry points are not executed.",
+                                )
+                                .size(11.0)
+                                .color(self.palette.accent),
+                            );
+                        }
                         ui.add_space(4.0);
                         ui.label(RichText::new("Signature").strong());
                         ui.label(review.signature.label());
@@ -891,11 +1304,17 @@ impl EditorApp {
                     self.status = format!("Extension install failed: {error}");
                 }
             }
+            if remote_review {
+                self.cleanup_remote_staging();
+            }
             self.extensions_ui.review = None;
             self.refresh_extensions_scan();
             return;
         }
         if close || !review_open {
+            if remote_review {
+                self.cleanup_remote_staging();
+            }
             self.extensions_ui.review = None;
         }
     }
@@ -1334,6 +1753,18 @@ fn show_palette_preview(ui: &mut egui::Ui, palette: &Palette) {
             );
         }
     });
+}
+
+fn format_marketplace_count(value: u64) -> String {
+    if value >= 1_000_000_000 {
+        format!("{:.1}B", value as f64 / 1_000_000_000.0)
+    } else if value >= 1_000_000 {
+        format!("{:.1}M", value as f64 / 1_000_000.0)
+    } else if value >= 1_000 {
+        format!("{:.1}K", value as f64 / 1_000.0)
+    } else {
+        value.to_string()
+    }
 }
 
 fn lint_to_diagnostic(item: &LintDiagnostic) -> Diagnostic {

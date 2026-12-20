@@ -6,7 +6,9 @@ version = 4
 name = "Nova"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "eframe",
+ "flate2",
  "ignore",
  "regex",
  "ring",

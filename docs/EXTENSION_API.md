@@ -196,6 +196,16 @@ Per-language overrides keyed by file extension (for example `py`, `rs`, `md`) or
 
 Formatter routing at document format, selection format, and format-on-save: `none` disables formatting, `lsp` uses the active language server, `extension` uses a contributed extension formatter hook, and extension ids target a specific extension formatter. Diagnostics off suppresses LSP and extension diagnostics for matching files.
 
+## Remote VS Marketplace catalog
+
+The Marketplace tab also searches the public Visual Studio Marketplace on demand:
+
+- Search queries use the Marketplace `extensionquery` API (`https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery`) through `curl` with HTTPS-only transport, a 20 s timeout, and an 8 MiB response cap. Leaving the search box empty lists popular extensions; results show display name, publisher, verified status, installs, rating, version, and installed/update state, with "Load more results" pagination.
+- Selecting "Download & Review" downloads the selected stable VSIX (prerelease versions are used only when no stable VSIX exists) into `<Nova data dir>/extensions/downloads` on a background thread. Downloads are restricted to `marketplace.visualstudio.com`, `*.gallerycdn.vsassets.io`, and `*.gallery.vsassets.io`, capped at 128 MiB, and verified against the Marketplace `VsixSha256` property when present.
+- VSIX archives are extracted by Nova's bounded ZIP reader (stored and deflated entries only). It verifies CRC32, rejects encrypted entries, ZIP64, symlinks, duplicate files, traversal/absolute/Windows-reserved paths, and enforces 4096 files, 64 MiB per file, and 128 MiB total extracted limits. `extension/` prefixes are stripped and `node_modules`/`.git`/`target` are skipped.
+- Downloaded packages pass through the same review window, capability/signature policy, and registry installer as local packages. Only declarative contributions and explicit Nova/WASM opt-ins are activated; VS Code JavaScript entry points are never executed and are reported as import warnings. Staging directories are removed when the review is closed, installed, cancelled, or fails.
+- Remote downloads require outbound HTTPS access and `curl` on `PATH`. The catalog does not preinstall or vendor Marketplace extensions, so Nova's startup time and runtime cost stay tied to the extensions the user chooses to download.
+
 ## First-party tests and compatibility gates
 
-The test suite covers API contract validation (version acceptance/rejection, manifest schema, camelCase fields), sandbox permission enforcement (filesystem capability, traversal/escape rejection, write confinement, network allowlist/capability, memory/fuel limits, trapped/crashing extensions), signature tampering/trust policy, registry install/update/disable/uninstall/dev reload, VS Code declarative import and theme/icon validation, and settings validation for customizations and language overrides.
+The test suite covers API contract validation (version acceptance/rejection, manifest schema, camelCase fields), sandbox permission enforcement (filesystem capability, traversal/escape rejection, write confinement, network allowlist/capability, memory/fuel limits, trapped/crashing extensions), signature tampering/trust policy, registry install/update/disable/uninstall/dev reload, VS Code declarative import and theme/icon validation, remote Marketplace request/response parsing and URL allowlist, VSIX extraction security/limits and end-to-end review/install, and settings validation for customizations and language overrides.

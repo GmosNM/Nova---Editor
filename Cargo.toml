@@ -18,3 +18,5 @@ regex = "1"
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "wat", "validate", "auto-dispatch"] }
 ring = "0.17"
 sha2 = "0.11"
+flate2 = "1.1"
+crc32fast = "1.5"

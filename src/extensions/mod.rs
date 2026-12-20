@@ -2,6 +2,7 @@ pub mod dev;
 pub mod external;
 pub mod grammar;
 pub mod manifest;
+pub mod marketplace;
 pub mod registry;
 pub mod sandbox;
 pub mod signature;
