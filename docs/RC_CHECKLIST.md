@@ -15,13 +15,14 @@ machine/VM details, issue/soak log, or sign-off owner). Items marked
 | Workspace migration | Locally complete | `.nova-workspace` v1: unversioned v0 load normalization, future-version rejection, save/load tests in `src/app/workspace_tests.rs`; docs updated. |
 | Extension API migration | Locally complete | API v1 contract, legacy explicit apiVersion 0 migration, snake_case/camelCase alias normalization, legacy VS Code package import, legacy registry state defaults; tests in `src/extensions/manifest.rs` and `registry.rs`; docs updated. |
 | Documentation refresh | Locally complete | `docs/USER_GUIDE.md`, `TUTORIALS.md`, `TROUBLESHOOTING.md`, `FAQ.md`, `ARCHITECTURE.md`, `MIGRATIONS.md`, `RELEASE_NOTES.md`, `CONTRIBUTING.md`, refreshed `SECURITY.md` and cross-links. |
-| Tagged build with signing secrets | **External** | Requires `WINDOWS_CERT_PFX_BASE64`, `WINDOWS_CERT_PASSWORD`, `NOVA_UPDATE_SIGNING_KEY`, and `NOVA_UPDATE_MANIFEST_URL`; run release workflow for `1.0.0-rc`/`1.0.0` and record run URL/artifacts/checksums. `NOVA_UNINSTALL_FEEDBACK_URL` is also needed for live uninstall-feedback issue creation (deploy `services/uninstall-feedback/`). |
-| Clean-machine install/upgrade/uninstall | **External** | Run matrix below on clean Windows VMs and record results. |
-| Updater rollback test | **External** | Stage a deliberately failing build in a controlled VM and record staged health check/rollback evidence. |
-| Community beta/rc soak and triage | **External** | Publish beta/rc, collect telemetry-free crash/issue reports via templates, triage to zero open severity-1 data-loss/security/crash issues. |
-| Final performance sign-off | **External/manual** | Review CI startup/typing benchmark artifacts on reference hardware; record warm/cold, typing, memory soak results. |
-| Final accessibility sign-off | **External/manual** | Complete Narrator/NVDA and keyboard checklist in [ACCESSIBILITY.md](ACCESSIBILITY.md) on release build; record issues/limitations. |
-| Final security sign-off | **External/manual** | Confirm `cargo audit` green, SBOM/checksums/signatures verified, THREAT_MODEL/SECURITY current, secure defaults reviewed, no open severity-1 security issue. |
+| CI on current candidate | PASS | Push CI run [`50678101613`](https://github.com/GmosNM/Nova---Editor/actions/runs/50678101613) on `2a922a9`: Tests and soak smoke, Dependency audit, and Startup/typing/SBOM validation all succeeded. |
+| Tagged build with signing secrets | **External** | Unsigned prerelease `v1.0.0-rc.2` published from `2a922a9` ([release](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.2)) with `NovaSetup.exe`, standalone exe, portable ZIP, SBOM/inventory, `SHA256SUMS.txt`, and notes. Signed `Release` run [`50678340823`](https://github.com/GmosNM/Nova---Editor/actions/runs/50678340823) failed at `Prepare signing material` because `WINDOWS_CERT_PFX_BASE64`, `WINDOWS_CERT_PASSWORD`, and `NOVA_UPDATE_SIGNING_KEY` are unset; run the signed workflow for `1.0.0-rc.2`/`1.0.0` and record run URL/artifacts/checksums after secrets are configured. `NOVA_UNINSTALL_FEEDBACK_URL` is also needed for live uninstall-feedback issue creation (deploy `services/uninstall-feedback/`). |
+| Clean-machine install/upgrade/uninstall | **External** | Pending clean Windows 10/11 VM matrix below; no clean-VM results are claimed in this pass. Automated tests cover portable marker, CLI, shell registration, and setup/uninstall logic. |
+| Updater rollback test | **External** | Automated health-cycle/rollback tests pass; controlled VM reproducer/log evidence for a deliberately failing candidate is still pending. |
+| Community beta/rc soak and triage | **External** | Unsigned `v1.0.0-rc.2` prerelease published; signed prerelease, announcement, community soak window, and triage evidence remain pending. GitHub issues/PRs open: 0 at check time (2026-12-21). |
+| Final performance sign-off | CI/local evidence recorded; long soak/sign-off pending | CI performance job passed on `2a922a9`: startup cold median 344.0 ms / warm 136.2 ms (budgets 3000/1000 ms), 10k typing 0.41 ms, split 1.5 ms; local rerun cold 264.9 ms / warm 291.9 ms, typing/large-file/memory benchmarks passed (details below). The 7200 s (~10 h) soak and maintainer sign-off remain pending. |
+| Final accessibility sign-off | **External/manual** | Pending Narrator/NVDA and keyboard checklist in [ACCESSIBILITY.md](ACCESSIBILITY.md) on the release build; not executed in this pass. |
+| Final security sign-off | Audit/SBOM/checksums pass; signed artifacts + final review pending | CI `cargo audit` job succeeded (run `50678101613`, job `156377275730`); SBOM/dependency export validated in the CI performance job; published rc.2 asset checksums verified. Signed artifacts/signatures and final THREAT_MODEL/SECURITY sign-off remain pending because signing secrets are unset. |
 
 ## Local automated verification (run before tagging)
 
@@ -36,38 +37,40 @@ Record commit SHA, date, and output summary:
   `cargo test --locked settings_migration`.
 - [x] `cargo audit` (or confirm CI audit job on the release commit).
 - [x] Release build: `cargo build --locked --release` on the candidate commit.
-- [ ] Startup benchmark: `scripts/benchmark-startup.ps1 -ExePath target/release/Nova.exe -ColdRuns 2 -WarmRuns 5`
-  within warm <1000 ms and cold target <3000 ms budgets; review CI artifact.
-  (Local run passed; CI performance job failed at its startup step and its
-  artifact review is still pending.)
+- [x] Startup benchmark: `scripts/benchmark-startup.ps1 -ExePath target/release/Nova.exe -ColdRuns 2 -WarmRuns 5`
+  within warm <1000 ms and cold target <3000 ms budgets; CI artifact reviewed
+  for `2a922a9` (cold median 344.0 ms, warm 136.2 ms). Local rerun also passed.
 - [x] Typing benchmarks: `ten_thousand_line_typing_budget`, `split_file_typing_benchmark`, memory/large-file benchmarks per
   [QUALITY_GATES.md](QUALITY_GATES.md) and [BENCHMARKS.md](../BENCHMARKS.md).
-- [ ] Longer local soak (at least the intended rc soak duration, e.g.
-  `scripts/run-soak.ps1 -Seconds 7200 -Iterations 1` for sign-off) with no
-  memory/frame/handle failures.
+- [ ] Longer local soak (run before stable sign-off; currently pending):
+  `scripts/run-soak.ps1 -Seconds 7200 -Iterations 1` (~10 hours across five
+  soak surfaces) with no memory/frame/handle failures. Short soak smoke passed
+  locally and in CI on `2a922a9`; the 7200 s run has not been executed.
 
 ### Verification record
 
-- **Commit SHA:** `9b128d34b68036a53db5a0f6a8085590e254d5c7` (`9b128d3`)
-- **Date:** 2026-12-20 (UTC+03:00)
+- **Commit SHA:** `2a922a9c65a778e99e5faa977781f5b34ed424a4` (`2a922a9`) — matches tag `v1.0.0-rc.2`.
+- **Date:** 2026-12-21 (UTC+03:00)
 - **Environment:** Windows 10 x64 local build/test using `D:/R/cargo_home` and
-  `D:/R/cargo_target`.
+  `D:/R/cargo_target`; GitHub Actions Windows runner for CI evidence.
 
 | Check | Result | Output summary |
 | --- | --- | --- |
 | `cargo check --locked --all-targets` | PASS | `Finished dev profile`; zero warnings. |
-| `cargo test --locked -- --test-threads=1` | PASS | 614 tests: 602 passed, 0 failed, 12 ignored; 101.52 s. |
-| Short soak smoke (`8 s`, 1 iteration) | PASS | 5 passed, 0 failed; 47.16 s. Editing 643 iterations / peak frame 36.0 ms / growth 0.0 MB; terminal 59 sessions / growth 0.0 MB; Git 14 commits / growth 0.0 MB; LSP 52 iterations / 18 restarts / growth 0.2 MB; AI 103 iterations / 206 messages / growth 0.8 MB. |
+| `cargo test --locked -- --test-threads=1` | PASS | 624 tests: 612 passed, 0 failed, 12 ignored; 99.36 s. |
+| Short soak smoke (`8 s`, 1 iteration, release profile) | PASS | 5 passed, 0 failed; 46.53 s. Editing 1068 iterations / peak frame 15.4 ms / growth 0.0 MB; terminal 64 sessions / growth 0.8 MB; Git 13 iterations / 14 commits / growth 0.0 MB; LSP 55 iterations / 19 restarts / growth 0.2 MB; AI 100 iterations / 200 messages / growth 0.3 MB. |
 | Migration tests | PASS | `migration`: 3 passed; `legacy_`: 5 passed; `settings_migration`: 2 passed; 0 failed. |
-| `cargo audit` | PASS (CI) | Local `cargo-audit` is not installed; CI `Dependency audit` job succeeded on this commit in run `50671940490` (job `156357741048`). |
-| `cargo build --locked --release` | PASS | `Finished release profile`; release executable up to date. |
-| Startup benchmark | LOCAL PASS; CI REVIEW PENDING | Cold (2 runs): median process-to-first-frame 1551.7 ms (3000 ms target), app first frame 206.4 ms. Warm (5 runs): median 238.8 ms (1000 ms budget), app first frame 203.6 ms. CI performance job `156357740879` failed at the `Startup benchmark` step, skipping typing benchmarks; artifact download requires authentication. |
-| Typing/large-file/memory benchmarks | PASS | 10k lines: median 0.58 ms, max 0.98 ms; split: median 2.2 ms, max 3.4 ms; large-file/search: listing 12.4 ms, search 45.8 ms, scan 33.5 ms, typing median 0.3 ms/max 0.4 ms; 100 MiB: first edit 247.86 ms, median 0.34 ms, max 0.37 ms; memory profile UI 13.8 MB RSS / workspace 20.4 MB RSS; idle handles stable at 177, private memory 4.3–5.2 MB across leak batches. |
-| Longer local soak (`7200 s`) | PENDING | Not run in this pass; the script runs five soak surfaces sequentially at `NOVA_SOAK_SECONDS=7200`, requiring roughly 10 hours. |
+| `cargo audit` | PASS (CI) | Local `cargo-audit` is not installed; CI `Dependency audit` job succeeded on this commit in run `50678101613` (job `156377275730`). |
+| CI push checks | PASS | Run `50678101613` on `2a922a9`: Tests and soak smoke, Dependency audit, and Startup/typing/SBOM validation jobs all succeeded. |
+| `cargo build --locked --release` | PASS | `Finished release profile`; executable reports `Nova 1.0.0-rc.2`. Release artifacts built and published as unsigned prerelease `v1.0.0-rc.2`; local/published SHA-256 checksums verified, and standalone/portable/setup executables share SHA-256 `41ddfb07a1c2d5470ee65531951673ef7c02aa830b091c773cbac1e95f703d23`. |
+| Startup benchmark | PASS (CI + local) | CI artifact (`performance-benchmarks`, run `50678101613`): cold (2 runs) median process-to-first-frame 344.0 ms (window 199.6 ms, app first frame 133.1 ms; 3000 ms target); warm (5 runs) median 136.2 ms (window 43.5 ms, app first frame 94.2 ms; 1000 ms budget). Local rerun: cold median 264.9 ms (window 52.6, app 208.6), warm median 291.9 ms (window 40.5, app 255.6), all PASS. Note: the first local attempt timed out on warm-run log detection and passed immediately on retry. |
+| Typing/large-file/memory benchmarks | PASS | CI: 10k lines median 0.41 ms / max 0.67 ms; split median 1.5 ms / max 3.6 ms. Local: 10k lines median 0.64 ms / max 1.25 ms; split median 2.6 ms / max 4.6 ms; large-file/search listing 12.3 ms, search 41.6 ms, scan 29.3 ms, typing median 0.3 ms / max 0.4 ms; 100 MiB first edit 265.25 ms, median 0.35 ms / max 0.38 ms; memory profile UI 13,964 KB RSS / 5,004 KB private, workspace 20,704 KB RSS / 6,948 KB private; idle handles stable at 177 and private memory 5,540–5,964 KB across four 100-cycle batches. |
+| Longer local soak (`7200 s`) | PENDING | Not run in this pass; requires roughly 10 hours across five soak surfaces. Short soak smoke passed locally and in CI. |
 
 ## Tagged signed build
 
-- [ ] `Cargo.toml` version matches tag (`1.0.0-rc.1`/`1.0.0` without `v`).
+- [x] `Cargo.toml` version matches tag (`1.0.0-rc.2`/`1.0.0` without `v`);
+  verified `v1.0.0-rc.2` -> `2a922a9c65a778e99e5faa977781f5b34ed424a4`.
 - [ ] GitHub release secrets/variables configured and never committed/logged.
 - [ ] Release workflow completes `Resolve release metadata`, `Prepare signing
   material`, tests, locked build, Authenticode signing/verification, portable
@@ -108,6 +111,10 @@ code, and pass/fail notes.
 | Shell integration toggles | Run `Nova.exe --register-shell` and `--unregister-shell` | Per-user associations/Open with Nova added and removed cleanly; no leftover broken verbs | |
 | Diagnostics/crash | Trigger **Copy diagnostics** / `--export-diagnostics`; simulate crash with local crash report enabled | Redacted ZIP/config/logs exported; local crash report written; optional upload stays off unless opted in with HTTPS endpoint | |
 
+**Status (2026-12-21):** Not executed in this pass. The scenarios above require
+clean Windows 10/11 VMs; automated coverage and local isolated checks passed,
+but no clean-machine results are claimed.
+
 ## Updater and channel tests
 
 Use local signed manifests (generated with a test key via
@@ -133,6 +140,10 @@ Settings; never use production keys on test machines.
   launches/records the rollback state with logs. Record reproducer, logs, and
   result.
 
+**Status (2026-12-21):** Automated manifest/health-cycle/rollback tests pass,
+but the manual signed-manifest/VM checks and rollback reproducer above remain
+pending.
+
 ## Community beta/rc soak and triage
 
 - [ ] Publish beta/rc prerelease (signed artifacts + notes + checksums).
@@ -152,15 +163,20 @@ Settings; never use production keys on test machines.
   known issues in release notes.
 - [ ] Confirm no known data-loss or security bypass issues remain open.
 
+**Status (2026-12-21):** Unsigned prerelease `v1.0.0-rc.2` is published with
+notes and checksums, and the repository has 0 open issues/PRs at check time;
+signed artifact publication, community announcement/soak, and triage remain
+pending.
+
 ## Sign-off record
 
-- **Baseline commit / tag:** ____________________
-- **Release workflow run / artifacts / checksums verified by:** ____________________
-- **Clean-machine matrix completed by (date):** ____________________
-- **Prior-release upgrade matrix completed by (date):** ____________________
-- **Updater rollback test completed by (date):** ____________________
-- **Beta/rc soak window and triage summary:** ____________________
-- **Performance sign-off (startup/typing/memory/soak results):** ____________________
-- **Accessibility sign-off (Narrator/NVDA/keyboard/high-contrast/scale/RTL notes):** ____________________
-- **Security sign-off (`cargo audit`, SBOM, signatures, THREAT_MODEL/SECURITY review):** ____________________
-- **Final go/no-go decision and notes:** ____________________
+- **Baseline commit / tag:** `2a922a9c65a778e99e5faa977781f5b34ed424a4` / `v1.0.0-rc.2` (unsigned prerelease)
+- **Release workflow run / artifacts / checksums verified by:** CI run `50678101613` passed; unsigned prerelease assets and `SHA256SUMS.txt` verified locally and from the published GitHub asset. Signed `Release` run `50678340823` failed at `Prepare signing material` because signing secrets are unset — signed workflow verification PENDING.
+- **Clean-machine matrix completed by (date):** PENDING — not executed (requires clean Windows 10/11 VMs).
+- **Prior-release upgrade matrix completed by (date):** PENDING — not executed on clean VMs.
+- **Updater rollback test completed by (date):** PENDING — automated health-cycle/rollback tests pass; controlled VM reproducer not run.
+- **Beta/rc soak window and triage summary:** PENDING — unsigned `v1.0.0-rc.2` prerelease published 2026-12-21; community announcement/soak/triage not started; 0 open issues/PRs at check time.
+- **Performance sign-off (startup/typing/memory/soak results):** Benchmarks PASS locally and in CI (see verification record); 7200 s soak and maintainer sign-off PENDING.
+- **Accessibility sign-off (Narrator/NVDA/keyboard/high-contrast/scale/RTL notes):** PENDING — Narrator/NVDA and manual accessibility checklist not executed.
+- **Security sign-off (`cargo audit`, SBOM, signatures, THREAT_MODEL/SECURITY review):** PENDING — CI `cargo audit` passed and SBOM/checksums verified; signed artifacts/signatures and final THREAT_MODEL/SECURITY sign-off not completed.
+- **Final go/no-go decision and notes:** Not yet ready for signed 1.0.0 sign-off — complete the external signed-build, clean-VM, rollback, community-soak/triage, accessibility, security, and multi-hour soak gates above. Unsigned `v1.0.0-rc.2` prerelease is published for testing.
