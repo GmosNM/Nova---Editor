@@ -593,35 +593,3 @@ fn extra_suite_cases(root: &Path, suites: &[TestSuiteConfig]) -> Vec<TestCase> {
     }
     tests
 }
-
-pub fn detected_frameworks(tests: &[TestCase]) -> Vec<(TestFramework, usize)> {
-    let mut frameworks: Vec<(TestFramework, usize)> = Vec::new();
-    for test in tests {
-        if let Some((_, count)) = frameworks.iter_mut().find(|(framework, _)| *framework == test.framework) {
-            *count += 1;
-        } else {
-            frameworks.push((test.framework, 1));
-        }
-    }
-    frameworks.sort_by_key(|(framework, _)| *framework);
-    frameworks
-}
-
-pub fn framework_for_path(path: &Path, tests: &[TestCase]) -> Option<TestFramework> {
-    let normalized = path.to_string_lossy().replace('\\', "/").to_lowercase();
-    tests
-        .iter()
-        .find(|test| test.file.to_string_lossy().replace('\\', "/").to_lowercase() == normalized)
-        .map(|test| test.framework)
-        .or_else(|| {
-            let extension = path.extension()?.to_string_lossy().to_lowercase();
-            match extension.as_str() {
-                "rs" => Some(TestFramework::Cargo),
-                "py" => Some(TestFramework::Pytest),
-                "js" | "jsx" | "ts" | "tsx" => Some(TestFramework::Jest),
-                "go" => Some(TestFramework::GoTest),
-                "cs" => Some(TestFramework::DotNetTest),
-                _ => None,
-            }
-        })
-}

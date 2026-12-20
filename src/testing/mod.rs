@@ -8,12 +8,16 @@ pub mod parse;
 #[cfg(test)]
 mod tests;
 
-pub use coverage::{CoverageReport, CoverageStatus, CoverageSummary, FileCoverage};
-pub use discover::{detected_frameworks, discover_tests, framework_for_path};
-pub use junit::junit_xml;
-pub use manager::{CommandSpec, TestManager, TestPhase, TestScope};
+pub use coverage::CoverageStatus;
+#[cfg(test)]
+pub use discover::discover_tests;
+#[cfg(test)]
+pub use manager::TestPhase;
+pub use manager::{TestManager, TestScope};
+#[cfg(test)]
+pub use model::FailureDetail;
 pub use model::{
-    DiffLine, FailureDetail, StackFrame, TestCase, TestFramework, TestResult, TestStatus,
-    TestSuiteConfig, TestSummary, line_diff, relative_path, stable_test_id,
+    DiffLine, StackFrame, TestCase, TestFramework, TestResult, TestStatus,
+    TestSuiteConfig, TestSummary,
 };
-pub use parse::{parse_output, parse_stack_frames, strip_ansi};
+pub use parse::strip_ansi;

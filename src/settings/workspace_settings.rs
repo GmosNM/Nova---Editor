@@ -32,10 +32,6 @@ pub struct WorkspaceAiOverrides {
 }
 
 impl WorkspaceAiOverrides {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
     pub fn overlay(&mut self, higher: &WorkspaceAiOverrides) {
         macro_rules! take {
             ($($field:ident),* $(,)?) => {

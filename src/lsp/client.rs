@@ -116,10 +116,6 @@ impl LspClient {
         true
     }
 
-    pub fn extension_servers(&self) -> &[ExtensionLspServer] {
-        &self.extension_servers
-    }
-
     pub fn set_diagnostics_suppressed(&mut self, suppressed: bool) {
         if self.diagnostics_suppressed == suppressed {
             return;

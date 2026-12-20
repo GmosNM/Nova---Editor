@@ -11,17 +11,6 @@ pub enum CoverageStatus {
     Partial,
 }
 
-impl CoverageStatus {
-    pub fn color_key(self) -> u8 {
-        match self {
-            Self::None => 0,
-            Self::Covered => 1,
-            Self::Uncovered => 2,
-            Self::Partial => 3,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchCoverage {
     pub branch: String,
@@ -85,6 +74,7 @@ impl FileCoverage {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn hits(&self, line: usize) -> u64 {
         self.lines.get(&line).map(|coverage| coverage.hits).unwrap_or(0)
     }
@@ -179,6 +169,7 @@ impl CoverageReport {
         })
     }
 
+    #[cfg(test)]
     pub fn status(&self, path: &Path, line: usize) -> CoverageStatus {
         self.file(path).map(|file| file.status(line)).unwrap_or(CoverageStatus::None)
     }
@@ -205,6 +196,7 @@ impl CoverageReport {
         summary
     }
 
+    #[cfg(test)]
     pub fn uncovered(&self) -> Vec<(PathBuf, Vec<usize>)> {
         self.files
             .iter()

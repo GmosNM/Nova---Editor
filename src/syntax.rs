@@ -37,6 +37,7 @@ pub struct SyntaxCacheUpdate {
     pub parse_ms: f64,
 }
 
+#[cfg(test)]
 pub(super) fn syntax_cache_key(path: Option<&Path>, source: &str) -> String {
     syntax_cache_key_with_grammar(path, source, "")
 }

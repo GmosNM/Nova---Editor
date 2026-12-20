@@ -11,7 +11,7 @@ use std::{
 
 use super::{
     coverage::{CoverageReport, CoverageSummary},
-    discover::{detected_frameworks, discover_tests},
+    discover::discover_tests,
     junit::junit_xml,
     model::{
         TestCase, TestFramework, TestResult, TestStatus, TestSuiteConfig, TestSummary,
@@ -95,7 +95,6 @@ enum CoverageOutput {
 
 #[derive(Clone, Debug)]
 struct TestJob {
-    id: u64,
     label: String,
     scope: TestScope,
     framework: Option<TestFramework>,
@@ -107,7 +106,6 @@ struct TestJob {
 struct JobOutput {
     stdout: String,
     stderr: String,
-    exit_code: Option<i32>,
     success: bool,
     duration_ms: u64,
 }
@@ -134,7 +132,6 @@ pub struct TestManager {
     last_scope: Option<TestScope>,
     queue: VecDeque<TestJob>,
     active: Option<RunningJob>,
-    next_job_id: u64,
     last_total_ms: u64,
     watch_last_scan: Instant,
     watch_fingerprint: u64,
@@ -165,7 +162,6 @@ impl TestManager {
             last_scope: None,
             queue: VecDeque::new(),
             active: None,
-            next_job_id: 1,
             last_total_ms: 0,
             watch_last_scan: Instant::now(),
             watch_fingerprint: 0,
@@ -173,6 +169,7 @@ impl TestManager {
         }
     }
 
+    #[cfg(test)]
     pub fn with_workspace(root: Option<PathBuf>, extra_suites: &[TestSuiteConfig]) -> Self {
         let mut manager = Self::new();
         manager.sync_workspace(root, extra_suites);
@@ -229,10 +226,6 @@ impl TestManager {
         self.feedback = Some(format!("Detected {} tests", self.tests.len()));
     }
 
-    pub fn frameworks(&self) -> Vec<(TestFramework, usize)> {
-        detected_frameworks(&self.tests)
-    }
-
     pub fn summary(&self) -> TestSummary {
         TestSummary::of(&self.tests, &self.results)
     }
@@ -282,12 +275,9 @@ impl TestManager {
         }
     }
 
+    #[cfg(test)]
     pub fn run_all(&mut self) {
         self.run_scope(TestScope::All);
-    }
-
-    pub fn rerun_failed(&mut self) {
-        self.run_scope(TestScope::Failed);
     }
 
     pub fn run_test(&mut self, id: &str) {
@@ -616,8 +606,6 @@ impl TestManager {
             .iter()
             .map(|(key, value)| (key.clone(), expand_text(value, root)))
             .collect();
-        let id = self.next_job_id;
-        self.next_job_id += 1;
         let framework = suite.framework.as_deref().map(TestFramework::parse).or(Some(TestFramework::Command));
         let test_ids: Vec<String> = tests.iter().map(|test| test.id.clone()).collect();
         let coverage = if self.coverage_enabled {
@@ -632,7 +620,6 @@ impl TestManager {
             env,
         };
         let mut jobs = vec![TestJob {
-            id,
             label: format!("{name}{}", single.map(|single| format!(" :: {single}")).unwrap_or_default()),
             scope: TestScope::All,
             framework,
@@ -645,8 +632,6 @@ impl TestManager {
                 let mut tokens = split_command_line(coverage_command);
                 if !tokens.is_empty() {
                     let program = tokens.remove(0);
-                    let id = self.next_job_id;
-                    self.next_job_id += 1;
                     let cwd = suite
                         .cwd
                         .as_deref()
@@ -654,7 +639,6 @@ impl TestManager {
                         .map(|cwd| expand_path(cwd, root))
                         .unwrap_or_else(|| root.to_path_buf());
                     jobs.push(TestJob {
-                        id,
                         label: format!("{name} (coverage)"),
                         scope: TestScope::All,
                         framework: None,
@@ -875,10 +859,7 @@ impl TestManager {
             }
             TestFramework::Command => return None,
         };
-        let id = self.next_job_id;
-        self.next_job_id += 1;
         Some(TestJob {
-            id,
             label: format!("{}: {}", framework.label(), scope.label()),
             scope: scope.clone(),
             framework: Some(framework),
@@ -948,7 +929,6 @@ impl TestManager {
                         Ok(status) => Ok(JobOutput {
                             stdout,
                             stderr,
-                            exit_code: status.code(),
                             success: status.success(),
                             duration_ms: started.elapsed().as_millis() as u64,
                         }),

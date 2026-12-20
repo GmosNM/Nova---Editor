@@ -342,6 +342,7 @@ impl TestResult {
         }
     }
 
+    #[cfg(test)]
     pub fn synthetic(framework: TestFramework, name: &str, status: TestStatus) -> Self {
         Self {
             id: stable_test_id(framework, "", "", name),
