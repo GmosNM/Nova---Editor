@@ -602,7 +602,7 @@ pub fn inline_completion_prompt(
     max_lines: usize,
 ) -> (String, String) {
     let system = format!(
-        "You are an inline code completion engine. {} Return only the text to insert at the cursor. Do not use Markdown fences, explanations, or repeat the existing prefix. Keep the completion to at most {max_lines} lines and continue naturally from the cursor.",
+        "You are an inline code completion engine. {} Return only the text to insert at the cursor. Do not use Markdown fences, explanations, or repeat code that already appears in the prefix or suffix. Keep the completion to at most {max_lines} lines and continue naturally from the cursor.",
         untrusted_data_rules()
     );
     let prompt = format!(
@@ -616,6 +616,9 @@ pub fn inline_completion_prompt(
 pub fn sanitize_completion(raw: &str, prefix: &str, max_chars: usize) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("｜｜DSML｜｜") {
         return None;
     }
     let mut text = trimmed.to_owned();
@@ -908,6 +911,10 @@ mod tests {
             Some("let x = 1;")
         );
         assert_eq!(sanitize_completion("   \n ", "prefix", 100), None);
+        assert_eq!(
+            sanitize_completion("</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>", "", 100),
+            None
+        );
         assert_eq!(sanitize_completion("abcdefghij", "", 4).as_deref(), Some("abcd"));
 
         let start = Instant::now();

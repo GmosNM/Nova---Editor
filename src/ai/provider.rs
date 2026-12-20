@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -265,41 +265,37 @@ pub fn check_privacy(request: &ProviderRequest) -> Result<(), ProviderError> {
     }
 }
 
-pub fn cli_command_executable(executable: &str) -> Command {
+fn cli_command_target(executable: &str) -> (PathBuf, bool) {
     let trimmed = executable.trim();
     let lower = trimmed.to_ascii_lowercase();
     if !trimmed.contains(['/', '\\']) && matches!(lower.as_str(), "qoder" | "qodercli") {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-            let home = std::path::PathBuf::from(home);
+            let home = PathBuf::from(home);
             let native = home
                 .join(".qoder")
                 .join("bin")
                 .join("qodercli")
                 .join("qodercli.exe");
             if native.is_file() {
-                let mut command = Command::new(native);
-                command.creation_flags(0x0800_0000);
-                return command;
+                return (native, false);
             }
             let dispatcher = home.join(".qoder").join("entry").join("qoder.cmd");
             if dispatcher.is_file() {
-                let mut command = Command::new(dispatcher);
-                command.creation_flags(0x0800_0000);
-                return command;
+                return (dispatcher, true);
             }
         }
     }
     if lower.ends_with(".cmd") || lower.ends_with(".bat") {
         let path = Path::new(trimmed);
         if path.is_file() {
-            let mut command = Command::new(path);
-            command.creation_flags(0x0800_0000);
-            return command;
+            return (path.to_path_buf(), true);
         }
     }
-    let mut command = Command::new(trimmed);
-    command.creation_flags(0x0800_0000);
-    command
+    (PathBuf::from(trimmed), false)
+}
+
+fn batch_safe_prompt(prompt: &str) -> String {
+    prompt.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 fn split_cli_arguments(input: &str) -> Vec<String> {
@@ -1471,9 +1467,17 @@ fn parse_usage(value: &Value) -> Option<TokenUsage> {
     })
 }
 
+fn cli_prompt(system: &str, prompt: &str) -> String {
+    if system.trim().is_empty() {
+        prompt.to_owned()
+    } else {
+        format!("{system}\n\n{prompt}")
+    }
+}
+
 fn complete_cli(
     request: &ProviderRequest,
-    _system: &str,
+    system: &str,
     prompt: &str,
     timeout: Duration,
     cancel: Option<CancelFlag>,
@@ -1485,7 +1489,18 @@ fn complete_cli(
             "No AI CLI command is configured for the selected provider",
         ));
     }
-    let mut command = cli_command_executable(executable);
+    let (executable_path, is_batch) = cli_command_target(executable);
+    let qoder_system_flag = request.provider == AiProvider::Qoder && !system.trim().is_empty();
+    let mut prompt = if qoder_system_flag {
+        prompt.to_owned()
+    } else {
+        cli_prompt(system, prompt)
+    };
+    if is_batch {
+        prompt = batch_safe_prompt(&prompt);
+    }
+    let mut command = Command::new(executable_path);
+    command.creation_flags(0x0800_0000);
     match request.provider {
         AiProvider::GitHubCopilot => {
             command.args([
@@ -1505,6 +1520,14 @@ fn complete_cli(
                 "stream-json",
                 "--no-session-persistence",
             ]);
+            if qoder_system_flag {
+                let system = if is_batch {
+                    batch_safe_prompt(system)
+                } else {
+                    system.to_owned()
+                };
+                command.arg("--system-prompt").arg(system);
+            }
         }
         AiProvider::CustomCommand => {}
         AiProvider::OpenAiCompatible | AiProvider::LocalServer => {
@@ -1515,13 +1538,13 @@ fn complete_cli(
     }
     for argument in split_cli_arguments(&request.arguments) {
         if argument.contains("{prompt}") {
-            command.arg(argument.replace("{prompt}", prompt));
+            command.arg(argument.replace("{prompt}", &prompt));
         } else {
             command.arg(argument);
         }
     }
     if !request.arguments.contains("{prompt}") {
-        command.arg(prompt);
+        command.arg(&prompt);
     }
     command
         .stdin(Stdio::null())
@@ -2318,6 +2341,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(response.text.trim(), "plain custom answer");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cli_providers_receive_the_system_prompt_with_the_user_prompt() {
+        assert_eq!(cli_prompt("SYS", "USER"), "SYS\n\nUSER");
+        assert_eq!(cli_prompt("   ", "USER"), "USER");
+        let dir = temp_dir("cli-system");
+        let echo_args = write_script(&dir, "echo_args.cmd", "echo %*");
+        let mut request = cli_request(AiProvider::CustomCommand, &echo_args, "", 5);
+        request.system = "SYS_MARKER".into();
+        request.prompt = "USER_MARKER".into();
+        let response = complete(&request, None, &mut |_| {}).unwrap();
+        assert!(response.text.contains("SYS_MARKER"), "{}", response.text);
+
+        let args_file = dir.join("qoder_args.txt");
+        let qoder_args = write_script(
+            &dir,
+            "qoder_args.cmd",
+            &format!(
+                "echo %* > \"{}\"\r\necho {{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}",
+                args_file.display()
+            ),
+        );
+        let mut request = cli_request(AiProvider::Qoder, &qoder_args, "-p", 5);
+        request.system = "SYS_MARKER".into();
+        request.prompt = "USER_MARKER".into();
+        let response = complete(&request, None, &mut |_| {}).unwrap();
+        assert_eq!(response.text, "ok");
+        let args = std::fs::read_to_string(&args_file).unwrap();
+        assert!(args.contains("--system-prompt SYS_MARKER"), "{args}");
+        assert!(args.contains("USER_MARKER"), "{args}");
+        assert!(!args.contains("SYS_MARKER  USER_MARKER"), "{args}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
