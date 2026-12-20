@@ -11,7 +11,6 @@ const MAX_ACTIVE_FRAMES: usize = 64;
 #[derive(Clone, Debug)]
 pub struct ExtensionGrammar {
     pub language: String,
-    pub scope_name: String,
     rules: Vec<GrammarRule>,
 }
 
@@ -56,11 +55,6 @@ pub fn parse_textmate(json_text: &str) -> Result<ExtensionGrammar, String> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let scope_name = value
-        .get("scopeName")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
     let repository = value
         .get("repository")
         .and_then(Value::as_object)
@@ -83,7 +77,6 @@ pub fn parse_textmate(json_text: &str) -> Result<ExtensionGrammar, String> {
     }
     Ok(ExtensionGrammar {
         language,
-        scope_name,
         rules,
     })
 }

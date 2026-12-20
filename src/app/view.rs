@@ -617,7 +617,7 @@ impl EditorApp {
                                                 index == selected,
                                                 item.label.clone(),
                                             )
-                                            .sense(egui::Sense::CLICK),
+                                            .sense(egui::Sense::click()),
                                         );
                                         if index == selected && selection_changed {
                                             ui.scroll_to_rect(
@@ -1119,8 +1119,8 @@ impl EditorApp {
             .and_then(|path| self.test_manager.coverage.file(path))
             .map(|file| {
                 file.lines
-                    .iter()
-                    .map(|(line, coverage)| (*line, coverage.status()))
+                    .keys()
+                    .map(|line| (*line, file.status(*line)))
                     .collect()
             })
             .unwrap_or_default();

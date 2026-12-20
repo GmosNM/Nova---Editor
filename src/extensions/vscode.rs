@@ -755,17 +755,6 @@ fn vscode_icon_badge(definition_id: &str, key: &str) -> String {
     }
 }
 
-pub fn parse_manifest_value(value: &Value) -> Result<ExtensionManifest, String> {
-    let manifest: ExtensionManifest = serde_json::from_value(value.clone())
-        .map_err(|error| format!("Invalid Nova manifest: {error}"))?;
-    let errors = manifest.validate();
-    if errors.is_empty() {
-        Ok(manifest)
-    } else {
-        Err(errors.join("; "))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

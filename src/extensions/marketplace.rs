@@ -468,6 +468,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     output
 }
 
+#[cfg(test)]
 fn sha256_hex(bytes: &[u8]) -> String {
     hex_encode(Sha256::digest(bytes).as_slice())
 }

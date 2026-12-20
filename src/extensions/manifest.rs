@@ -23,14 +23,6 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 5] = [
-        Self::WorkspaceRead,
-        Self::WorkspaceWrite,
-        Self::Network,
-        Self::Process,
-        Self::Ui,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::WorkspaceRead => "Read workspace files",
@@ -691,9 +683,6 @@ impl ExtensionManifest {
         errors
     }
 
-    pub fn configuration_errors(&self) -> Vec<String> {
-        self.validate()
-    }
 }
 
 fn validate_theme_colors(colors: &ThemeOverrides) -> Option<String> {

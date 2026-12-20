@@ -75,11 +75,6 @@ impl ExtensionManager {
         &self.registry
     }
 
-    pub fn registry_mut(&mut self) -> &mut ExtensionRegistry {
-        self.revision = self.revision.wrapping_add(1);
-        &mut self.registry
-    }
-
     pub fn reload(&mut self) {
         self.registry.refresh();
         self.revision = self.revision.wrapping_add(1);
@@ -176,8 +171,6 @@ impl ExtensionManager {
                 fingerprint_input.push_str(&text);
                 let fingerprint = fnv1a_hex(fingerprint_input.as_bytes());
                 grammars.push(ContributedGrammar {
-                    language: language_id.to_owned(),
-                    scope_name: parsed.scope_name.clone(),
                     extensions,
                     filenames,
                     fingerprint,
@@ -224,14 +217,6 @@ impl ExtensionManager {
 
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         let result = self.registry.set_enabled(id, enabled);
-        if result.is_ok() {
-            self.revision = self.revision.wrapping_add(1);
-        }
-        result
-    }
-
-    pub fn trust_key(&mut self, public_key_hex: &str, name: &str) -> Result<String, String> {
-        let result = self.registry.trust_key(public_key_hex, name);
         if result.is_ok() {
             self.revision = self.revision.wrapping_add(1);
         }
@@ -514,32 +499,6 @@ impl ExtensionManager {
         None
     }
 
-    pub fn lsp_servers_for(
-        &self,
-        language: &str,
-        workspace_trusted: bool,
-    ) -> Vec<(String, manifest::LspContribution)> {
-        let mut servers = Vec::new();
-        for ext in self.active_extensions(workspace_trusted) {
-            if !ext.manifest.has_capability(Capability::Process) {
-                continue;
-            }
-            for lsp in &ext.manifest.contributes.lsp {
-                if lsp.language.eq_ignore_ascii_case(language) {
-                    servers.push((ext.id(), lsp.clone()));
-                }
-            }
-        }
-        servers
-    }
-
-    pub fn contribution_owner(
-        &self,
-        extension_id: &str,
-    ) -> Option<&InstalledExtension> {
-        self.registry.get(extension_id)
-    }
-
     pub fn dev_links(&self) -> Vec<(String, PathBuf)> {
         self.registry.dev_links()
     }
@@ -814,8 +773,6 @@ pub fn language_contributions(
 
 #[derive(Clone, Debug)]
 pub struct ContributedGrammar {
-    pub language: String,
-    pub scope_name: String,
     pub extensions: Vec<String>,
     pub filenames: Vec<String>,
     pub fingerprint: String,
@@ -1164,8 +1121,7 @@ mod tests {
 
         let sample_grammars = manager.loaded_grammars(true);
         assert_eq!(sample_grammars.len(), 1);
-        assert_eq!(sample_grammars[0].language, "sample");
-        assert_eq!(sample_grammars[0].scope_name, "source.nova-sample");
+        assert_eq!(sample_grammars[0].grammar.language, "sample");
         assert!(sample_grammars[0].matches_path(Path::new("src/main.sample")));
         let mut highlighter = crate::syntax::SyntaxHighlighter::default();
         highlighter.set_extension_grammars(sample_grammars);

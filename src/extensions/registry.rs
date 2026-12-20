@@ -15,7 +15,6 @@ const MAX_INSTALLED_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct InstalledExtension {
     pub manifest: super::manifest::ExtensionManifest,
-    pub format: PackageFormat,
     pub warnings: Vec<String>,
     pub path: PathBuf,
     pub enabled: bool,
@@ -118,18 +117,6 @@ impl ExtensionRegistry {
         self.root.join("marketplace")
     }
 
-    pub fn trust_store(&self) -> &TrustStore {
-        &self.trust
-    }
-
-    pub fn trust_store_mut(&mut self) -> &mut TrustStore {
-        &mut self.trust
-    }
-
-    pub fn save_trust_store(&mut self) -> Result<(), String> {
-        self.trust.save(&self.trust_path())
-    }
-
     fn trust_path(&self) -> PathBuf {
         self.root.join("trusted_keys.json")
     }
@@ -193,7 +180,6 @@ impl ExtensionRegistry {
                     id,
                     InstalledExtension {
                         manifest: loaded.manifest,
-                        format: loaded.format,
                         warnings: loaded.warnings,
                         path,
                         enabled,
@@ -211,7 +197,6 @@ impl ExtensionRegistry {
                     id,
                     InstalledExtension {
                         manifest: loaded.manifest,
-                        format: loaded.format,
                         warnings: loaded.warnings,
                         path,
                         enabled,
@@ -484,6 +469,7 @@ impl ExtensionRegistry {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn trust_key(&mut self, public_key_hex: &str, name: &str) -> Result<String, String> {
         let key_id = self.trust.trust(public_key_hex, name)?;
         self.trust.save(&self.trust_path())?;
@@ -812,13 +798,6 @@ pub fn directory_modified(root: &Path) -> SystemTime {
         }
     }
     latest
-}
-
-pub fn package_format_label(format: PackageFormat) -> &'static str {
-    match format {
-        PackageFormat::Nova => "Nova",
-        PackageFormat::VsCode => "VS Code package.json",
-    }
 }
 
 #[cfg(test)]

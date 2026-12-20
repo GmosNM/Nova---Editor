@@ -132,6 +132,7 @@ pub(super) struct GitPanel {
 }
 
 impl GitPanel {
+    #[cfg(test)]
     pub(super) fn commit_message(&self) -> &str {
         &self.commit_message
     }
