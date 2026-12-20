@@ -584,7 +584,10 @@ fn worktrees_submodules_lfs_and_repository_discovery() {
     assert_eq!(worktrees.len(), 2);
     let linked_info = worktrees.iter().find(|worktree| !worktree.main).unwrap();
     assert_eq!(linked_info.branch.as_deref(), Some("feature/wt"));
-    assert_eq!(linked_info.path, linked);
+    assert_eq!(
+        fs::canonicalize(&linked_info.path).unwrap(),
+        fs::canonicalize(&linked).unwrap()
+    );
     write(&linked, "file.txt", "dirty worktree\n");
     let refused = remove_worktree(&repo, &linked, false).unwrap_err();
     assert!(

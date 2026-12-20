@@ -1001,10 +1001,11 @@ fn terminal_profiles_apply_env_cwd_remote_warning_and_startup_hints() {
             .unwrap()
             .as_nanos()
     ));
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let root = normalize_terminal_path(std::fs::canonicalize(&root).unwrap());
     let sub = root.join("sub");
-    std::fs::create_dir_all(&sub).unwrap();
     let sub_canonical = normalize_terminal_path(std::fs::canonicalize(&sub).unwrap());
-    let root_canonical = normalize_terminal_path(std::fs::canonicalize(&root).unwrap());
+    let root_canonical = root.clone();
 
     let mut config = TerminalConfig::default();
     config.shell_integration = false;
@@ -1161,8 +1162,9 @@ fn terminal_tabs_split_ratio_persist_and_restore_session() {
             .unwrap()
             .as_nanos()
     ));
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let root = normalize_terminal_path(std::fs::canonicalize(&root).unwrap());
     let sub = root.join("sub");
-    std::fs::create_dir_all(&sub).unwrap();
     let sub_canonical = normalize_terminal_path(std::fs::canonicalize(&sub).unwrap());
     let mut config = TerminalConfig::default();
     config.shell_integration = false;

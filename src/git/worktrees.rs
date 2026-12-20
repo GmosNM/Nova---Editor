@@ -12,6 +12,16 @@ pub(crate) struct WorktreeInfo {
     pub main: bool,
 }
 
+fn same_worktree_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
 pub(crate) fn parse_worktree_list(text: &str) -> Vec<WorktreeInfo> {
     let mut worktrees = Vec::new();
     let mut current: Option<WorktreeInfo> = None;
@@ -74,7 +84,10 @@ pub(crate) fn create_worktree(
         return Err("Invalid worktree path".into());
     }
     let existing = list_worktrees(repo)?;
-    if existing.iter().any(|worktree| worktree.path == path) {
+    if existing
+        .iter()
+        .any(|worktree| same_worktree_path(&worktree.path, path))
+    {
         return Err("A worktree already uses that path".into());
     }
     let mut args = vec!["worktree", "add"];
@@ -103,7 +116,10 @@ pub(crate) fn create_worktree(
 
 pub(crate) fn remove_worktree(repo: &Path, path: &Path, force: bool) -> Result<OpResult, String> {
     let worktrees = list_worktrees(repo)?;
-    let Some(target) = worktrees.iter().find(|worktree| worktree.path == path) else {
+    let Some(target) = worktrees
+        .iter()
+        .find(|worktree| same_worktree_path(&worktree.path, path))
+    else {
         return Err("Worktree is not registered in this repository".into());
     };
     if target.main {
