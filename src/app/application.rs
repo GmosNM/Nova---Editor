@@ -112,7 +112,10 @@ impl EditorApp {
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
-        if self.update_check_rx.is_some() {
+        if self.update_check_rx.is_some()
+            || self.dev_commit_check_rx.is_some()
+            || self.dev_build_rx.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(150));
         } else if let Some(remaining) = self.next_update_auto_check_in() {
             ctx.request_repaint_after(remaining);
@@ -636,6 +639,7 @@ impl EditorApp {
         self.poll_ai_run();
         self.poll_task_runs(&ctx);
         self.poll_update_check();
+        self.poll_development_update();
         self.maybe_auto_check_updates();
         self.poll_extensions(&ctx);
         self.ai_chat.login.poll();

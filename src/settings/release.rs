@@ -30,6 +30,7 @@ pub struct UpdateConfig {
     pub trusted_public_keys: Vec<String>,
     pub auto_check: bool,
     pub last_checked_unix: u64,
+    pub development_repository: String,
 }
 
 impl Default for UpdateConfig {
@@ -40,6 +41,7 @@ impl Default for UpdateConfig {
             trusted_public_keys: Vec::new(),
             auto_check: true,
             last_checked_unix: 0,
+            development_repository: String::new(),
         }
     }
 }
@@ -56,5 +58,13 @@ impl UpdateConfig {
 
     pub fn effective_trusted_keys(&self) -> Vec<String> {
         crate::platform::updater::default_trusted_keys(&self.trusted_public_keys)
+    }
+
+    pub fn effective_development_repository(&self) -> String {
+        let configured = self.development_repository.trim();
+        if !configured.is_empty() {
+            return configured.to_owned();
+        }
+        crate::platform::updater::default_development_repository()
     }
 }

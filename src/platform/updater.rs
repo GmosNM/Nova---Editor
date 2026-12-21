@@ -28,6 +28,7 @@ pub(crate) enum UpdateChannel {
     #[default]
     Stable,
     Beta,
+    Development,
 }
 
 impl UpdateChannel {
@@ -35,6 +36,7 @@ impl UpdateChannel {
         match self {
             Self::Stable => "stable",
             Self::Beta => "beta",
+            Self::Development => "development",
         }
     }
 
@@ -42,12 +44,13 @@ impl UpdateChannel {
         match text.trim().to_ascii_lowercase().as_str() {
             "stable" => Some(Self::Stable),
             "beta" => Some(Self::Beta),
+            "development" | "dev" => Some(Self::Development),
             _ => None,
         }
     }
 
-    pub(crate) fn all() -> [Self; 2] {
-        [Self::Stable, Self::Beta]
+    pub(crate) fn all() -> [Self; 3] {
+        [Self::Stable, Self::Beta, Self::Development]
     }
 }
 
@@ -570,6 +573,7 @@ fn release_matches_channel(version: &str, prerelease: bool, channel: UpdateChann
     match channel {
         UpdateChannel::Stable => !prerelease && parsed.3.is_none(),
         UpdateChannel::Beta => true,
+        UpdateChannel::Development => false,
     }
 }
 
@@ -948,10 +952,18 @@ pub(crate) fn mark_healthy(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn state_applies(state: &UpdateState) -> bool {
+    state.channel == UpdateChannel::Development
+        || is_newer(&state.version, current_version())
+}
+
 pub(crate) fn install_initialized_state(data_dir: &Path) {
     // Reset any staged update that targets a version we are already running.
     if let Some(mut state) = read_state(data_dir) {
-        if state.phase == "staged" && !is_newer(&state.version, current_version()) {
+        if state.phase == "staged"
+            && state.channel != UpdateChannel::Development
+            && !is_newer(&state.version, current_version())
+        {
             state.phase = "healthy".to_owned();
             let _ = write_state(data_dir, &state);
         }
@@ -1039,7 +1051,7 @@ pub(crate) fn plan_startup(
                 );
                 return RecoveryPlan::Continue;
             }
-            if !is_newer(&state.version, current_version()) {
+            if !state_applies(state) {
                 logging::info("updater", "staged update is not newer than this build; skipping");
                 return RecoveryPlan::Continue;
             }
@@ -1330,6 +1342,424 @@ pub(crate) fn check_for_update(
     Ok(manifest)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DevelopmentCommit {
+    pub hash: String,
+    pub short_hash: String,
+    pub subject: String,
+    pub author: String,
+    pub date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DevelopmentBuildResult {
+    pub commit: String,
+    pub version: String,
+    pub commits: Vec<DevelopmentCommit>,
+}
+
+pub(crate) fn default_development_repository() -> String {
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    let path = Path::new(manifest_dir);
+    if path.join("Cargo.toml").is_file() && path.join(".git").exists() {
+        manifest_dir.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn run_git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = hidden_command("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|error| format!("could not start git: {error}"))?;
+    if !output.status.success() {
+        let combined = format!(
+            "{}{}{}",
+            String::from_utf8_lossy(&output.stderr),
+            if output.stderr.is_empty() || output.stdout.is_empty() {
+                ""
+            } else {
+                "\n"
+            },
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let detail = logging::redact_text(combined.trim());
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            if detail.is_empty() {
+                "no diagnostic output"
+            } else {
+                detail.as_str()
+            }
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn cargo_package_field(manifest: &str, field: &str) -> Option<String> {
+    let mut in_package = false;
+    for raw_line in manifest.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != field {
+            continue;
+        }
+        let value = value.trim();
+        if let Some(rest) = value.strip_prefix('"')
+            && let Some((parsed, _)) = rest.split_once('"')
+        {
+            return Some(parsed.to_owned());
+        }
+    }
+    None
+}
+
+fn validate_development_repository(repo: &Path) -> Result<(), String> {
+    if !repo.is_dir() {
+        return Err(format!(
+            "Nova source repository not found at {}; set it in Settings > Diagnostics & updates",
+            repo.display()
+        ));
+    }
+    let inside = run_git(repo, &["rev-parse", "--is-inside-work-tree"])?;
+    if String::from_utf8_lossy(&inside).trim() != "true" {
+        return Err(format!("{} is not a Git working tree", repo.display()));
+    }
+    let manifest = fs::read_to_string(repo.join("Cargo.toml")).map_err(|error| {
+        format!(
+            "{} is not the Nova source repository (Cargo.toml missing: {error})",
+            repo.display()
+        )
+    })?;
+    if cargo_package_field(&manifest, "name").as_deref() != Some("Nova") {
+        return Err(format!(
+            "{} is not the Nova source repository (Cargo.toml package is not Nova)",
+            repo.display()
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_development_upstream(repo: &Path) -> Result<String, String> {
+    if let Ok(bytes) = run_git(
+        repo,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    ) {
+        let upstream = String::from_utf8_lossy(&bytes).trim().to_owned();
+        if upstream.contains('/') && upstream != "@{u}" {
+            return Ok(upstream);
+        }
+    }
+    for candidate in ["origin/main", "origin/master"] {
+        if run_git(repo, &["rev-parse", "--verify", "--quiet", candidate]).is_ok() {
+            return Ok(candidate.to_owned());
+        }
+    }
+    Err("Nova source repository has no upstream branch (expected origin/main)".to_owned())
+}
+
+fn parse_development_commits(bytes: &[u8]) -> Vec<DevelopmentCommit> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut commits = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut fields = line.split('\u{1f}');
+        let Some(hash) = fields.next().map(str::trim) else {
+            continue;
+        };
+        if hash.len() < 7 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let short_hash = fields
+            .next()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| hash.chars().take(7).collect());
+        let subject = fields.next().unwrap_or_default().trim().to_owned();
+        let author = fields.next().unwrap_or_default().trim().to_owned();
+        let date = fields.next().unwrap_or_default().trim().to_owned();
+        commits.push(DevelopmentCommit {
+            hash: hash.to_owned(),
+            short_hash,
+            subject,
+            author,
+            date,
+        });
+    }
+    commits
+}
+
+pub(crate) fn check_development_commits(repo: &Path) -> Result<Vec<DevelopmentCommit>, String> {
+    validate_development_repository(repo)?;
+    let remote = resolve_development_upstream(repo)
+        .ok()
+        .and_then(|upstream| upstream.split_once('/').map(|(remote, _)| remote.to_owned()))
+        .unwrap_or_else(|| "origin".to_owned());
+    run_git(repo, &["fetch", "--quiet", &remote])?;
+    let upstream = resolve_development_upstream(repo)?;
+    let range = format!("HEAD..{upstream}");
+    let log = run_git(
+        repo,
+        &[
+            "log",
+            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%cI",
+            "--max-count=50",
+            &range,
+        ],
+    )?;
+    Ok(parse_development_commits(&log))
+}
+
+fn validate_clean_development_repository(repo: &Path) -> Result<(), String> {
+    let status = run_git(repo, &["status", "--porcelain", "--untracked-files=no"])?;
+    if String::from_utf8_lossy(&status).trim().is_empty() {
+        Ok(())
+    } else {
+        Err(
+            "The Nova source repository has uncommitted changes; commit or stash them before adding development commits"
+                .to_owned(),
+        )
+    }
+}
+
+fn merge_development_upstream(repo: &Path) -> Result<(), String> {
+    let upstream = resolve_development_upstream(repo)?;
+    run_git(repo, &["merge", "--ff-only", &upstream])?;
+    Ok(())
+}
+
+fn development_head(repo: &Path) -> Result<(String, String, String), String> {
+    let full = String::from_utf8_lossy(&run_git(repo, &["rev-parse", "HEAD"])?)
+        .trim()
+        .to_owned();
+    let short = String::from_utf8_lossy(&run_git(repo, &["rev-parse", "--short", "HEAD"])?)
+        .trim()
+        .to_owned();
+    let timestamp = String::from_utf8_lossy(&run_git(
+        repo,
+        &["show", "-s", "--format=%ct", "HEAD"],
+    )?)
+    .trim()
+    .to_owned();
+    if full.is_empty() || short.is_empty() || timestamp.is_empty() {
+        return Err("Could not resolve the Nova source repository HEAD".to_owned());
+    }
+    Ok((full, short, timestamp))
+}
+
+fn cargo_executable() -> String {
+    let exe_name = if cfg!(windows) { "cargo.exe" } else { "cargo" };
+    for variable in ["NOVA_CARGO", "CARGO"] {
+        if let Some(value) = std::env::var_os(variable) {
+            let path = PathBuf::from(&value);
+            if path.is_file() {
+                return path.to_string_lossy().into_owned();
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("CARGO_HOME") {
+        let candidate = Path::new(&home).join("bin").join(exe_name);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let candidate = Path::new(&profile)
+            .join(".cargo")
+            .join("bin")
+            .join(exe_name);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    "cargo".to_owned()
+}
+
+fn cargo_target_directory(repo: &Path) -> PathBuf {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(value) if !value.is_empty() => {
+            let path = PathBuf::from(value);
+            if path.is_absolute() {
+                path
+            } else {
+                repo.join(path)
+            }
+        }
+        _ => repo.join("target"),
+    }
+}
+
+fn same_file_location(left: &Path, right: &Path) -> bool {
+    if let (Ok(left), Ok(right)) = (fs::canonicalize(left), fs::canonicalize(right)) {
+        return left == right;
+    }
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn truncate_command_output(text: &str) -> String {
+    let text = logging::redact_text(text);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "no diagnostic output".to_owned();
+    }
+    let count = trimmed.chars().count();
+    if count <= 2000 {
+        trimmed.to_owned()
+    } else {
+        trimmed.chars().skip(count - 2000).collect()
+    }
+}
+
+fn build_development_executable(
+    repo: &Path,
+    data_dir: &Path,
+    target_exe: &Path,
+) -> Result<PathBuf, String> {
+    let exe_name = format!("Nova{}", std::env::consts::EXE_SUFFIX);
+    let mut target_dir = cargo_target_directory(repo);
+    let mut built = target_dir.join("release").join(&exe_name);
+    if same_file_location(&built, target_exe) {
+        target_dir = updates_dir(data_dir).join("development-target");
+        built = target_dir.join("release").join(&exe_name);
+    }
+    fs::create_dir_all(&target_dir)
+        .map_err(|error| format!("could not create Cargo target directory: {error}"))?;
+    let cargo = cargo_executable();
+    let output = hidden_command(&cargo)
+        .current_dir(repo)
+        .args(["build", "--locked", "--release"])
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .map_err(|error| format!("could not start Cargo ({cargo}): {error}"))?;
+    if !output.status.success() {
+        let combined = format!(
+            "{}{}{}",
+            String::from_utf8_lossy(&output.stderr),
+            if output.stderr.is_empty() || output.stdout.is_empty() {
+                ""
+            } else {
+                "\n"
+            },
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return Err(format!(
+            "cargo build failed: {}",
+            truncate_command_output(&combined)
+        ));
+    }
+    if !built.is_file() {
+        return Err(format!(
+            "cargo build did not produce {}",
+            built.display()
+        ));
+    }
+    Ok(built)
+}
+
+pub(crate) fn stage_development_build(
+    data_dir: &Path,
+    package_file: &Path,
+    target_exe: &Path,
+    version: &str,
+) -> Result<UpdateState, String> {
+    let version = version.trim();
+    if parse_version(version).is_none() {
+        return Err(format!("invalid development build version `{version}`"));
+    }
+    let bytes = fs::read(package_file)
+        .map_err(|error| format!("could not read built executable: {error}"))?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_PACKAGE_BYTES {
+        return Err(format!(
+            "built executable size {} is outside the allowed range",
+            bytes.len()
+        ));
+    }
+    let staged = staged_path(data_dir);
+    if let Some(parent) = staged.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    crate::platform::fs::atomic_replace_file(&staged, &bytes)
+        .map_err(|error| format!("could not stage development build: {error}"))?;
+    let previous_state = read_state(data_dir);
+    let previous = previous_state
+        .as_ref()
+        .map(|state| state.previous_version.clone())
+        .filter(|version| !version.is_empty())
+        .unwrap_or_default();
+    let state = UpdateState {
+        phase: "staged".to_owned(),
+        version: version.to_owned(),
+        channel: UpdateChannel::Development,
+        target_exe: target_exe.to_string_lossy().into_owned(),
+        staged_exe: staged.to_string_lossy().into_owned(),
+        backup_exe: backup_path(data_dir, target_exe)
+            .to_string_lossy()
+            .into_owned(),
+        previous_version: previous,
+        health_started: false,
+        installed_at: String::new(),
+        failed_versions: previous_state
+            .map(|state| state.failed_versions)
+            .unwrap_or_default(),
+    };
+    write_state(data_dir, &state)?;
+    Ok(state)
+}
+
+pub(crate) fn apply_development_update(
+    data_dir: &Path,
+    repo: &Path,
+    target_exe: &Path,
+) -> Result<DevelopmentBuildResult, String> {
+    validate_development_repository(repo)?;
+    validate_clean_development_repository(repo)?;
+    let commits = check_development_commits(repo)?;
+    merge_development_upstream(repo)?;
+    let (full_hash, short_hash, timestamp) = development_head(repo)?;
+    let manifest = fs::read_to_string(repo.join("Cargo.toml"))
+        .map_err(|error| format!("could not read Nova Cargo.toml: {error}"))?;
+    let base_version = cargo_package_field(&manifest, "version")
+        .unwrap_or_else(|| current_version().to_owned());
+    let version = format!("{base_version}-dev.{timestamp}.{short_hash}");
+    let built = build_development_executable(repo, data_dir, target_exe)?;
+    stage_development_build(data_dir, &built, target_exe, &version)?;
+    logging::info(
+        "updater",
+        &format!("staged development build {version} from commit {full_hash}"),
+    );
+    Ok(DevelopmentBuildResult {
+        commit: short_hash,
+        version,
+        commits,
+    })
+}
+
 pub(crate) fn parse_trusted_keys_file(path: &Path) -> Result<Vec<String>, String> {
     let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let value: serde_json::Value =
@@ -1496,9 +1926,12 @@ pub(crate) fn run_cli(args: &[String]) -> Result<String, String> {
                     }
                     "--channel" => {
                         index += 1;
-                        let value = args.get(index).ok_or("--channel requires stable or beta")?;
-                        channel = UpdateChannel::parse(value)
-                            .ok_or_else(|| "--channel requires stable or beta".to_owned())?;
+                        let value = args
+                            .get(index)
+                            .ok_or("--channel requires stable, beta, or development")?;
+                        channel = UpdateChannel::parse(value).ok_or_else(|| {
+                            "--channel requires stable, beta, or development".to_owned()
+                        })?;
                     }
                     other if !other.starts_with('-') && url.is_none() => {
                         url = Some(other.to_owned());
@@ -1520,7 +1953,7 @@ pub(crate) fn run_cli(args: &[String]) -> Result<String, String> {
             ))
         }
         "-h" | "--help" | "help" => Ok(
-            "Usage: Nova update keygen [--out key.txt]\n       Nova update sign <manifest.json> --key key.txt [--package Nova.exe]\n       Nova update verify <manifest.json> --trusted-keys keys.json\n       Nova update check <manifest-url> --trusted-keys keys.json [--channel stable|beta]"
+            "Usage: Nova update keygen [--out key.txt]\n       Nova update sign <manifest.json> --key key.txt [--package Nova.exe]\n       Nova update verify <manifest.json> --trusted-keys keys.json\n       Nova update check <manifest-url> --trusted-keys keys.json [--channel stable|beta|development]"
                 .to_owned(),
         ),
         other => Err(format!("unknown update subcommand: {other}")),
@@ -1891,6 +2324,120 @@ mod tests {
         fs::write(&tampered, b"payload-tampered").unwrap();
         assert!(stage_package_file(&data, &manifest, &tampered, &target).is_err());
         let _ = public;
+        let _ = fs::remove_dir_all(&dir);
+    }
+    fn test_git(cwd: &Path, args: &[&str]) {
+        let output = hidden_command("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "Nova Test")
+            .env("GIT_AUTHOR_EMAIL", "nova-test@example.com")
+            .env("GIT_COMMITTER_NAME", "Nova Test")
+            .env("GIT_COMMITTER_EMAIL", "nova-test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}{}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn development_channel_parsing_and_commit_log_parsing() {
+        assert_eq!(UpdateChannel::parse("development"), Some(UpdateChannel::Development));
+        assert_eq!(UpdateChannel::parse("dev"), Some(UpdateChannel::Development));
+        assert_eq!(UpdateChannel::parse("beta"), Some(UpdateChannel::Beta));
+        assert_eq!(UpdateChannel::Development.label(), "development");
+        assert!(UpdateChannel::all().contains(&UpdateChannel::Development));
+        assert!(!release_matches_channel("1.0.0", false, UpdateChannel::Development));
+
+        let parsed = parse_development_commits(
+            b"0123456789abcdef0123456789abcdef01234567\x1f0123456\x1fFix updater\x1fAda\x1f2026-12-21T00:00:00Z\r\nbad-line\n",
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].short_hash, "0123456");
+        assert_eq!(parsed[0].subject, "Fix updater");
+        assert_eq!(parsed[0].author, "Ada");
+        assert_eq!(
+            cargo_package_field("[package]\nname = \"Nova\"\nversion = \"1.2.3\"\n", "version")
+                .as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            cargo_package_field("[workspace]\nmembers = []\n", "name"),
+            None
+        );
+    }
+
+    #[test]
+    fn development_updates_check_commits_fast_forward_and_refuse_dirty_trees() {
+        let dir = temp_dir("dev-git");
+        let origin = dir.join("origin.git");
+        let seed = dir.join("seed");
+        fs::create_dir_all(&origin).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+        test_git(&dir, &["init", "--bare", "--initial-branch=main", origin.to_str().unwrap()]);
+        test_git(&seed, &["init", "--initial-branch=main"]);
+        test_git(&seed, &["config", "user.name", "Nova Test"]);
+        test_git(&seed, &["config", "user.email", "nova-test@example.com"]);
+        fs::write(seed.join("Cargo.toml"), "[package]\nname = \"Nova\"\nversion = \"1.0.0\"\n").unwrap();
+        fs::write(seed.join("tracked.txt"), "one\n").unwrap();
+        test_git(&seed, &["add", "."]);
+        test_git(&seed, &["commit", "-m", "initial"]);
+        test_git(&seed, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        test_git(&seed, &["push", "-u", "origin", "main"]);
+        let clone = dir.join("clone");
+        test_git(&dir, &["clone", origin.to_str().unwrap(), clone.to_str().unwrap()]);
+        test_git(&clone, &["config", "user.name", "Nova Test"]);
+        test_git(&clone, &["config", "user.email", "nova-test@example.com"]);
+
+        fs::write(seed.join("tracked.txt"), "two\n").unwrap();
+        test_git(&seed, &["add", "."]);
+        test_git(&seed, &["commit", "-m", "second change"]);
+        test_git(&seed, &["push", "origin", "main"]);
+
+        let commits = check_development_commits(&clone).unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].subject, "second change");
+
+        fs::write(clone.join("tracked.txt"), "local edit\n").unwrap();
+        assert!(validate_clean_development_repository(&clone).is_err());
+        test_git(&clone, &["checkout", "--", "tracked.txt"]);
+        validate_clean_development_repository(&clone).unwrap();
+
+        merge_development_upstream(&clone).unwrap();
+        assert!(check_development_commits(&clone).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(clone.join("tracked.txt")).unwrap().trim(), "two");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staged_development_build_applies_regardless_of_version_ordering() {
+        let dir = temp_dir("dev-stage");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+        let target = install.join("Nova.exe");
+        fs::write(&target, b"old-binary").unwrap();
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let built = dir.join("Nova-built.exe");
+        fs::write(&built, b"dev-binary").unwrap();
+        let state =
+            stage_development_build(&data, &built, &target, "0.0.1-dev.123.abc1234").unwrap();
+        assert_eq!(state.channel, UpdateChannel::Development);
+        assert_eq!(state.phase, "staged");
+        install_initialized_state(&data);
+        assert_eq!(read_state(&data).unwrap().phase, "staged");
+        let plan = plan_startup(read_state(&data).as_ref(), &data, &target, &[]);
+        let RecoveryPlan::Apply(command) = plan else {
+            panic!("expected development build apply, got {plan:?}");
+        };
+        assert_eq!(command.channel, UpdateChannel::Development);
+        assert!(stage_development_build(&data, &built, &target, "not-a-version").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

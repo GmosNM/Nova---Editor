@@ -2619,7 +2619,7 @@ impl EditorApp {
                     if section(11, &section_labels[11], "accessibility focus keyboard motion animation scale zoom language locale rtl high contrast color blind diagnostics palette reduced motion") {
                         self.show_settings_accessibility(ui);
                     }
-                    if section(12, &section_labels[12], "diagnostics logs logging rotation crash dump upload bundle export update channel stable beta manifest signature rollback restart shell association open with") {
+                    if section(12, &section_labels[12], "diagnostics logs logging rotation crash dump upload bundle export update channel stable beta development dev commits source repository build cargo git manifest signature rollback restart shell association open with") {
                         self.show_settings_release(ui);
                     }
                                 });
@@ -2921,70 +2921,172 @@ impl EditorApp {
                 .color(self.palette.muted),
             );
         });
-        ui.label(
-            RichText::new(format!(
-                "By default Nova checks GitHub Releases ({}) for a newer x64 release, verifies SHA256SUMS.txt, and stages it for automatic installation on the next restart.",
-                crate::platform::updater::GITHUB_REPOSITORY
-            ))
-            .small()
-            .color(self.palette.muted),
-        );
-        ui.collapsing("Custom signed update manifest (optional)", |ui| {
+        let development_channel = self.settings_draft.updates.channel
+            == crate::platform::updater::UpdateChannel::Development;
+        if development_channel {
+            ui.label(
+                RichText::new(
+                    "Development mode checks commits in your local Nova source checkout, adds them with a fast-forward merge, builds the x64 executable with Cargo, and stages it for installation on restart. Requires Git and Cargo; no release artifact is downloaded.",
+                )
+                .small()
+                .color(self.palette.muted),
+            );
             ui.horizontal_wrapped(|ui| {
-                ui.label("Manifest URL");
+                ui.label("Source repository");
+                let hint = crate::platform::updater::default_development_repository();
+                let hint = if hint.is_empty() {
+                    "Path to the Nova source checkout".to_owned()
+                } else {
+                    format!("Auto: {hint}")
+                };
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.settings_draft.updates.manifest_url)
-                        .hint_text("Leave blank to use GitHub Releases")
-                        .desired_width(360.0),
+                    egui::TextEdit::singleline(
+                        &mut self.settings_draft.updates.development_repository,
+                    )
+                    .hint_text(hint)
+                    .desired_width(420.0),
                 );
             });
-            ui.label("Trusted update signing keys (one 64-character hex Ed25519 public key per line)");
-            let mut keys_text = self
-                .settings_draft
-                .updates
-                .trusted_public_keys
-                .join("\n");
-            let keys_response = ui.add(
-                egui::TextEdit::multiline(&mut keys_text)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
-            if keys_response.changed() {
-                self.settings_draft.updates.trusted_public_keys = keys_text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(
-                &mut self.settings_draft.updates.auto_check,
-                "Check for updates automatically (startup and periodically)",
-            );
-            if topbar_action_button(
-                ui,
-                &crate::i18n::t("settings.check_updates"),
-                false,
-                &self.palette,
-            )
-            .clicked()
-            {
+            let busy = self.update_task_running();
+            let mut check_commits = false;
+            let mut add_commits = false;
+            let mut restart = false;
+            ui.horizontal_wrapped(|ui| {
+                if topbar_action_button(ui, "Check commits", false, &self.palette).clicked()
+                    && !busy
+                {
+                    check_commits = true;
+                }
+                if topbar_action_button(
+                    ui,
+                    "Add commits & build",
+                    false,
+                    &self.palette,
+                )
+                .clicked()
+                    && !busy
+                {
+                    add_commits = true;
+                }
+                if topbar_action_button(
+                    ui,
+                    &crate::i18n::t("settings.restart_update"),
+                    false,
+                    &self.palette,
+                )
+                .clicked()
+                {
+                    restart = true;
+                }
+            });
+            if check_commits {
                 let updates = self.settings_draft.updates.clone();
-                self.start_update_check_with(&updates);
+                self.start_development_commit_check_with(&updates);
             }
-            if topbar_action_button(
-                ui,
-                &crate::i18n::t("settings.restart_update"),
-                false,
-                &self.palette,
-            )
-            .clicked()
-            {
+            if add_commits {
+                let updates = self.settings_draft.updates.clone();
+                self.start_development_update_with(&updates);
+            }
+            if restart {
                 self.restart_to_install_update(ui.ctx());
             }
-        });
+            ui.checkbox(
+                &mut self.settings_draft.updates.auto_check,
+                "Check for commits automatically (startup and periodically)",
+            );
+            if !self.development_commits.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "New commits ({}):",
+                        self.development_commits.len()
+                    ))
+                    .strong(),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("development-commits")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for commit in &self.development_commits {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {} - {}",
+                                    commit.short_hash, commit.subject, commit.author
+                                ))
+                                .small()
+                                .color(self.palette.text),
+                            )
+                            .on_hover_text(format!("{}\n{}", commit.hash, commit.date));
+                        }
+                    });
+            }
+        } else {
+            ui.label(
+                RichText::new(format!(
+                    "By default Nova checks GitHub Releases ({}) for a newer x64 release, verifies SHA256SUMS.txt, and stages it for automatic installation on the next restart.",
+                    crate::platform::updater::GITHUB_REPOSITORY
+                ))
+                .small()
+                .color(self.palette.muted),
+            );
+            ui.collapsing("Custom signed update manifest (optional)", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Manifest URL");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings_draft.updates.manifest_url)
+                            .hint_text("Leave blank to use GitHub Releases")
+                            .desired_width(360.0),
+                    );
+                });
+                ui.label(
+                    "Trusted update signing keys (one 64-character hex Ed25519 public key per line)",
+                );
+                let mut keys_text = self
+                    .settings_draft
+                    .updates
+                    .trusted_public_keys
+                    .join("\n");
+                let keys_response = ui.add(
+                    egui::TextEdit::multiline(&mut keys_text)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                if keys_response.changed() {
+                    self.settings_draft.updates.trusted_public_keys = keys_text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(
+                    &mut self.settings_draft.updates.auto_check,
+                    "Check for updates automatically (startup and periodically)",
+                );
+                if topbar_action_button(
+                    ui,
+                    &crate::i18n::t("settings.check_updates"),
+                    false,
+                    &self.palette,
+                )
+                .clicked()
+                {
+                    let updates = self.settings_draft.updates.clone();
+                    self.start_update_check_with(&updates);
+                }
+                if topbar_action_button(
+                    ui,
+                    &crate::i18n::t("settings.restart_update"),
+                    false,
+                    &self.palette,
+                )
+                .clicked()
+                {
+                    self.restart_to_install_update(ui.ctx());
+                }
+            });
+        }
         if let Some(line) = self.update_status_line() {
             ui.label(RichText::new(line).small().color(self.palette.muted));
         } else if !release_status.trim().is_empty() {

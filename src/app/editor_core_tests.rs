@@ -1601,6 +1601,38 @@ fn settings_window_renders_all_sections_and_search_finds_command_labels() {
 }
 
 #[test]
+fn settings_development_mode_shows_commit_controls() {
+    let directory = temp_dir("settings-development");
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.settings_open = true;
+    editor.settings_tab = 12;
+    editor.settings_search = "development".to_owned();
+    editor.settings_draft.updates.channel =
+        crate::platform::updater::UpdateChannel::Development;
+    editor.development_commits = vec![crate::platform::updater::DevelopmentCommit {
+        hash: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        short_hash: "0123456".to_owned(),
+        subject: "Add development mode".to_owned(),
+        author: "Nova Dev".to_owned(),
+        date: "2026-12-21T00:00:00Z".to_owned(),
+    }];
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1100.0))),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    output = ctx.run_ui(raw, |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    let texts = painted_texts(&output);
+    assert!(texts.iter().any(|text| text == "Check commits"));
+    assert!(texts.iter().any(|text| text == "Add commits & build"));
+    assert!(texts.iter().any(|text| text.contains("Add development mode")));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
 fn customization_presets_language_overrides_and_validation() {
     let mut ui = settings::UiCustomization::default();
     assert_eq!(ui.ordered_right_panels(), vec![

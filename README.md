@@ -57,6 +57,10 @@ The release workflow builds signed Windows artifacts:
   `SHA256SUMS.txt`/GitHub digest, stages the x64 executable, and installs it on
   the next restart. Custom Ed25519-signed manifests remain available under
   Settings > Updates for operators who prefer a private update endpoint.
+- Development mode: select the `development` channel under Settings >
+  Diagnostics & updates to check commits from a local Nova source checkout,
+  fast-forward them, build the executable with Cargo, and stage it for
+  installation on restart.
 
 Build the artifacts locally with `scripts/build-setup.ps1`,
 `scripts/build-portable.ps1`, `scripts/build-installer.ps1` (requires WiX

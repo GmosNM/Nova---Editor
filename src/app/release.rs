@@ -66,8 +66,18 @@ impl EditorApp {
         self.start_update_check_with(&updates);
     }
 
+    pub(super) fn update_task_running(&self) -> bool {
+        self.update_check_rx.is_some()
+            || self.dev_commit_check_rx.is_some()
+            || self.dev_build_rx.is_some()
+    }
+
     pub(super) fn start_update_check_with(&mut self, updates: &settings::UpdateConfig) {
-        if self.update_check_rx.is_some() {
+        if updates.channel == updater::UpdateChannel::Development {
+            self.start_development_commit_check_with(updates);
+            return;
+        }
+        if self.update_task_running() {
             self.release_status = "An update check is already running".to_owned();
             self.status = self.release_status.clone();
             return;
@@ -137,8 +147,91 @@ impl EditorApp {
         self.announce("Checking for updates");
     }
 
+    pub(super) fn start_development_commit_check_with(
+        &mut self,
+        updates: &settings::UpdateConfig,
+    ) {
+        if self.update_task_running() {
+            self.release_status = "An update check is already running".to_owned();
+            self.status = self.release_status.clone();
+            return;
+        }
+        let repository = updates.effective_development_repository();
+        if repository.trim().is_empty() {
+            self.release_status =
+                "Set the Nova source repository path under Settings > Diagnostics & updates"
+                    .to_owned();
+            self.status = self.release_status.clone();
+            self.announce(self.status.clone());
+            return;
+        }
+        let repository_path = PathBuf::from(repository.trim());
+        let repository_label = repository_path.display().to_string();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(updater::check_development_commits(&repository_path));
+        });
+        self.dev_commit_check_rx = Some(receiver);
+        self.release_status =
+            format!("Checking development commits in {repository_label}...");
+        self.status = self.release_status.clone();
+        self.announce("Checking development commits");
+    }
+
+    pub(super) fn start_development_update_with(
+        &mut self,
+        updates: &settings::UpdateConfig,
+    ) {
+        if self.update_task_running() {
+            self.release_status = "An update task is already running".to_owned();
+            self.status = self.release_status.clone();
+            return;
+        }
+        let repository = updates.effective_development_repository();
+        if repository.trim().is_empty() {
+            self.release_status =
+                "Set the Nova source repository path under Settings > Diagnostics & updates"
+                    .to_owned();
+            self.status = self.release_status.clone();
+            self.announce(self.status.clone());
+            return;
+        }
+        let data_dir = match self.release_data_dir() {
+            Ok(directory) => directory,
+            Err(error) => {
+                self.release_status = format!("Development update failed: {error}");
+                self.status = self.release_status.clone();
+                return;
+            }
+        };
+        let target_exe = match env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                self.release_status =
+                    format!("Could not locate the Nova executable: {error}");
+                self.status = self.release_status.clone();
+                return;
+            }
+        };
+        let repository_path = PathBuf::from(repository.trim());
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(updater::apply_development_update(
+                &data_dir,
+                &repository_path,
+                &target_exe,
+            ));
+        });
+        self.dev_build_rx = Some(receiver);
+        self.release_status =
+            "Adding development commits and building Nova with cargo build --locked --release (this can take a few minutes)..."
+                .to_owned();
+        self.status = self.release_status.clone();
+        self.announce("Adding development commits and building Nova");
+    }
+
     pub(super) fn maybe_auto_check_updates(&mut self) {
-        if !self.config.updates.auto_check || self.update_check_rx.is_some() {
+        if !self.config.updates.auto_check || self.update_task_running() {
             return;
         }
         if self.last_update_auto_check.elapsed() < UPDATE_AUTO_CHECK_INTERVAL {
@@ -149,7 +242,7 @@ impl EditorApp {
     }
 
     pub(super) fn next_update_auto_check_in(&self) -> Option<Duration> {
-        if !self.config.updates.auto_check || self.update_check_rx.is_some() {
+        if !self.config.updates.auto_check || self.update_task_running() {
             return None;
         }
         Some(
@@ -207,6 +300,80 @@ impl EditorApp {
                 self.status = self.release_status.clone();
                 self.announce(self.release_status.clone());
                 logging::warn("updater", &format!("update check failed: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn poll_development_update(&mut self) {
+        if let Some(receiver) = self.dev_commit_check_rx.as_ref() {
+            let result = match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Development commit check stopped unexpectedly".to_owned()))
+                }
+            };
+            if let Some(result) = result {
+                self.dev_commit_check_rx = None;
+                match result {
+                    Ok(commits) => {
+                        let count = commits.len();
+                        self.development_commits = commits;
+                        self.release_status = if count == 0 {
+                            "Development mode: Nova source is up to date with remote commits"
+                                .to_owned()
+                        } else {
+                            format!(
+                                "Development mode: {count} new commit{} available; click Add commits & build",
+                                if count == 1 { "" } else { "s" }
+                            )
+                        };
+                        self.status = self.release_status.clone();
+                        self.announce(self.status.clone());
+                        logging::info("updater", &self.release_status);
+                    }
+                    Err(error) => {
+                        self.release_status =
+                            format!("Development commit check failed: {error}");
+                        self.status = self.release_status.clone();
+                        self.announce(self.release_status.clone());
+                        logging::warn("updater", &self.release_status);
+                    }
+                }
+            }
+        }
+        if let Some(receiver) = self.dev_build_rx.as_ref() {
+            let result = match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Development build stopped unexpectedly".to_owned()))
+                }
+            };
+            if let Some(result) = result {
+                self.dev_build_rx = None;
+                match result {
+                    Ok(build) => {
+                        let added = build.commits.len();
+                        self.development_commits.clear();
+                        self.release_status = format!(
+                            "Development build {} from commit {} is staged ({} commit{} added); use Restart to install update",
+                            build.version,
+                            build.commit,
+                            added,
+                            if added == 1 { "" } else { "s" }
+                        );
+                        self.status = self.release_status.clone();
+                        self.announce(self.status.clone());
+                        logging::info("updater", &self.release_status);
+                    }
+                    Err(error) => {
+                        self.release_status = format!("Development update failed: {error}");
+                        self.status = self.release_status.clone();
+                        self.announce(self.release_status.clone());
+                        logging::warn("updater", &self.release_status);
+                    }
+                }
             }
         }
     }

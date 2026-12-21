@@ -626,6 +626,11 @@ struct EditorApp {
     settings_preview_palette_active: bool,
     update_health_pending: bool,
     update_check_rx: Option<Receiver<Result<crate::platform::updater::UpdateManifest, String>>>,
+    dev_commit_check_rx:
+        Option<Receiver<Result<Vec<crate::platform::updater::DevelopmentCommit>, String>>>,
+    dev_build_rx:
+        Option<Receiver<Result<crate::platform::updater::DevelopmentBuildResult, String>>>,
+    development_commits: Vec<crate::platform::updater::DevelopmentCommit>,
     last_update_auto_check: Instant,
     release_status: String,
     live_announcement: String,
@@ -880,6 +885,9 @@ impl EditorApp {
             settings_preview_palette_active: false,
             update_health_pending: false,
             update_check_rx: None,
+            dev_commit_check_rx: None,
+            dev_build_rx: None,
+            development_commits: Vec::new(),
             last_update_auto_check: Instant::now(),
             release_status: String::new(),
             live_announcement: String::new(),
