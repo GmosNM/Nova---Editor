@@ -437,13 +437,17 @@ bidirectional text shaping (see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)).
 
 ## 1.0.0-rc and 1.0.0 — Stable release
 
-**Status:** `Cargo.toml` is set to `1.0.0-rc.4`; unsigned prerelease
-`v1.0.0-rc.4` was published from `625a900` (including `e0eb55a` Development
-update channel, `5a25707` LSP document-feature UI/localization/enforced
-benchmark budgets, `1e046ca` idle repaint/language-status CI fixes, and
-`dc5663d` expanded post-1.0 roadmap). The rc.4 release build reports
-`Nova 1.0.0-rc.4`, the full local suite passed (622 passed, 0 failed, 13
-ignored), and all 7 uploaded assets matched `SHA256SUMS.txt`/GitHub digests.
+**Status:** `Cargo.toml` is set to `1.0.0-rc.5`; unsigned prerelease
+`v1.0.0-rc.5` was published from `a51d760` (including `a85342c`
+development-mode polish: branch/specific-commit targeting, streamed Cargo
+progress/logs, cancellation, optional `cargo check`/`cargo test`, and
+previous-build restore). The rc.5 release build reports `Nova 1.0.0-rc.5`, the
+full local suite passed (625 passed, 0 failed, 13 ignored), and all 7 uploaded
+assets matched `SHA256SUMS.txt`/GitHub digests. The previous unsigned
+prerelease `v1.0.0-rc.4` was published from `625a900` (including `e0eb55a`
+Development update channel, `5a25707` LSP document-feature
+UI/localization/enforced benchmark budgets, `1e046ca` idle
+repaint/language-status CI fixes, and `dc5663d` expanded post-1.0 roadmap).
 The earlier unsigned prerelease `v1.0.0-rc.3` was published from `1bd5deb`
 (including `d5179cb` multi-server LSP and Git benchmark work plus `416443c`
 GitHub Releases API rate-limit feed fallback). Push CI run
@@ -456,9 +460,10 @@ root matching plus aliased-path regression assertions), and run `50688373086`
 on `5a25707` exposed language-status viewport clipping and an idle benchmark
 clock reset that restarted egui animations (fixed by enlarging the panel and
 keeping the benchmark clock monotonic/isolating update checks). Signed Release
-workflow run `50780675897` for rc.4 failed at `Prepare signing material`
-because signing secrets are unset (earlier rc.3 run `50684873541` failed
-identically). Release workflows and local release tooling are ready;
+workflow run `50786893660` for rc.5 failed at `Prepare signing material`
+because signing secrets are unset (earlier rc.4 run `50780675897` and rc.3 run
+`50684873541` failed identically). Release workflows and local release tooling
+are ready;
 migrations and documentation are complete locally (see
 [docs/MIGRATIONS.md](docs/MIGRATIONS.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
 [docs/TUTORIALS.md](docs/TUTORIALS.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md),
@@ -528,10 +533,11 @@ Do not start new feature scope until the external items in
 **Goal:** make the released editor dependable and make local iteration fast.
 
 **Status:** the development-mode polish items below are implemented on `main`
-with automated coverage: branch/commit target selection, streaming build
-progress/logs with cancellation, optional `cargo check`/`cargo test`, and
-one-click previous-executable restore through the existing health-check/
-rollback backup. Remaining 1.0.x work is stabilization fixes and soak triage.
+and included in `v1.0.0-rc.5` (`a85342c`/`a51d760`) with automated coverage:
+branch/commit target selection, streaming build progress/logs with cancellation,
+optional `cargo check`/`cargo test`, and one-click previous-executable restore
+through the existing health-check/rollback backup. Remaining 1.0.x work is
+stabilization fixes and soak triage.
 
 - Development channel upgrades: choose a branch or specific commits, cancel a
   running Cargo build, show build progress/logs, and optionally run

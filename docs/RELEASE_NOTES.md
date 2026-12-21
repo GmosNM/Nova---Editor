@@ -8,6 +8,36 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
+## 1.0.0-rc.5 (unsigned prerelease)
+
+Unsigned prerelease published 2026-12-21 from commit
+`a51d7606bee944ce98a607782438c2b0d9553f6c` (`v1.0.0-rc.5`). Assets are
+checksum-verified only; no Authenticode signatures, MSI packages, or signed
+update manifests are included until release signing secrets are configured.
+
+### Changes since 1.0.0-rc.4
+
+- Polished development update mode with branch and specific-commit targeting:
+  select a local branch, enter a ref, or click a commit from the check results;
+  clean tracked trees are switched/fast-forwarded or detached safely, remote
+  branches create local tracking branches, and dirty trees are refused.
+- Streamed Cargo build progress and a redacted build log with step labels and a
+  **Cancel build** action that terminates the running process tree.
+- Added optional **Run cargo check before building** and **Run cargo test before
+  staging** gates before the release build and staging steps.
+- Added **Restore previous build** to stage the previous development executable
+  through the existing restart, health-check, and rollback backup pipeline.
+- Expanded automated coverage for branch/commit selection, cancellation,
+  previous-build restoration, and the development-mode settings UI, and updated
+  README, roadmap, and rc checklist documentation.
+
+Local verification: release binary reports `Nova 1.0.0-rc.5`; full suite passed
+(`625 passed, 0 failed, 13 ignored`); 7 release assets uploaded and verified
+against `SHA256SUMS.txt` and GitHub digests. Push CI and signed release workflow
+results for the version-bump commit are tracked in
+[RC_CHECKLIST.md](RC_CHECKLIST.md); the signed workflow fails closed while
+signing secrets remain unset.
+
 ## 1.0.0-rc.4 (unsigned prerelease)
 
 Unsigned prerelease published 2026-12-21 from commit
@@ -174,7 +204,7 @@ and final sign-off.
   titles/subtitles, language-server document-feature controls, accessibility/
   release controls, and selected command labels; untranslated UI strings fall
   back to English or user locale overlays.
-- Unsigned prerelease builds (such as `v1.0.0-rc.4`) ship with
+- Unsigned prerelease builds (such as `v1.0.0-rc.5`) ship with
   `SHA256SUMS.txt` checksums but without Authenticode signatures, MSI packages,
   or signed update manifests until release signing secrets are configured.
 
