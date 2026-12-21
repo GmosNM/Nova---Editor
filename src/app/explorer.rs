@@ -17,6 +17,7 @@ pub(super) struct ExplorerState {
     exclude_patterns: Vec<String>,
     nesting_rules: Vec<workspace::NestingRule>,
     custom_icons: Vec<(String, String)>,
+    manual_icons: Vec<(String, String)>,
     configured: bool,
 }
 
@@ -113,6 +114,14 @@ impl ExplorerState {
 
     pub(super) fn custom_icon<'a>(&'a self, entry: &WorkspaceEntry) -> Option<&'a str> {
         resolve_custom_icon(&self.custom_icons, &entry.name, entry.is_dir)
+    }
+
+    pub(super) fn set_manual_icons(&mut self, icons: Vec<(String, String)>) {
+        self.manual_icons = icons;
+    }
+
+    pub(super) fn manual_icon<'a>(&'a self, entry: &WorkspaceEntry) -> Option<&'a str> {
+        resolve_custom_icon(&self.manual_icons, &entry.name, entry.is_dir)
     }
 
     pub(super) fn focus_root(&self, ctx: &egui::Context) -> bool {
@@ -748,6 +757,7 @@ impl EditorApp {
             .explorer_hidden_override
             .unwrap_or(self.config.explorer_show_hidden);
         let mut custom_icons = self.config.custom_icons.clone();
+        self.explorer.set_manual_icons(parse_custom_icons(&self.config.custom_icons));
         let extension_icons = self
             .extensions
             .icon_mappings(&self.config.ui.icon_theme, self.workspace_trusted());
@@ -760,6 +770,10 @@ impl EditorApp {
             }
             custom_icons.push_str(&format!("{pattern}={badge}"));
         }
+        let icon_theme = self.config.ui.icon_theme.clone();
+        let workspace_trusted = self.workspace_trusted();
+        self.file_icons
+            .sync(ui.ctx(), &self.extensions, &icon_theme, workspace_trusted);
         self.explorer.configure(
             show_hidden,
             &self.config.explorer_include,
@@ -1039,12 +1053,40 @@ impl EditorApp {
                                 !*collapsed,
                                 self.palette.muted,
                             );
-                            draw_explorer_folder_glyph(
-                                &painter,
-                                Pos2::new(row_rect.left() + 36.5, y),
-                                14.0,
-                                self.palette.accent,
-                            );
+                            let folder_center = Pos2::new(row_rect.left() + 36.5, y);
+                            let folder_painted = if matches!(
+                                self.config.ui.icon_style,
+                                settings::IconStyle::Badges
+                            ) {
+                                if let Some(paint) = self.file_icons.folder_icon(
+                                    ui.ctx(),
+                                    name,
+                                    !*collapsed,
+                                    true,
+                                ) {
+                                    let accent = self.palette.accent;
+                                    self.file_icons.paint(
+                                        &painter,
+                                        folder_center,
+                                        paint,
+                                        accent,
+                                        16.0,
+                                    );
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if !folder_painted {
+                                draw_explorer_folder_glyph(
+                                    &painter,
+                                    folder_center,
+                                    14.0,
+                                    self.palette.accent,
+                                );
+                            }
                             painter.text(
                                 Pos2::new(row_rect.left() + 55.0, y),
                                 Align2::LEFT_CENTER,
@@ -1272,6 +1314,7 @@ impl EditorApp {
                             }
                             let x = rect.left() + 12.0 + *depth as f32 * 14.0;
                             let y = rect.center().y;
+                            let icon_style = self.config.ui.icon_style;
                             if entry.is_dir {
                                 draw_explorer_chevron(
                                     &painter,
@@ -1279,14 +1322,39 @@ impl EditorApp {
                                     expanded,
                                     self.palette.muted,
                                 );
-                                draw_explorer_folder_glyph(
-                                    &painter,
-                                    Pos2::new(x + 24.5, y),
-                                    14.0,
-                                    self.palette.accent,
-                                );
+                                let folder_center = Pos2::new(x + 24.5, y);
+                                let themed = if matches!(
+                                    icon_style,
+                                    settings::IconStyle::Badges
+                                ) {
+                                    self.file_icons.folder_icon(
+                                        ui.ctx(),
+                                        &entry.name,
+                                        expanded,
+                                        false,
+                                    )
+                                } else {
+                                    None
+                                };
+                                if let Some(paint) = themed {
+                                    let accent = self.palette.accent;
+                                    self.file_icons.paint(
+                                        &painter,
+                                        folder_center,
+                                        paint,
+                                        accent,
+                                        16.0,
+                                    );
+                                } else {
+                                    draw_explorer_folder_glyph(
+                                        &painter,
+                                        folder_center,
+                                        14.0,
+                                        self.palette.accent,
+                                    );
+                                }
                             } else {
-                                match self.config.ui.icon_style {
+                                match icon_style {
                                     settings::IconStyle::Hidden => {
                                         painter.circle_filled(
                                             Pos2::new(x + 24.5, y),
@@ -1295,27 +1363,53 @@ impl EditorApp {
                                         );
                                     }
                                     style => {
-                                        let (icon, icon_color) = if let Some(custom) =
-                                            self.explorer.custom_icon(entry)
+                                        let manual =
+                                            self.explorer.manual_icon(entry).map(str::to_owned);
+                                        let themed = if manual.is_none()
+                                            && matches!(style, settings::IconStyle::Badges)
                                         {
-                                            (custom, self.palette.accent)
+                                            self.file_icons.file_icon(
+                                                ui.ctx(),
+                                                &entry.path,
+                                                &entry.name,
+                                            )
                                         } else {
-                                            workspace_entry_icon(entry)
+                                            None
                                         };
-                                        let icon_color = if matches!(
-                                            style,
-                                            settings::IconStyle::Minimal
-                                        ) {
-                                            self.palette.muted
+                                        let center = Pos2::new(x + 24.5, y);
+                                        if let Some(paint) = themed {
+                                            let accent = self.palette.accent;
+                                            self.file_icons.paint(
+                                                &painter,
+                                                center,
+                                                paint,
+                                                accent,
+                                                16.0,
+                                            );
                                         } else {
-                                            icon_color
-                                        };
-                                        draw_explorer_file_badge(
-                                            &painter,
-                                            Pos2::new(x + 24.5, y),
-                                            icon,
-                                            icon_color,
-                                        );
+                                            let (icon, icon_color) = if let Some(custom) = manual
+                                                .as_deref()
+                                                .or_else(|| self.explorer.custom_icon(entry))
+                                            {
+                                                (custom, self.palette.accent)
+                                            } else {
+                                                workspace_entry_icon(entry)
+                                            };
+                                            let icon_color = if matches!(
+                                                style,
+                                                settings::IconStyle::Minimal
+                                            ) {
+                                                self.palette.muted
+                                            } else {
+                                                icon_color
+                                            };
+                                            draw_explorer_file_badge(
+                                                &painter,
+                                                center,
+                                                icon,
+                                                icon_color,
+                                            );
+                                        }
                                     }
                                 }
                             }

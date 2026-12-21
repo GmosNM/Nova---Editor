@@ -436,7 +436,17 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
         if let Some(icon_themes) = contributes_value.get("iconThemes").and_then(Value::as_array) {
             for icon_theme in icon_themes {
                 let label = localized_text(icon_theme.get("label"), &nls);
-                let id = slug_id(&label);
+                let raw_id = string_field(icon_theme.get("id"));
+                let id = if raw_id.trim().is_empty() {
+                    slug_id(&label)
+                } else {
+                    raw_id.trim().to_ascii_lowercase()
+                };
+                let label = if label.trim().is_empty() {
+                    id.clone()
+                } else {
+                    label
+                };
                 let Some(path) = icon_theme.get("path").and_then(Value::as_str) else {
                     warnings.push(format!("Icon theme '{label}' has no path; skipped."));
                     continue;
@@ -447,7 +457,6 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
                 {
                     Some(theme_json) => {
                         let mut mappings = BTreeMap::new();
-                        let definitions = theme_json.get("iconDefinitions").and_then(Value::as_object);
                         if let Some(extensions) =
                             theme_json.get("fileExtensions").and_then(Value::as_object)
                         {
@@ -467,11 +476,11 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
                                 mappings.insert(name.to_ascii_lowercase(), badge);
                             }
                         }
-                        let _ = definitions;
                         contributes.icon_themes.push(IconThemeContribution {
                             id,
                             label,
                             mappings,
+                            path: path.trim().to_owned(),
                         });
                     }
                     None => warnings.push(format!(
@@ -1059,6 +1068,9 @@ mod tests {
         assert_eq!(loaded.manifest.contributes.themes[0].colors.comment.as_deref(), Some("#777777"));
         assert_eq!(loaded.manifest.contributes.themes[0].colors.keyword.as_deref(), Some("#cc66ff"));
         assert_eq!(loaded.manifest.contributes.themes[0].colors.accent.as_deref(), Some("#ff8800"));
+        assert_eq!(loaded.manifest.contributes.icon_themes[0].id, "sample-icons");
+        assert_eq!(loaded.manifest.contributes.icon_themes[0].label, "Sample Icons");
+        assert_eq!(loaded.manifest.contributes.icon_themes[0].path, "./icons.json");
         assert_eq!(loaded.manifest.contributes.icon_themes[0].mappings.get("rs").map(String::as_str), Some("RS"));
         assert_eq!(loaded.manifest.contributes.snippets[0].prefix, "clog");
         assert_eq!(loaded.manifest.contributes.snippets[0].body.text(), "console.log($1);\n$0");

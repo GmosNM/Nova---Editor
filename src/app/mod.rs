@@ -8,6 +8,7 @@ mod editing;
 mod editing_tools;
 mod explorer;
 mod extensions_ui;
+mod file_icons;
 mod files;
 mod git;
 mod input;
@@ -479,6 +480,7 @@ struct EditorApp {
     tabs: TabManager,
     workspace: Workspace,
     explorer: ExplorerState,
+    file_icons: file_icons::FileIconCache,
     terminal: Terminal,
     focus_initialized: bool,
     force_quit: bool,
@@ -742,6 +744,7 @@ impl EditorApp {
             tabs: TabManager::new(Document::new(file, content, status)),
             workspace: Workspace::default(),
             explorer: ExplorerState::default(),
+            file_icons: file_icons::FileIconCache::default(),
             terminal: Terminal::with_config(config.terminal.clone()),
             focus_initialized: false,
             force_quit: false,

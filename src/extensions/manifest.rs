@@ -312,6 +312,8 @@ pub struct IconThemeContribution {
     pub id: String,
     pub label: String,
     pub mappings: BTreeMap<String, String>,
+    #[serde(alias = "themePath")]
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -705,6 +707,12 @@ impl ExtensionManifest {
         for icon_theme in &self.contributes.icon_themes {
             if icon_theme.id.trim().is_empty() {
                 errors.push("icon theme contributions need an id".to_owned());
+            }
+            if !icon_theme.path.trim().is_empty() && !safe_relative_path(&icon_theme.path) {
+                errors.push(format!(
+                    "icon theme '{}' path '{}' escapes the package",
+                    icon_theme.id, icon_theme.path
+                ));
             }
             for (pattern, icon) in &icon_theme.mappings {
                 if pattern.trim().is_empty() || icon.trim().is_empty() {

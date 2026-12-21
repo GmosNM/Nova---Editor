@@ -21,3 +21,4 @@ sha2 = "0.11"
 flate2 = "1.1"
 crc32fast = "1.5"
 png = "0.18"
+resvg = { version = "0.51", default-features = false }

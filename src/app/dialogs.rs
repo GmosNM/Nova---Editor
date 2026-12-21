@@ -4037,7 +4037,7 @@ impl EditorApp {
         add_text_edit_context_menu(&response, ui.ctx(), &self.settings_draft.custom_icons);
         ui.label(
             RichText::new(
-                "Patterns match exact names, extensions, or globs. Badges are drawn as 1-3 character labels; extension icon themes are merged after custom mappings. Built-in icons cover source code, web, data/config, lockfiles, Docker/Makefiles, docs, images, media, archives, fonts, binaries and shell scripts.",
+                "Patterns match exact names, extensions, or globs. Badges are drawn as 1-3 character labels; extension icon themes are merged after custom mappings. VS Code icon themes with SVG, PNG, or font icons are rendered from the extension package. Built-in icons cover source code, web, data/config, lockfiles, Docker/Makefiles, docs, images, media, archives, fonts, binaries and shell scripts.",
             )
             .small()
             .color(self.palette.muted),
@@ -4066,8 +4066,13 @@ impl EditorApp {
             preview_mappings.push_str(&format!("{pattern}={badge}"));
         }
         let preview_icons = explorer::parse_custom_icons(&preview_mappings);
+        let manual_preview_icons = explorer::parse_custom_icons(&self.settings_draft.custom_icons);
         let preview_style = self.settings_draft.ui.icon_style;
         let preview_palette = self.palette;
+        let preview_theme = self.settings_draft.ui.icon_theme.clone();
+        let workspace_trusted = self.workspace_trusted();
+        self.file_icons
+            .sync(ui.ctx(), &self.extensions, &preview_theme, workspace_trusted);
         ui.label(RichText::new("Icon preview").small().color(preview_palette.muted));
         ui.horizontal_wrapped(|ui| {
             for name in [
@@ -4083,28 +4088,38 @@ impl EditorApp {
                     name: name.to_owned(),
                     is_dir: false,
                 };
-                let (icon, color) = if let Some(custom) =
-                    explorer::resolve_custom_icon(&preview_icons, name, false)
-                {
-                    (custom.to_owned(), preview_palette.accent)
-                } else {
-                    let (icon, color) = workspace_entry_icon(&entry);
-                    (icon.to_owned(), color)
-                };
-                let color = if matches!(preview_style, settings::IconStyle::Minimal) {
-                    preview_palette.muted
-                } else {
-                    color
-                };
                 let (rect, _) =
                     ui.allocate_exact_size(Vec2::new(92.0, 48.0), egui::Sense::hover());
+                let center = Pos2::new(rect.center().x, rect.center().y - 7.0);
+                let manual_override =
+                    explorer::resolve_custom_icon(&manual_preview_icons, name, false).is_some();
+                let themed = if !manual_override
+                    && matches!(preview_style, settings::IconStyle::Badges)
+                {
+                    self.file_icons.file_icon(ui.ctx(), &entry.path, name)
+                } else {
+                    None
+                };
                 let painter = ui.painter();
-                explorer::draw_explorer_file_badge(
-                    painter,
-                    Pos2::new(rect.center().x, rect.center().y - 7.0),
-                    &icon,
-                    color,
-                );
+                if let Some(paint) = themed {
+                    self.file_icons
+                        .paint(painter, center, paint, preview_palette.accent, 20.0);
+                } else {
+                    let (icon, color) = if let Some(custom) =
+                        explorer::resolve_custom_icon(&preview_icons, name, false)
+                    {
+                        (custom.to_owned(), preview_palette.accent)
+                    } else {
+                        let (icon, color) = workspace_entry_icon(&entry);
+                        (icon.to_owned(), color)
+                    };
+                    let color = if matches!(preview_style, settings::IconStyle::Minimal) {
+                        preview_palette.muted
+                    } else {
+                        color
+                    };
+                    explorer::draw_explorer_file_badge(painter, center, &icon, color);
+                }
                 painter.text(
                     Pos2::new(rect.center().x, rect.center().y + 15.0),
                     egui::Align2::CENTER_CENTER,

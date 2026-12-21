@@ -2,6 +2,7 @@ pub mod context;
 pub mod dev;
 pub mod external;
 pub mod grammar;
+pub mod icons;
 pub mod manifest;
 pub mod marketplace;
 pub mod registry;
@@ -642,6 +643,45 @@ impl ExtensionManager {
             .into_iter()
             .map(|(pattern, badge)| (pattern.to_string(), badge.to_string()))
             .collect()
+    }
+
+    pub fn icon_theme_source(
+        &self,
+        theme_id: &str,
+        workspace_trusted: bool,
+    ) -> Option<icons::IconThemeSource> {
+        let theme_id = theme_id.trim();
+        if theme_id.is_empty() {
+            return None;
+        }
+        let extensions = self.active_extensions(workspace_trusted);
+        for qualified in [true, false] {
+            for extension in &extensions {
+                let manifest = &extension.manifest;
+                for theme in &manifest.contributes.icon_themes {
+                    let matches = if qualified {
+                        format!("{}:{}", manifest.id(), theme.id) == theme_id
+                    } else {
+                        theme.id == theme_id
+                    };
+                    if matches {
+                        return Some(icons::IconThemeSource {
+                            extension_id: manifest.id(),
+                            theme_id: theme.id.clone(),
+                            label: if theme.label.trim().is_empty() {
+                                theme.id.clone()
+                            } else {
+                                theme.label.clone()
+                            },
+                            package_root: extension.path.clone(),
+                            theme_path: theme.path.clone(),
+                            mappings: theme.mappings.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
