@@ -440,15 +440,18 @@ bidirectional text shaping (see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)).
 **Status:** `Cargo.toml` is set to `1.0.0-rc.3`; unsigned prerelease
 `v1.0.0-rc.3` was published from `1bd5deb` (including `d5179cb` multi-server LSP
 and Git benchmark work plus `416443c` GitHub Releases API rate-limit feed
-fallback). Push CI run `50685262554` on `467b39c` succeeded in the Dependency
-audit and Startup/typing/Git/SBOM jobs but failed the Tests and soak smoke job
-at the multi-server LSP `diagnostics_for_path` assertion because a CI temp-path
-alias/canonicalization mismatch left the stored diagnostic path unmatched;
-path matching and root containment now canonicalize and normalize extended
-prefixes, with an aliased-path regression assertion. Signed Release workflow
-run `50684873541` failed at `Prepare signing material` because signing secrets
-are unset. Release workflows and local release tooling are ready; migrations
-and documentation are complete locally (see
+fallback). Push CI run [`50752303894`](https://github.com/GmosNM/Nova---Editor/actions/runs/50752303894)
+on `1e046ca` passed all three jobs (Tests and soak smoke, Dependency audit, and
+Startup/typing/memory/Git/SBOM validation). Earlier run `50685262554` on
+`467b39c` exposed a CI temp-path alias mismatch in the multi-server
+`diagnostics_for_path` assertion (fixed with canonicalized/normalized path and
+root matching plus aliased-path regression assertions), and run `50688373086`
+on `5a25707` exposed language-status viewport clipping and an idle benchmark
+clock reset that restarted egui animations (fixed by enlarging the panel and
+keeping the benchmark clock monotonic/isolating update checks). Signed Release
+workflow run `50684873541` failed at `Prepare signing material` because signing
+secrets are unset. Release workflows and local release tooling are ready;
+migrations and documentation are complete locally (see
 [docs/MIGRATIONS.md](docs/MIGRATIONS.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
 [docs/TUTORIALS.md](docs/TUTORIALS.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md),
 [docs/FAQ.md](docs/FAQ.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
@@ -459,8 +462,7 @@ priority, broadcast sync, fixture tests) plus LSP document-feature UI (semantic
 tokens, code lenses, folding ranges, document links with settings, commands,
 rendering, and tests), catalog localization coverage with key-parity/duplicate/
 empty-value tests, enforced typing/large-file/memory/idle benchmark budgets
-and CI memory steps, and documentation consistency; the follow-up push CI run
-is pending. Remaining rc/stable work
+and CI memory steps, and documentation consistency. Remaining rc/stable work
 is tracked with evidence fields in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md):
 tagged build with signing secrets, clean-machine install/upgrade/uninstall
 runs, upgrades from every prior published release, updater rollback test,
