@@ -4,17 +4,19 @@ Nova is a fast, local-first text editor for Windows, written in Rust. This
 roadmap tracks what is complete, what remains for the 1.0 release line, and the
 post-1.0 feature milestones.
 
-**Status snapshot (2026-12-21):**
+**Status snapshot (2026-12-22):**
 
 - [x] 0.1–0.10 feature lines implemented with automated coverage.
 - [x] 1.0 migrations, documentation, security/release tooling, and local
   quality gates completed.
-- [x] Unsigned prerelease `v1.0.0-rc.6` published from `8ed5045` with the
-  post-rc.5 1.1.0–1.3.0 upgrades (`3bebbc1`) and installer UI polish; 7 assets
-  and SHA-256 digests verified. Earlier `v1.0.0-rc.5` was published from
-  `a51d760` with development-mode polish (`a85342c`).
-- [x] Full locked suite passed on the rc.6 tree: `641 passed, 0 failed, 13
-  ignored` (654 tests; 113.99 s).
+- [x] Unsigned prerelease `v1.0.0-rc.7` published from `ad6804e` with VS Code
+  marketplace icon theme asset/font rendering; 7 assets and SHA-256 digests
+  verified. Earlier `v1.0.0-rc.6` was published from `8ed5045` with the
+  post-rc.5 1.1.0–1.3.0 upgrades (`3bebbc1`) and installer UI polish, and
+  `v1.0.0-rc.5` was published from `a51d760` with development-mode polish
+  (`a85342c`).
+- [x] Full locked suite passed on the rc.7 tree: `649 passed, 0 failed, 13
+  ignored` (662 tests; 126.03 s).
 - [ ] Continued localization/RTL breadth beyond the documented partial scope,
   and signed 1.0.0 release plus remaining external/manual sign-off gates.
 
@@ -52,7 +54,7 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 - [x] **0.8.0 — AI development partner** — core platform done.
 - [x] **0.9.0 — Extensibility and customization** — core platform done.
 - [x] **0.10.0 — Platform polish and hardening** — local work done.
-- [x] **1.0.0-rc** — unsigned rc.1–rc.6 prereleases published.
+- [x] **1.0.0-rc** — unsigned rc.1–rc.7 prereleases published.
 - [ ] **1.0.0 — Stable release** — external release gates pending.
 - [ ] **1.0.x — Stabilization and development polish** — development-mode
   polish done; stabilization and end-to-end verification remaining.
@@ -214,7 +216,7 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 
 ### Done locally
 
-- [x] `Cargo.toml`/`Cargo.lock` versioned `1.0.0-rc.6`.
+- [x] `Cargo.toml`/`Cargo.lock` versioned `1.0.0-rc.7`.
 - [x] Settings v5, keybinding, `.nova-workspace` v1, and extension API v1
   migrations documented and tested.
 - [x] User guide, tutorials, troubleshooting, FAQ, architecture, migrations,
@@ -222,9 +224,11 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
   checklist documentation refreshed.
 - [x] Local check, full test suite, formatting hygiene, locked release build,
   benchmark coverage, and `git diff --check` green.
-- [x] Unsigned prereleases `v1.0.0-rc.1` through `v1.0.0-rc.6` published with
-  checksum-verified artifacts; rc.6 release (including 1.1.0–1.3.0 upgrades and
-  installer UI polish):
+- [x] Unsigned prereleases `v1.0.0-rc.1` through `v1.0.0-rc.7` published with
+  checksum-verified artifacts; rc.7 release (VS Code marketplace icon theme
+  asset/font rendering):
+  [v1.0.0-rc.7](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.7);
+  rc.6 release (including 1.1.0–1.3.0 upgrades and installer UI polish):
   [v1.0.0-rc.6](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.6).
 
 ### Remaining release gates
@@ -365,6 +369,13 @@ Included in unsigned prerelease `v1.0.0-rc.6`:
   performance limits), hot-reload polish, and clear diagnostic logs.
 - [x] Live theme/icon editor with preview and import/export (`nova-theme/v1`,
   `nova-icons/v1`).
+
+Included in unsigned prerelease `v1.0.0-rc.7`:
+
+- [x] VS Code marketplace icon themes (`contributes.iconThemes`) render
+  packaged SVG/PNG assets and ttf/otf icon fonts in the explorer, with
+  qualified theme selection in Settings > UI & icons > File icons, bounded
+  assets/fonts/caches, and package-root path validation.
 
 Still partial:
 

@@ -8,6 +8,37 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
+## 1.0.0-rc.7 (unsigned prerelease)
+
+Unsigned prerelease published 2026-12-22 from commit
+`ad6804e40bc9376ce30cd6c0739f96d2582c10e5` (`v1.0.0-rc.7`) on `main`. Assets
+are checksum-verified only; no Authenticode signatures, MSI packages, or signed
+update manifests are included until release signing secrets are configured.
+
+### Changes since 1.0.0-rc.6
+
+- Installed VS Code marketplace icon themes (`contributes.iconThemes`) now
+  render packaged SVG/PNG icon assets and icon fonts in the explorer, with
+  qualified `publisher.extension:theme` selection under Settings > UI & icons >
+  File icons > Icon theme and preview before saving.
+- Supported theme mappings include `iconDefinitions`, file/folder/root/expanded
+  defaults, extension/name/language/folder maps, SVG rasterization and PNG
+  decoding, ttf/otf icon fonts with characters/colors/size percentages,
+  canonical package-root path validation, and bounded theme/asset/font/cache
+  limits.
+- Note: installing an icon theme extension does not auto-select it; choose a
+  valid theme and click Save. A selected theme whose extension package lacks
+  referenced assets renders no custom icons.
+
+Local verification: `cargo check --locked --all-targets` clean; full locked
+suite 662 tests: 649 passed, 0 failed, 13 ignored (126.03 s on the rc.7 version
+bump); `cargo build --locked --release` succeeds and the binary reports
+`Nova 1.0.0-rc.7`; 7 release assets uploaded and verified against
+`SHA256SUMS.txt` and GitHub digests. Push CI and signed release workflow
+results for the version-bump commit are tracked in
+[RC_CHECKLIST.md](RC_CHECKLIST.md); the signed workflow fails closed while
+signing secrets remain unset.
+
 ## 1.0.0-rc.6 (unsigned prerelease)
 
 Unsigned prerelease published 2026-12-21 from commit
