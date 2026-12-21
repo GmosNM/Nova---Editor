@@ -1238,12 +1238,62 @@ impl EditorApp {
         }
     }
 
+    pub(super) fn workspace_settings_for_path(
+        &self,
+        path: Option<&Path>,
+    ) -> settings::WorkspaceSettings {
+        let mut layered = self.workspace_state.workspace_file_settings.clone();
+        if let Some(path) = path {
+            if let Some((_, root_settings)) = self
+                .workspace_state
+                .root_workspace_settings
+                .iter()
+                .filter(|(root, _)| path.starts_with(root))
+                .max_by_key(|(root, _)| root.as_os_str().len())
+            {
+                layered.overlay(root_settings);
+                return layered;
+            }
+        }
+        if let Some((_, root_settings)) = self.workspace_state.root_workspace_settings.first() {
+            layered.overlay(root_settings);
+        }
+        layered
+    }
+
+    pub(super) fn set_root_workspace_settings(
+        &mut self,
+        root: &Path,
+        settings: settings::WorkspaceSettings,
+    ) {
+        let canonical = workspace_ui::canonical_or_self(root);
+        if let Some((_, existing)) = self
+            .workspace_state
+            .root_workspace_settings
+            .iter_mut()
+            .find(|(candidate, _)| workspace_ui::canonical_or_self(candidate) == canonical)
+        {
+            *existing = settings;
+        } else {
+            self.workspace_state
+                .root_workspace_settings
+                .push((canonical, settings));
+        }
+    }
+
     pub(super) fn apply_effective_config(&mut self) {
         let previous_vim = self.config.vim_mode;
-        self.config = self.workspace_settings.apply_to(&self.base_config);
-        self.word_wrap = self
+        let previous_effective_wrap = self.config.word_wrap;
+        let layered = self.workspace_settings_for_path(self.file.as_deref());
+        self.config = layered.apply_to(&self.base_config);
+        let effective_wrap = self
             .config
             .word_wrap_for_path(self.file.as_deref());
+        if effective_wrap != previous_effective_wrap
+            || self.word_wrap == previous_effective_wrap
+        {
+            self.word_wrap = effective_wrap;
+        }
         if !self.config.smooth_scroll || self.config.reduced_motion {
             self.display_scroll_row = self.scroll_row as f32;
         }
@@ -1284,15 +1334,24 @@ impl EditorApp {
     }
 
     pub(super) fn reload_workspace_settings(&mut self) {
-        let mut layered = self.workspace_state.workspace_file_settings.clone();
-        if let Some(root) = self.workspace.root() {
+        let roots = self.workspace.roots().to_vec();
+        let mut per_root = Vec::new();
+        for root in &roots {
             match settings::load_workspace_settings(root) {
-                Ok(Some(loaded)) => layered.overlay(&loaded),
+                Ok(Some(loaded)) => per_root.push((root.clone(), loaded)),
                 Ok(None) => {}
                 Err(error) => {
-                    self.status = format!("Could not load workspace settings: {error}");
+                    self.status = format!(
+                        "Could not load folder settings for {}: {error}",
+                        root.display()
+                    );
                 }
             }
+        }
+        self.workspace_state.root_workspace_settings = per_root;
+        let mut layered = self.workspace_state.workspace_file_settings.clone();
+        if let Some((_, root_settings)) = self.workspace_state.root_workspace_settings.first() {
+            layered.overlay(root_settings);
         }
         self.workspace_settings = layered;
         self.apply_effective_config();

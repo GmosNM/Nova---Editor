@@ -46,6 +46,7 @@ pub(super) struct ExtensionsUiState {
     pub remote_job: Option<Receiver<RemoteJobMessage>>,
     pub remote_downloading: Option<String>,
     pub remote_staging: Option<PathBuf>,
+    pub category_filter: String,
 }
 
 #[derive(Clone, Debug)]
@@ -325,6 +326,46 @@ impl EditorApp {
         }
         self.tab_syntax.clear();
         self.syntax_dirty = true;
+        let adapters = self.extensions.debug_adapters(self.workspace_trusted());
+        self.debug.set_extension_adapters(adapters);
+    }
+
+    pub(super) fn extension_context_state(
+        &self,
+        editor_focused: bool,
+        explorer_focused: bool,
+        terminal_focused: bool,
+    ) -> crate::extensions::context::ContextState {
+        let mut context = crate::extensions::context::ContextState::platform_default();
+        context.editor_focused = editor_focused;
+        context.editor_text_focus = editor_focused;
+        context.explorer_focused = explorer_focused;
+        context.terminal_focused = terminal_focused;
+        context.debug_active = self.debug.active().is_some();
+        context.has_workspace = !self.workspace.roots().is_empty();
+        context.workspace_trusted = self.workspace_trusted();
+        context.is_untitled = self.file.is_none();
+        if let Some(path) = self.file.as_deref() {
+            context.in_workspace = self
+                .workspace
+                .roots()
+                .iter()
+                .any(|root| path.starts_with(root));
+            context.resource_scheme = Some("file".to_owned());
+            context.resource_extname = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(|extension| format!(".{}", extension.to_ascii_lowercase()));
+            context.resource_language = self.editor_language_id();
+            context.resource_filename = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned);
+            context.resource_dirname = path
+                .parent()
+                .map(|parent| parent.display().to_string());
+        }
+        context
     }
 
     pub(super) fn extension_language_contribution_for_path(
@@ -376,10 +417,19 @@ impl EditorApp {
 
     pub(super) fn extension_menu_items(&self, menu_name: &str) -> Vec<ExtensionMenuItem> {
         let mut items = Vec::new();
+        let lower_menu = menu_name.to_ascii_lowercase();
+        let editor_focused = lower_menu.starts_with("editor");
+        let explorer_focused = lower_menu.starts_with("explorer");
+        let terminal_focused = lower_menu.starts_with("terminal");
+        let context =
+            self.extension_context_state(editor_focused, explorer_focused, terminal_focused);
         for manifest in self.active_extension_manifests() {
             let extension_id = manifest.id();
             for menu in &manifest.contributes.menus {
                 if !menu.menu.eq_ignore_ascii_case(menu_name) {
+                    continue;
+                }
+                if !crate::extensions::context::evaluate_when(&menu.when, &context) {
                     continue;
                 }
                 let command = menu.command.trim();
@@ -844,7 +894,83 @@ impl EditorApp {
                     .color(self.palette.muted),
             );
         });
+        let mut offline_pick = false;
+        let mut categories: Vec<String> = Vec::new();
+        if let Some(scan) = &self.extensions_ui.scan {
+            for entry in &scan.entries {
+                for category in &entry.manifest.categories {
+                    if !categories
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(category))
+                    {
+                        categories.push(category.clone());
+                    }
+                }
+            }
+        }
+        for entry in &self.extensions_ui.remote_results {
+            for category in &entry.categories {
+                if !categories
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(category))
+                {
+                    categories.push(category.clone());
+                }
+            }
+        }
+        categories.sort_by_key(|category| category.to_ascii_lowercase());
+        ui.horizontal(|ui| {
+            ui.label("Category");
+            let selected_label = if self.extensions_ui.category_filter.is_empty() {
+                "All categories".to_owned()
+            } else {
+                self.extensions_ui.category_filter.clone()
+            };
+            egui::ComboBox::from_id_salt("extensions_category_filter")
+                .selected_text(selected_label)
+                .width(190.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.extensions_ui.category_filter,
+                        String::new(),
+                        "All categories",
+                    );
+                    for category in &categories {
+                        let selected = self
+                            .extensions_ui
+                            .category_filter
+                            .eq_ignore_ascii_case(category);
+                        if ui.selectable_label(selected, category).clicked() {
+                            self.extensions_ui.category_filter = category.clone();
+                        }
+                    }
+                });
+            if ui
+                .button("Install from folder (offline)...")
+                .on_hover_text(
+                    "Review and install a package folder copied to disk without using the marketplace or network.",
+                )
+                .clicked()
+            {
+                offline_pick = true;
+            }
+            if !self.extensions_ui.category_filter.is_empty() {
+                if ui.button("Clear filter").clicked() {
+                    self.extensions_ui.category_filter.clear();
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "Filtering by {} across {} categories",
+                        self.extensions_ui.category_filter,
+                        categories.len()
+                    ))
+                    .size(11.0)
+                    .color(self.palette.muted),
+                );
+            }
+        });
         let query = self.extensions_ui.query.trim().to_ascii_lowercase();
+        let selected_category = self.extensions_ui.category_filter.clone();
         let scan = self.extensions_ui.scan.clone();
         let remote_entries = self.extensions_ui.remote_results.clone();
         let remote_error = self.extensions_ui.remote_error.clone();
@@ -863,12 +989,22 @@ impl EditorApp {
                 ui.label(RichText::new("Local marketplace packages").strong());
                 let mut shown = 0usize;
                 for entry in &scan.entries {
+                    if !selected_category.is_empty()
+                        && !entry
+                            .manifest
+                            .categories
+                            .iter()
+                            .any(|category| category.eq_ignore_ascii_case(&selected_category))
+                    {
+                        continue;
+                    }
                     let haystack = format!(
-                        "{} {} {} {}",
+                        "{} {} {} {} {}",
                         entry.id(),
                         entry.manifest.display_name(),
                         entry.manifest.description,
-                        entry.manifest.publisher
+                        entry.manifest.publisher,
+                        entry.manifest.categories.join(" ")
                     )
                     .to_ascii_lowercase();
                     if !query.is_empty() && !haystack.contains(&query) {
@@ -909,6 +1045,16 @@ impl EditorApp {
                             });
                             if !entry.manifest.description.trim().is_empty() {
                                 ui.label(&entry.manifest.description);
+                            }
+                            if !entry.manifest.categories.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Categories: {}",
+                                        entry.manifest.categories.join(", ")
+                                    ))
+                                    .size(11.0)
+                                    .color(self.palette.muted),
+                                );
                             }
                             let signature = entry.signature.label();
                             let signature_color = if entry.signature.installable(false) {
@@ -1021,6 +1167,14 @@ impl EditorApp {
                 }
             }
             for entry in &remote_entries {
+                if !selected_category.is_empty()
+                    && !entry
+                        .categories
+                        .iter()
+                        .any(|category| category.eq_ignore_ascii_case(&selected_category))
+                {
+                    continue;
+                }
                 let installed = self.extensions.registry().get(&entry.id);
                 let update_available = installed.is_some_and(|extension| {
                     crate::extensions::manifest::version_is_newer(
@@ -1076,6 +1230,9 @@ impl EditorApp {
                             ));
                         }
                         metadata.push("VSIX · declarative/WASM only".to_string());
+                        if !entry.categories.is_empty() {
+                            metadata.push(entry.categories.join(", "));
+                        }
                         ui.label(
                             RichText::new(metadata.join(" · "))
                                 .size(11.0)
@@ -1116,6 +1273,29 @@ impl EditorApp {
                 }
             }
         });
+        if offline_pick {
+            match workspace::pick_folder() {
+                Ok(Some(path)) => match self.extensions.registry().review_package(&path) {
+                    Ok(review) => {
+                        self.extensions_ui.review = Some(review);
+                        self.extensions_ui.trust_signer = false;
+                        self.extensions_ui.remote_staging = None;
+                        self.extensions_ui.remote_error = None;
+                    }
+                    Err(error) => {
+                        let message = format!("Offline package review failed: {error}");
+                        self.extensions.last_error = Some(message.clone());
+                        self.status = message;
+                    }
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    let message = format!("Folder picker failed: {error}");
+                    self.extensions.last_error = Some(message.clone());
+                    self.status = message;
+                }
+            }
+        }
         let ctx = ui.ctx().clone();
         if start_search {
             let query = self.extensions_ui.query.clone();
@@ -1153,6 +1333,7 @@ impl EditorApp {
             return;
         };
         let remote_review = self.extensions_ui.remote_staging.is_some();
+        let dependency_rows = self.extensions.dependency_status(&review.manifest);
         let mut review_open = self.extensions_ui.review.is_some();
         let mut install = false;
         let mut close = false;
@@ -1174,6 +1355,16 @@ impl EditorApp {
                     .show(ui, |ui| {
                         ui.label(RichText::new(crate::extensions::package_summary(&review)).strong());
                         ui.label(review.path.display().to_string());
+                        if !review.manifest.categories.is_empty() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Categories: {}",
+                                    review.manifest.categories.join(", ")
+                                ))
+                                .size(11.0)
+                                .color(self.palette.muted),
+                            );
+                        }
                         if remote_review {
                             ui.label(
                                 RichText::new(
@@ -1208,6 +1399,30 @@ impl EditorApp {
                                 ))
                                 .size(11.0),
                             );
+                        }
+                        if !dependency_rows.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Dependencies").strong());
+                            for (_, _, satisfied, detail) in &dependency_rows {
+                                ui.label(
+                                    RichText::new(format!("- {detail}"))
+                                        .size(11.5)
+                                        .color(if *satisfied {
+                                            self.palette.insert
+                                        } else {
+                                            self.palette.warning
+                                        }),
+                                );
+                            }
+                            if dependency_rows.iter().any(|(_, _, satisfied, _)| !satisfied) {
+                                ui.label(
+                                    RichText::new(
+                                        "Unsatisfied dependencies keep this extension inactive after install until they are installed and enabled.",
+                                    )
+                                    .size(11.0)
+                                    .color(self.palette.warning),
+                                );
+                            }
                         }
                         ui.add_space(4.0);
                         ui.label(RichText::new("Contributions").strong());
@@ -1677,7 +1892,7 @@ impl EditorApp {
         ui.add(
             egui::Label::new(
                 RichText::new(
-                    "Nova.exe extension scaffold <name> --dir <parent>\nNova.exe extension keygen --out <file>\nNova.exe extension sign <package-dir> --key <private-key-file>\nNova.exe extension verify <package-dir> --trusted-keys <trusted-keys-file>\nNova.exe extension list",
+                    "Nova.exe extension scaffold <name> --dir <parent>\nNova.exe extension validate <package-dir> [--trusted-keys <file>]\nNova.exe extension test <package-dir> [--fuel <n>] [--workspace <dir>]\nNova.exe extension keygen --out <file>\nNova.exe extension sign <package-dir> --key <private-key-file>\nNova.exe extension verify <package-dir> --trusted-keys <trusted-keys-file>\nNova.exe extension list",
                 )
                 .monospace()
                 .size(11.0)

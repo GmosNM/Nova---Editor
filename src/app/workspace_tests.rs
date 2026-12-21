@@ -1215,6 +1215,120 @@ fn workspace_index_async_rebuild_incremental_symbols_and_root_reset() {
 }
 
 #[test]
+fn workspace_index_cache_controls_health_ui_and_per_root_settings_trust() {
+    let base = temp_dir("index-cache-ui");
+    let root_a = base.join("root-a");
+    let root_b = base.join("root-b");
+    fs::create_dir_all(root_a.join(".nova")).unwrap();
+    fs::create_dir_all(root_b.join(".nova")).unwrap();
+    fs::write(
+        root_a.join(".nova").join("settings.json"),
+        r#"{"font_size":19.0,"word_wrap":true,"search_exclude":"skip-a"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root_b.join(".nova").join("settings.json"),
+        r#"{"font_size":21.0,"word_wrap":false,"search_exclude":"skip-b"}"#,
+    )
+    .unwrap();
+    let a_file = root_a.join("a.rs");
+    let b_file = root_b.join("b.rs");
+    fs::write(&a_file, "pub fn alpha() { helper(); } // TODO: index me\n").unwrap();
+    fs::write(&b_file, "fn beta() { alpha(); }\n").unwrap();
+    let config_dir = base.join("config");
+    let mut editor = editor_with_config_dir(&config_dir);
+    editor.open_workspace_path(root_a.clone());
+    editor.add_workspace_folder_path(root_b.clone());
+    assert_eq!(editor.workspace_state.root_workspace_settings.len(), 2);
+
+    editor.open_path(a_file.clone());
+    assert!((editor.config.font_size - 19.0).abs() < 0.01);
+    assert!(editor.config.word_wrap);
+    editor.open_path(b_file.clone());
+    assert!((editor.config.font_size - 21.0).abs() < 0.01);
+    assert!(!editor.config.word_wrap);
+    editor.open_path(a_file.clone());
+    assert!((editor.config.font_size - 19.0).abs() < 0.01);
+
+    assert!(!editor.workspace_trusted());
+    editor.set_root_trusted(&root_a, true);
+    assert!(editor.root_trusted(&root_a));
+    assert!(!editor.root_trusted(&root_b));
+    assert!(!editor.workspace_trusted());
+    editor.set_root_trusted(&root_b, true);
+    assert!(editor.workspace_trusted());
+    editor.set_root_trusted(&root_a, false);
+    assert!(!editor.workspace_trusted());
+    editor.approve_workspace_trust();
+    assert!(editor.workspace_trusted());
+    assert!(editor.root_trusted(&root_a));
+
+    let ctx = egui::Context::default();
+    editor.refresh_index_async();
+    poll_jobs_until(&mut editor, &ctx, |editor| editor.workspace_state.index_job.is_none());
+    assert_eq!(editor.workspace_state.index.files().len(), 2);
+    assert_eq!(editor.workspace_state.index.references_for("alpha", 10).len(), 1);
+    assert_eq!(editor.workspace_state.index.diagnostics(10).len(), 1);
+    let cache_path = editor
+        .workspace_state
+        .index
+        .cache_status()
+        .cache_path
+        .clone()
+        .expect("cache path");
+    assert!(cache_path.starts_with(config_dir.join("index-cache")));
+    assert!(cache_path.is_file());
+    assert!(editor.workspace_state.index.cache_status().saved_to_cache);
+
+    editor.workspace_state.index_reference_query = "alpha".to_owned();
+    editor.open_index_status();
+    run_frame(&ctx, vec![], |ui| {
+        let ctx = ui.ctx().clone();
+        editor.show_index_status(&ctx);
+    });
+    assert!(editor.workspace_state.index_status_open);
+    run_frame(
+        &ctx,
+        vec![key_event(Key::Escape, egui::Modifiers::NONE)],
+        |ui| {
+            let ctx = ui.ctx().clone();
+            editor.show_index_status(&ctx);
+        },
+    );
+    assert!(!editor.workspace_state.index_status_open);
+
+    let mut restored = editor_with_config_dir(&config_dir);
+    restored.open_workspace_path(root_a.clone());
+    restored.add_workspace_folder_path(root_b.clone());
+    let ctx = egui::Context::default();
+    restored.refresh_index_async();
+    poll_jobs_until(&mut restored, &ctx, |editor| editor.workspace_state.index_job.is_none());
+    assert!(restored.workspace_state.index.cache_status().loaded_from_cache);
+    assert_eq!(restored.workspace_state.index.cache_status().cache_hits, 2);
+    assert_eq!(restored.workspace_state.index.cache_status().scanned_files, 0);
+
+    let generation = restored.workspace_state.index.generation();
+    fs::write(&a_file, "pub fn alpha() { helper(); gamma(); }\n").unwrap();
+    restored.refresh_index_async();
+    poll_jobs_until(&mut restored, &ctx, |editor| editor.workspace_state.index_job.is_none());
+    assert!(restored.workspace_state.index.generation() > generation);
+    assert_eq!(restored.workspace_state.index.cache_status().scanned_files, 1);
+    assert_eq!(restored.workspace_state.index.cache_status().cache_hits, 1);
+    assert!(restored.workspace_state.index.diagnostics(10).is_empty());
+
+    restored.clear_index_cache();
+    assert!(!cache_path.exists());
+    assert!(restored.workspace_state.index.files().is_empty());
+    assert!(restored.status.contains("Cleared workspace index cache"));
+
+    restored.workspace_state.index_job = Some(super::pickers::SearchJob::pending_for_test());
+    restored.cancel_index_refresh();
+    assert!(restored.workspace_state.index_job.is_none());
+    assert!(restored.status.contains("cancelled"));
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
 fn workspace_health_dialogs_and_project_templates() {
     let base = temp_dir("health-templates");
     let root = base.join("root");
@@ -1347,6 +1461,7 @@ fn full_session_persistence_roundtrips_workspace_tabs_bookmarks_and_split() {
     editor.open_workspace_path(root_a.clone());
     editor.approve_workspace_trust();
     editor.add_workspace_folder_path(root_b.clone());
+    editor.approve_workspace_trust();
     editor.toggle_workspace_pin(&root_b);
     editor.workspace_state.workspace_name = "Pinned Session".to_owned();
     editor.workspace_settings.font_size = Some(16.0);

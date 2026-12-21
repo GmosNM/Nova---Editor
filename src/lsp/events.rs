@@ -19,6 +19,7 @@ pub(super) enum ClientCommand {
         text: String,
     },
     Save,
+    CancelAll,
     PullDiagnostics {
         token: u64,
         version: i32,
@@ -152,7 +153,6 @@ pub(super) enum ClientCommand {
         version: i32,
         item: Value,
     },
-    #[allow(dead_code)]
     #[allow(dead_code)]
     ExecuteCommand {
         token: u64,

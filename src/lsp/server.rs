@@ -759,6 +759,9 @@ pub(super) fn run_lsp_worker(
                     )));
                 }
             }
+            Ok(ClientCommand::CancelAll) => {
+                cancel_all_pending(&mut stdin, &mut pending, &mut pending_meta, &events);
+            }
             Ok(ClientCommand::PullDiagnostics { token, version }) => {
                 let id = next_id;
                 next_id += 1;
@@ -1606,6 +1609,52 @@ mod tests {
         }
         assert!(timed_out);
         assert!(error_event);
+    }
+
+    #[test]
+    fn explicit_cancel_all_cancels_every_pending_request_over_the_wire() {
+        let (events, receiver) = mpsc::channel();
+        let mut stdin = Vec::new();
+        let mut pending = HashMap::new();
+        let mut pending_meta = HashMap::new();
+        pending.insert(3, PendingRequest::Hover(1));
+        pending_meta.insert(
+            3,
+            PendingMeta {
+                method: "textDocument/hover",
+                started: Instant::now(),
+                cancel_key: Some("hover"),
+            },
+        );
+        pending.insert(5, PendingRequest::SignatureHelp("file:///C:/main.rs".into(), 2));
+        pending_meta.insert(
+            5,
+            PendingMeta {
+                method: "textDocument/signatureHelp",
+                started: Instant::now(),
+                cancel_key: None,
+            },
+        );
+        cancel_all_pending(&mut stdin, &mut pending, &mut pending_meta, &events);
+        assert!(pending.is_empty());
+        assert!(pending_meta.is_empty());
+        let sent = String::from_utf8_lossy(&stdin).into_owned();
+        assert!(sent.contains("$/cancelRequest"));
+        assert!(sent.contains("\"id\":3"));
+        assert!(sent.contains("\"id\":5"));
+        let traced: Vec<String> = receiver
+            .try_iter()
+            .filter_map(|event| match event {
+                ClientEvent::Trace(line) => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert!(traced.iter().any(|line| line.contains("cancelled textDocument/hover")));
+        assert!(
+            traced
+                .iter()
+                .any(|line| line.contains("cancelled textDocument/signatureHelp"))
+        );
     }
 
     #[test]

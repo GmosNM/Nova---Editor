@@ -3,23 +3,511 @@ use super::workspace_ui::*;
 use super::tab_actions::build_search_editor_results;
 use crate::workspace::{SearchFileOptions, WorkspaceIndex};
 
+fn format_index_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 impl EditorApp {
 
     // Index and symbols -----------------------------------------------------
+
+    pub(super) fn index_cache_dir(&self) -> Option<PathBuf> {
+        self.config_dir
+            .clone()
+            .or_else(|| app_data_directory().ok())
+    }
+
+    fn index_job_result(
+        roots: Vec<PathBuf>,
+        data_dir: Option<PathBuf>,
+        cancel: &AtomicBool,
+        force: bool,
+        mut index: WorkspaceIndex,
+    ) -> Result<WorkspaceIndex, String> {
+        let roots_changed = index.roots() != roots.as_slice();
+        let refresh_result = if force {
+            index.rebuild(&roots, Some(cancel))
+        } else if roots_changed {
+            index.rebuild_with_cache(&roots, data_dir.as_deref(), Some(cancel))
+        } else {
+            index.refresh(Some(cancel))
+        };
+        refresh_result.map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                "Index refresh cancelled".to_owned()
+            } else {
+                error.to_string()
+            }
+        })?;
+        if let Some(directory) = data_dir.as_deref()
+            && (force
+                || roots_changed
+                || !index.cache_status().saved_to_cache
+                || index.cache_status().scanned_files > 0
+                || index.cache_status().removed_files > 0)
+        {
+            if let Err(error) = index.save_cache(directory) {
+                index.note_cache_error(error.to_string());
+            }
+        }
+        Ok(index)
+    }
+
+    pub(super) fn refresh_index_async(&mut self) {
+        let roots = self.workspace.roots().to_vec();
+        if roots.is_empty() {
+            self.status = "Open a workspace folder before refreshing the index".to_owned();
+            return;
+        }
+        if let Some(job) = self.workspace_state.index_job.take() {
+            job.cancel();
+        }
+        let data_dir = self.index_cache_dir();
+        let index = std::mem::take(&mut self.workspace_state.index);
+        self.workspace_state.index_job = Some(pickers::SearchJob::spawn(move |cancel| {
+            Self::index_job_result(roots, data_dir, cancel, false, index)
+        }));
+        self.status = "Refreshing workspace index...".to_owned();
+    }
 
     pub(super) fn rebuild_index_async(&mut self) {
         let roots = self.workspace.roots().to_vec();
         if roots.is_empty() {
             self.workspace_state.index = WorkspaceIndex::default();
+            self.status = "Open a workspace folder before rebuilding the index".to_owned();
             return;
         }
+        if let Some(job) = self.workspace_state.index_job.take() {
+            job.cancel();
+        }
+        let data_dir = self.index_cache_dir();
         self.workspace_state.index_job = Some(pickers::SearchJob::spawn(move |cancel| {
-            let mut index = WorkspaceIndex::default();
-            index
-                .rebuild(&roots, Some(cancel))
-                .map_err(|error| error.to_string())?;
-            Ok(index)
+            let index = WorkspaceIndex::default();
+            Self::index_job_result(roots, data_dir, cancel, true, index)
         }));
+        self.status = "Rebuilding workspace symbol index...".to_owned();
+    }
+
+    pub(super) fn cancel_index_refresh(&mut self) {
+        let had_job = self.workspace_state.index_job.is_some()
+            || self.workspace_state.symbol_job.is_some();
+        if let Some(job) = self.workspace_state.index_job.take() {
+            job.cancel();
+        }
+        if let Some(job) = self.workspace_state.symbol_job.take() {
+            job.cancel();
+        }
+        if had_job {
+            self.status = "Index refresh cancelled".to_owned();
+        } else {
+            self.status = "No index refresh is running".to_owned();
+        }
+    }
+
+    pub(super) fn clear_index_cache(&mut self) {
+        self.cancel_index_refresh();
+        let roots = self.workspace.roots().to_vec();
+        let Some(data_dir) = self.index_cache_dir() else {
+            self.status = "Could not resolve index cache directory".to_owned();
+            return;
+        };
+        let removed = if roots.is_empty() {
+            false
+        } else if !self.workspace_state.index.roots().is_empty() {
+            match self.workspace_state.index.invalidate_cache(&data_dir) {
+                Ok(removed) => removed,
+                Err(error) => {
+                    self.status = format!("Could not clear index cache: {error}");
+                    return;
+                }
+            }
+        } else {
+            let path = workspace::workspace_index_cache_path(&data_dir, &roots);
+            match fs::remove_file(&path) {
+                Ok(()) => true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => {
+                    self.status = format!("Could not clear index cache: {error}");
+                    return;
+                }
+            }
+        };
+        self.workspace_state.index = WorkspaceIndex::default();
+        self.workspace_state.symbol_results.clear();
+        self.status = if removed {
+            "Cleared workspace index cache; run Refresh or Rebuild to re-index".to_owned()
+        } else {
+            "No persisted index cache to clear; in-memory index reset".to_owned()
+        };
+    }
+
+    pub(super) fn open_index_status(&mut self) {
+        self.workspace_state.index_status_open = true;
+    }
+
+    pub(super) fn show_index_status(&mut self, ctx: &egui::Context) {
+        if !self.workspace_state.index_status_open {
+            return;
+        }
+        let mut visible = true;
+        let indexing = self.workspace_state.index_job.is_some();
+        let indexing_symbols = self.workspace_state.symbol_job.is_some();
+        let palette = self.palette;
+        let health = self.workspace_state.index.health();
+        let roots = self.workspace.roots().to_vec();
+        let mut action: Option<&'static str> = None;
+        let mut trust_changes: Vec<(PathBuf, bool)> = Vec::new();
+        let mut jump: Option<OutlineItem> = None;
+        let diagnostics = self.workspace_state.index.diagnostics(40);
+        let active_index_details = self.file.as_ref().map(|path| {
+            let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let metadata = self
+                .workspace_state
+                .index
+                .metadata_for_path(&canonical)
+                .cloned();
+            let references = self
+                .workspace_state
+                .index
+                .references_for_path(&canonical)
+                .len();
+            let diagnostics = self
+                .workspace_state
+                .index
+                .diagnostics_for_path(&canonical)
+                .to_vec();
+            (canonical, metadata, references, diagnostics)
+        });
+        let reference_query = self.workspace_state.index_reference_query.trim().to_owned();
+        let references = if reference_query.is_empty() {
+            Vec::new()
+        } else {
+            self.workspace_state.index.references_for(&reference_query, 50)
+        };
+        egui::Window::new("Workspace index")
+            .open(&mut visible)
+            .default_size([640.0, 520.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if indexing || indexing_symbols {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(if indexing {
+                                "Refreshing workspace index on a worker thread..."
+                            } else {
+                                "Refreshing index during symbol search..."
+                            })
+                            .strong(),
+                        );
+                    } else if health.files == 0 {
+                        ui.label(RichText::new("Index is empty").color(palette.muted));
+                    } else {
+                        ui.label(RichText::new("Index is up to date").color(palette.insert).strong());
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!indexing && !roots.is_empty(), egui::Button::new("Refresh (incremental)"))
+                        .on_hover_text("Load persisted cache, scan only changed files, and save the cache")
+                        .clicked()
+                    {
+                        action = Some("refresh");
+                    }
+                    if ui
+                        .add_enabled(!indexing && !roots.is_empty(), egui::Button::new("Full rebuild"))
+                        .on_hover_text("Ignore the disk cache and rescan every workspace file")
+                        .clicked()
+                    {
+                        action = Some("rebuild");
+                    }
+                    if ui
+                        .add_enabled(indexing || indexing_symbols, egui::Button::new("Cancel"))
+                        .clicked()
+                    {
+                        action = Some("cancel");
+                    }
+                    if ui
+                        .add_enabled(!indexing, egui::Button::new("Clear cache"))
+                        .on_hover_text("Delete the persisted index cache and reset the in-memory index")
+                        .clicked()
+                    {
+                        action = Some("clear");
+                    }
+                });
+                ui.separator();
+                egui::Grid::new("index-health-grid")
+                    .num_columns(3)
+                    .spacing([18.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Files").color(palette.muted));
+                        ui.label(RichText::new(health.files.to_string()).strong());
+                        ui.label(
+                            RichText::new(format!(
+                                "{} skipped · {}",
+                                health.skipped_files,
+                                format_index_bytes(health.bytes)
+                            ))
+                            .color(palette.muted),
+                        );
+                        ui.end_row();
+                        ui.label(RichText::new("Symbols").color(palette.muted));
+                        ui.label(RichText::new(health.symbols.to_string()).strong());
+                        ui.label(
+                            RichText::new(format!("{} references", health.references))
+                                .color(palette.muted),
+                        );
+                        ui.end_row();
+                        ui.label(RichText::new("Diagnostics").color(palette.muted));
+                        ui.label(RichText::new(health.diagnostics.to_string()).strong());
+                        ui.label(
+                            RichText::new(format!("generation {}", self.workspace_state.index.generation))
+                                .color(palette.muted),
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(4.0);
+                let status = &health.status;
+                ui.label(
+                    RichText::new(format!(
+                        "Cache: {}{} · hits {} · scanned {} · invalidated {} · added {} · removed {} · {} ms",
+                        status
+                            .cache_path
+                            .as_ref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| "not created yet".to_owned()),
+                        if status.loaded_from_cache {
+                            " (loaded from disk)"
+                        } else if status.saved_to_cache {
+                            " (saved)"
+                        } else {
+                            ""
+                        },
+                        status.cache_hits,
+                        status.scanned_files,
+                        status.cache_misses,
+                        status.added_files,
+                        status.removed_files,
+                        status.refresh_ms,
+                    ))
+                    .small()
+                    .color(palette.muted),
+                );
+                if let Some(error) = status.last_error.as_ref() {
+                    ui.label(RichText::new(format!("Cache issue: {error}")).small().color(palette.warning));
+                }
+                ui.separator();
+                ui.label(RichText::new("Folders").strong());
+                if health.roots.is_empty() {
+                    ui.label(RichText::new("No workspace folders are open").color(palette.muted));
+                }
+                for stats in &health.roots {
+                    ui.horizontal_wrapped(|ui| {
+                        let trusted = self.root_trusted(&stats.root);
+                        let mut checked = trusted;
+                        if ui.checkbox(&mut checked, "").on_hover_text("Trust this folder").changed() {
+                            trust_changes.push((stats.root.clone(), checked));
+                        }
+                        ui.label(RichText::new(stats.root.display().to_string()).strong());
+                        ui.label(
+                            RichText::new(format!(
+                                "{} files · {} symbols · {} refs · {} diags{}",
+                                stats.files,
+                                stats.symbols,
+                                stats.references,
+                                stats.diagnostics,
+                                if stats.skipped_files > 0 {
+                                    format!(" · {} skipped", stats.skipped_files)
+                                } else {
+                                    String::new()
+                                }
+                            ))
+                            .small()
+                            .color(palette.muted),
+                        );
+                        if !trusted {
+                            ui.label(RichText::new("restricted").small().color(palette.warning));
+                        }
+                    });
+                }
+                ui.separator();
+                ui.label(RichText::new("Active file").strong());
+                if let Some((path, metadata, references, file_diagnostics)) = active_index_details.as_ref() {
+                    ui.label(
+                        RichText::new(path.display().to_string())
+                            .small()
+                            .color(palette.muted),
+                    );
+                    match metadata {
+                        Some(metadata) => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {} lines · {} symbols · {} references · {} diagnostics{}",
+                                    metadata.language,
+                                    metadata.lines,
+                                    metadata.symbols,
+                                    references,
+                                    file_diagnostics.len(),
+                                    metadata
+                                        .skipped_reason
+                                        .as_ref()
+                                        .map(|reason| format!(" · skipped: {reason}"))
+                                        .unwrap_or_default()
+                                ))
+                                .small(),
+                            );
+                            for diagnostic in file_diagnostics.iter().take(6) {
+                                let label = format!(
+                                    "[{}] {}:{} {}",
+                                    diagnostic.code,
+                                    diagnostic.row + 1,
+                                    diagnostic.col + 1,
+                                    trim_long(diagnostic.message.clone(), 80)
+                                );
+                                let color = match diagnostic.severity.as_str() {
+                                    "error" => palette.error,
+                                    "warning" => palette.warning,
+                                    _ => palette.muted,
+                                };
+                                if ui.selectable_label(false, RichText::new(label).color(color)).clicked() {
+                                    jump = Some(OutlineItem {
+                                        path: diagnostic.path.clone(),
+                                        name: diagnostic.code.clone(),
+                                        kind: diagnostic.code.clone(),
+                                        container: String::new(),
+                                        row: diagnostic.row,
+                                        col: diagnostic.col,
+                                        depth: 0,
+                                    });
+                                }
+                            }
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new("Not indexed yet; refresh the index to include this file")
+                                    .small()
+                                    .color(palette.muted),
+                            );
+                        }
+                    }
+                } else {
+                    ui.label(RichText::new("No active file").small().color(palette.muted));
+                }
+                ui.separator();
+                ui.label(RichText::new("References lookup").strong());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.workspace_state.index_reference_query)
+                        .desired_width(260.0)
+                        .hint_text("Symbol name to find indexed references"),
+                );
+                if !reference_query.is_empty() {
+                    ui.label(
+                        RichText::new(format!("{} reference(s) for {reference_query}", references.len()))
+                            .small()
+                            .color(palette.muted),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("index-references")
+                        .max_height(120.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for reference in &references {
+                                let file = reference
+                                    .path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let label = format!(
+                                    "{}  {} · {}:{} {}",
+                                    reference.kind,
+                                    reference.name,
+                                    file,
+                                    reference.row + 1,
+                                    if reference.container.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!("in {}", reference.container)
+                                    }
+                                );
+                                if ui.selectable_label(false, label).clicked() {
+                                    jump = Some(OutlineItem {
+                                        path: reference.path.clone(),
+                                        name: reference.name.clone(),
+                                        kind: reference.kind.clone(),
+                                        container: reference.container.clone(),
+                                        row: reference.row,
+                                        col: reference.col,
+                                        depth: 0,
+                                    });
+                                }
+                            }
+                        });
+                }
+                ui.separator();
+                ui.label(RichText::new("Index diagnostics").strong());
+                if diagnostics.is_empty() {
+                    ui.label(RichText::new("No TODO/FIXME markers indexed").small().color(palette.muted));
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("index-diagnostics")
+                    .max_height(140.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for diagnostic in &diagnostics {
+                            let color = match diagnostic.severity.as_str() {
+                                "error" => palette.error,
+                                "warning" => palette.warning,
+                                _ => palette.muted,
+                            };
+                            let file = diagnostic
+                                .path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let label = format!(
+                                "[{}] {}:{} {} {}",
+                                diagnostic.code,
+                                file,
+                                diagnostic.row + 1,
+                                diagnostic.severity,
+                                trim_long(diagnostic.message.clone(), 90)
+                            );
+                            if ui.selectable_label(false, RichText::new(label).color(color)).clicked() {
+                                jump = Some(OutlineItem {
+                                    path: diagnostic.path.clone(),
+                                    name: diagnostic.code.clone(),
+                                    kind: diagnostic.code.clone(),
+                                    container: String::new(),
+                                    row: diagnostic.row,
+                                    col: diagnostic.col,
+                                    depth: 0,
+                                });
+                            }
+                        }
+                    });
+            });
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            visible = false;
+        }
+        self.workspace_state.index_status_open = visible;
+        for (root, trusted) in trust_changes {
+            self.set_root_trusted(&root, trusted);
+        }
+        match action {
+            Some("refresh") => self.refresh_index_async(),
+            Some("rebuild") => self.rebuild_index_async(),
+            Some("cancel") => self.cancel_index_refresh(),
+            Some("clear") => self.clear_index_cache(),
+            _ => {}
+        }
+        if let Some(item) = jump {
+            self.jump_to_outline_item(item);
+        }
     }
 
     pub(super) fn poll_index_jobs(&mut self, ctx: &egui::Context) {
@@ -27,7 +515,22 @@ impl EditorApp {
             self.workspace_state.index_job = None;
             match result {
                 Ok(index) => {
-                    self.status = format!("Indexed {} files", index.files().len());
+                    let health = index.health();
+                    let cache_note = if health.status.loaded_from_cache {
+                        " (cache loaded)"
+                    } else if health.status.saved_to_cache {
+                        " (cache saved)"
+                    } else {
+                        ""
+                    };
+                    self.status = format!(
+                        "Indexed {} files · {} symbols · {} refs · {} diagnostics in {} ms{cache_note}",
+                        health.files,
+                        health.symbols,
+                        health.references,
+                        health.diagnostics,
+                        health.status.refresh_ms
+                    );
                     self.workspace_state.index = index;
                 }
                 Err(error) => self.status = format!("Indexing failed: {error}"),
@@ -77,18 +580,10 @@ impl EditorApp {
             return;
         }
         self.workspace_state.symbol_results.clear();
-        let mut index = self.workspace_state.index.clone();
+        let data_dir = self.index_cache_dir();
+        let index = self.workspace_state.index.clone();
         self.workspace_state.symbol_job = Some(pickers::SearchJob::spawn(move |cancel| {
-            let mut index = std::mem::take(&mut index);
-            if index.roots() != roots.as_slice() {
-                index
-                    .rebuild(&roots, Some(cancel))
-                    .map_err(|error| error.to_string())?;
-            } else {
-                index
-                    .refresh(Some(cancel))
-                    .map_err(|error| error.to_string())?;
-            }
+            let mut index = Self::index_job_result(roots.clone(), data_dir, cancel, false, index)?;
             let symbols = index.search_symbols(&query, 500);
             Ok((index, symbols))
         }));

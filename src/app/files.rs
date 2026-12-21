@@ -256,6 +256,7 @@ impl EditorApp {
                 self.focus_initialized = false;
                 self.reset_search_for_active_document();
                 self.lsp_document_sync_needed = true;
+                self.apply_effective_config();
                 if let Some(path) = self.file.clone() {
                     self.status = format!("Opened {}", path.display());
                     if !preview {
@@ -357,6 +358,7 @@ impl EditorApp {
                 self.replace_files.preview = None;
                 if !was_empty {
                     self.lsp_document_sync_needed = true;
+                    self.reload_workspace_settings();
                 }
                 self.sync_workspace_tabs_from_roots();
                 self.status = format!("Added workspace folder: {}", path.display());
@@ -385,11 +387,14 @@ impl EditorApp {
         self.replace_files.preview = None;
         let roots = self.workspace.roots().to_vec();
         if self.workspace.root().is_none() {
+            self.workspace_state.root_workspace_settings.clear();
             self.workspace_settings = settings::WorkspaceSettings::default();
             self.apply_effective_config();
-        } else if self.workspace.root() != previous_primary.as_deref() {
+        } else {
             self.reload_workspace_settings();
-            if let Some(primary) = self.workspace.root() {
+            if self.workspace.root() != previous_primary.as_deref()
+                && let Some(primary) = self.workspace.root()
+            {
                 let _ = self.terminal.set_working_directory(primary);
             }
         }
@@ -736,6 +741,8 @@ impl EditorApp {
                 {
                     self.ai_workspace.index.dirty = true;
                 }
+                self.workspace_state.index.invalidate_path(&path);
+                self.workspace_state.index.refresh_symbols_for(&path);
                 self.request_git_refresh();
                 true
             }
@@ -2039,6 +2046,131 @@ impl EditorApp {
         match choose_file(true, default.as_ref()) {
             Ok(Some(path)) => {
                 self.export_theme_draft_to_path(&path);
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn import_icon_draft_from_path(&mut self, path: &Path) -> bool {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status = format!("Could not read icon theme file: {error}");
+                return false;
+            }
+        };
+        let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(error) => {
+                self.status = format!("Invalid icon theme JSON: {error}");
+                return false;
+            }
+        };
+        if !value.is_object() {
+            self.status = "Icon theme file must be a JSON object".to_owned();
+            return false;
+        }
+        let icon_theme = value
+            .get("icon_theme")
+            .or_else(|| value.get("iconTheme"))
+            .or_else(|| value.pointer("/ui/icon_theme"));
+        let icon_style = value
+            .get("icon_style")
+            .or_else(|| value.get("iconStyle"))
+            .or_else(|| value.pointer("/ui/icon_style"));
+        let custom_icons = value.get("custom_icons").or_else(|| value.get("customIcons"));
+        if icon_theme.is_none() && icon_style.is_none() && custom_icons.is_none() {
+            self.status =
+                "Icon theme file must include icon_theme, icon_style or custom_icons".to_owned();
+            return false;
+        }
+        let icon_theme = match icon_theme {
+            Some(serde_json::Value::String(text)) => Some(text.trim().to_owned()),
+            Some(serde_json::Value::Null) | None => None,
+            Some(_) => {
+                self.status = "Invalid icon theme JSON: icon_theme must be a string".to_owned();
+                return false;
+            }
+        };
+        let icon_style = match icon_style {
+            Some(value) if !value.is_null() => match serde_json::from_value::<settings::IconStyle>(value.clone()) {
+                Ok(style) => Some(style),
+                Err(error) => {
+                    self.status = format!("Invalid icon style: {error}");
+                    return false;
+                }
+            },
+            _ => None,
+        };
+        let custom_icons = match custom_icons {
+            Some(serde_json::Value::String(text)) => Some(text.clone()),
+            Some(serde_json::Value::Null) | None => None,
+            Some(_) => {
+                self.status = "Invalid icon theme JSON: custom_icons must be a string".to_owned();
+                return false;
+            }
+        };
+        if let Some(icon_theme) = icon_theme {
+            self.settings_draft.ui.icon_theme = icon_theme;
+        }
+        if let Some(icon_style) = icon_style {
+            self.settings_draft.ui.icon_style = icon_style;
+        }
+        if let Some(custom_icons) = custom_icons {
+            self.settings_draft.custom_icons = custom_icons;
+        }
+        self.status = format!(
+            "Imported icon theme {} (preview; Save settings to keep it)",
+            path.display()
+        );
+        true
+    }
+
+    pub(super) fn export_icon_draft_to_path(&mut self, path: &Path) -> bool {
+        let value = serde_json::json!({
+            "format": "nova-icons/v1",
+            "icon_theme": self.settings_draft.ui.icon_theme,
+            "icon_style": self.settings_draft.ui.icon_style,
+            "custom_icons": self.settings_draft.custom_icons,
+        });
+        let contents = match serde_json::to_vec_pretty(&value) {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.status = format!("Could not serialize icon theme: {error}");
+                return false;
+            }
+        };
+        match fs::write(path, contents) {
+            Ok(()) => {
+                self.status = format!("Exported icon theme to {}", path.display());
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not export icon theme: {error}");
+                false
+            }
+        }
+    }
+
+    pub(super) fn import_icon_draft(&mut self) {
+        match choose_file(false, None) {
+            Ok(Some(path)) => {
+                self.import_icon_draft_from_path(&path);
+            }
+            Ok(None) => {}
+            Err(error) => self.status = error,
+        }
+    }
+
+    pub(super) fn export_icon_draft(&mut self) {
+        let default = self
+            .config_dir
+            .as_ref()
+            .map(|directory| directory.join("nova-icons.json"));
+        match choose_file(true, default.as_ref()) {
+            Ok(Some(path)) => {
+                self.export_icon_draft_to_path(&path);
             }
             Ok(None) => {}
             Err(error) => self.status = error,

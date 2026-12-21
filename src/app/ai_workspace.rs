@@ -319,7 +319,8 @@ impl EditorApp {
             match settings::save_workspace_settings(&root, &workspace) {
                 Ok(()) => {
                     self.workspace_settings = workspace.clone();
-                    self.workspace_settings_draft = workspace;
+                    self.workspace_settings_draft = workspace.clone();
+                    self.set_root_workspace_settings(&root, workspace);
                     self.apply_effective_config();
                     self.status = if enabled {
                         "Workspace AI memory enabled".to_owned()

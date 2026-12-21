@@ -24,6 +24,28 @@ impl EditorApp {
                 tasks.push(task.clone());
             }
         }
+        for (_, provider) in self.extensions.task_providers(self.workspace_trusted()) {
+            for contribution in &provider.tasks {
+                let task = TaskDefinition {
+                    name: contribution.name.clone(),
+                    command: contribution.command.clone(),
+                    args: contribution.args.clone(),
+                    cwd: contribution.cwd.clone(),
+                    group: contribution.group.clone(),
+                    problem_matcher: contribution.problem_matcher.clone(),
+                    depends_on: contribution.depends_on.clone(),
+                    background: contribution.background,
+                    ..TaskDefinition::default()
+                };
+                if task.is_complete()
+                    && !tasks
+                        .iter()
+                        .any(|existing| existing.name.eq_ignore_ascii_case(&task.name))
+                {
+                    tasks.push(task);
+                }
+            }
+        }
         tasks
     }
 
@@ -48,6 +70,14 @@ impl EditorApp {
             .any(|task| task.name.eq_ignore_ascii_case(name))
         {
             "Workspace"
+        } else if self
+            .extensions
+            .task_providers(self.workspace_trusted())
+            .iter()
+            .flat_map(|(_, provider)| provider.tasks.iter())
+            .any(|task| task.name.eq_ignore_ascii_case(name))
+        {
+            "Extension"
         } else {
             "Detected"
         }

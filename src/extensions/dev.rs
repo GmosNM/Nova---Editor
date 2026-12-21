@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
-use super::manifest::EXTENSION_API_VERSION;
+use std::time::Instant;
+
+use super::manifest::{EXTENSION_API_VERSION, load_manifest_from_dir};
 use super::registry::ExtensionRegistry;
+use super::sandbox::{SandboxLimits, SandboxRequest, invoke};
 use super::signature::{
     TrustStore, generate_identity, sign_package_with_private, verify_package,
 };
@@ -63,6 +66,7 @@ pub fn scaffold_manifest(name: &str) -> serde_json::Value {
         "apiVersion": EXTENSION_API_VERSION,
         "main": "guest.wat",
         "capabilities": ["ui"],
+        "categories": ["Samples"],
         "networkAllowlist": [],
         "activationEvents": [format!("onCommand:{name}.hello")],
         "contributes": {
@@ -318,6 +322,85 @@ pub fn run_extension_cli(args: &[String]) -> i32 {
                 _ => 1,
             }
         }
+        "validate" => {
+            let mut dir = None;
+            let mut trusted_keys = None;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--trusted-keys" => {
+                        index += 1;
+                        match args.get(index) {
+                            Some(value) => trusted_keys = Some(PathBuf::from(value)),
+                            None => {
+                                eprintln!("--trusted-keys requires a value");
+                                return 2;
+                            }
+                        }
+                    }
+                    other if other.starts_with("--") => {
+                        eprintln!("unknown option `{other}`");
+                        return 2;
+                    }
+                    other => dir = Some(PathBuf::from(other)),
+                }
+                index += 1;
+            }
+            let Some(dir) = dir else {
+                eprintln!("usage: Nova extension validate <dir> [--trusted-keys <file>]");
+                return 2;
+            };
+            match validate_extension_cli(&dir, trusted_keys.as_deref()) {
+                Ok(()) => 0,
+                Err(()) => 1,
+            }
+        }
+        "test" => {
+            let mut dir = None;
+            let mut fuel = None;
+            let mut workspace = None;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--fuel" => {
+                        index += 1;
+                        match args.get(index).and_then(|value| value.parse::<u64>().ok()) {
+                            Some(value) => fuel = Some(value),
+                            None => {
+                                eprintln!("--fuel requires a positive integer");
+                                return 2;
+                            }
+                        }
+                    }
+                    "--workspace" => {
+                        index += 1;
+                        match args.get(index) {
+                            Some(value) => workspace = Some(PathBuf::from(value)),
+                            None => {
+                                eprintln!("--workspace requires a path");
+                                return 2;
+                            }
+                        }
+                    }
+                    other if other.starts_with("--") => {
+                        eprintln!("unknown option `{other}`");
+                        return 2;
+                    }
+                    other => dir = Some(PathBuf::from(other)),
+                }
+                index += 1;
+            }
+            let Some(dir) = dir else {
+                eprintln!(
+                    "usage: Nova extension test <dir> [--fuel <n>] [--workspace <dir>]"
+                );
+                return 2;
+            };
+            match run_extension_test_cli(&dir, fuel, workspace.as_deref()) {
+                Ok(()) => 0,
+                Err(()) => 1,
+            }
+        }
         "list" => {
             let root = args
                 .get(1)
@@ -344,6 +427,195 @@ pub fn run_extension_cli(args: &[String]) -> i32 {
     }
 }
 
+fn validate_extension_cli(dir: &Path, trusted_keys: Option<&Path>) -> Result<(), ()> {
+    let loaded = match load_manifest_from_dir(dir) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("INVALID: {error}");
+            return Err(());
+        }
+    };
+    let errors = loaded.manifest.validate();
+    let store = trusted_keys
+        .map(TrustStore::load)
+        .unwrap_or_default();
+    let signature = verify_package(dir, &store);
+    println!(
+        "{} v{} ({}) · API v{} · {}",
+        loaded.manifest.display_name(),
+        loaded.manifest.version,
+        loaded.manifest.id(),
+        loaded.manifest.api_version,
+        match loaded.format {
+            super::manifest::PackageFormat::Nova => "Nova package",
+            super::manifest::PackageFormat::VsCode => "VS Code declarative package",
+        }
+    );
+    println!("Signature: {}", signature.label());
+    if !loaded.manifest.categories.is_empty() {
+        println!("Categories: {}", loaded.manifest.categories.join(", "));
+    }
+    if !loaded.manifest.dependencies.is_empty() {
+        println!(
+            "Dependencies: {}",
+            loaded
+                .manifest
+                .dependencies
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    for line in super::contribution_list(&loaded.manifest) {
+        println!("Contribution: {line}");
+    }
+    for warning in &loaded.warnings {
+        println!("WARN: {warning}");
+    }
+    for error in &errors {
+        eprintln!("ERROR: {error}");
+    }
+    if errors.is_empty() {
+        println!("VALID: manifest and contributions satisfy API v{EXTENSION_API_VERSION} and compatibility checks");
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+fn run_extension_test_cli(
+    dir: &Path,
+    fuel: Option<u64>,
+    workspace: Option<&Path>,
+) -> Result<(), ()> {
+    let loaded = match load_manifest_from_dir(dir) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!("FAIL: {error}");
+            return Err(());
+        }
+    };
+    let errors = loaded.manifest.validate();
+    if !errors.is_empty() {
+        for error in errors {
+            eprintln!("ERROR: {error}");
+        }
+        return Err(());
+    }
+    let manifest = &loaded.manifest;
+    for warning in &loaded.warnings {
+        println!("WARN: {warning}");
+    }
+    let Some(main) = manifest.main.as_deref() else {
+        println!(
+            "PASS: {} has no WASM entry point; declarative validation succeeded",
+            manifest.id()
+        );
+        return Ok(());
+    };
+    let Some(wasm_path) = super::manifest::resolve_package_path(dir, main) else {
+        eprintln!("FAIL: entry point '{main}' is missing or escapes the package");
+        return Err(());
+    };
+    let wasm = match std::fs::read(&wasm_path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("FAIL: could not read {}: {error}", wasm_path.display());
+            return Err(());
+        }
+    };
+    let mut limits = SandboxLimits::default();
+    if let Some(fuel) = fuel {
+        limits.fuel = fuel.clamp(1_000, 1_000_000_000);
+    }
+    let mut cases: Vec<(String, String)> = Vec::new();
+    let envelope = serde_json::json!({
+        "apiVersion": EXTENSION_API_VERSION,
+        "extension": manifest.id(),
+        "command": manifest
+            .contributes
+            .commands
+            .first()
+            .map(|command| command.command.clone())
+            .unwrap_or_else(|| "test".to_owned()),
+        "workspace": workspace.map(|path| path.display().to_string()),
+        "args": ["test"],
+        "settings": {},
+    });
+    if manifest.contributes.formatters.is_empty() && manifest.contributes.linters.is_empty() {
+        cases.push(("nova_run".to_owned(), envelope.to_string()));
+    } else {
+        for formatter in &manifest.contributes.formatters {
+            cases.push((formatter.export.clone(), "test".to_owned()));
+        }
+        for linter in &manifest.contributes.linters {
+            cases.push((linter.export.clone(), "test".to_owned()));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    cases.retain(|(export, _)| seen.insert(export.clone()));
+    if cases.is_empty() {
+        println!("PASS: no executable hooks declared for {}", manifest.id());
+        return Ok(());
+    }
+    let mut failures = 0usize;
+    for (export, input) in &cases {
+        let started = Instant::now();
+        let request = SandboxRequest {
+            wasm: &wasm,
+            export,
+            input,
+            capabilities: manifest.capabilities.clone(),
+            workspace_root: workspace.map(Path::to_path_buf),
+            network_allowlist: manifest.network_allowlist.clone(),
+            limits: limits.clone(),
+        };
+        match invoke(&request) {
+            Ok(result) => {
+                println!(
+                    "PASS {export}: {} ms, fuel {}/{} ({}%), output {} bytes",
+                    started.elapsed().as_millis(),
+                    result.fuel_used,
+                    limits.fuel,
+                    result.fuel_used.saturating_mul(100) / limits.fuel.max(1),
+                    result.output.len()
+                );
+                if result.logs_truncated {
+                    println!("  WARN logs truncated");
+                }
+                for line in result.logs.iter().take(20) {
+                    println!("  LOG {line}");
+                }
+                if result.logs.len() > 20 {
+                    println!("  LOG ... {} more lines", result.logs.len() - 20);
+                }
+            }
+            Err(error) => {
+                failures += 1;
+                eprintln!(
+                    "FAIL {export}: {error} after {} ms",
+                    started.elapsed().as_millis()
+                );
+            }
+        }
+    }
+    if failures == 0 {
+        println!(
+            "PASS: {} hook(s) within sandbox performance limits (fuel {}, memory {}, IO {}, output {})",
+            cases.len(),
+            limits.fuel,
+            limits.memory_bytes,
+            limits.max_io_bytes,
+            limits.max_output_bytes
+        );
+        Ok(())
+    } else {
+        eprintln!("FAIL: {failures} hook(s) failed");
+        Err(())
+    }
+}
+
 pub fn default_registry_root() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -359,6 +631,8 @@ Usage: Nova extension <command> [options]\n\n\
 Commands:\n  \
   scaffold <name> [--dir <parent>]   Create a sandboxed extension project\n  \
   keygen [--out <file>]              Generate an Ed25519 signing key\n  \
+  validate <dir> [--trusted-keys <f>] Validate manifest, contributions and signature\n  \
+  test <dir> [--fuel <n>] [--workspace <dir>] Run sandbox hooks with performance limits\n  \
   sign <dir> --key <file>            Write extension.sig for a package\n  \
   verify <dir> [--trusted-keys <f>]  Verify package signature\n  \
   list [registry-root]               List installed extensions",
@@ -427,6 +701,65 @@ mod tests {
             run_extension_cli(&["verify".to_string(), dir.display().to_string()]),
             1,
             "signed but untrusted must fail verification"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cli_validate_and_test_run_manifest_and_sandbox_hooks() {
+        let root = temp_dir("harness");
+        let dir = scaffold_extension(&root, "harness-demo").unwrap();
+        assert_eq!(
+            run_extension_cli(&["validate".to_string(), dir.display().to_string()]),
+            0
+        );
+        assert_eq!(
+            run_extension_cli(&[
+                "test".to_string(),
+                dir.display().to_string(),
+                "--fuel".to_string(),
+                "5000000".to_string(),
+            ]),
+            0
+        );
+
+        let broken = dir.join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(
+            broken.join("extension.json"),
+            r#"{"name":"broken","publisher":"local","version":"1.0.0","apiVersion":99,"capabilities":["process"],"contributes":{"debugAdapters":[{"id":"dbg","label":"Debug","command":"fake-dap"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_extension_cli(&["validate".to_string(), broken.display().to_string()]),
+            1
+        );
+        assert_eq!(
+            run_extension_cli(&["test".to_string(), broken.display().to_string()]),
+            1
+        );
+
+        let looping = dir.join("looping");
+        std::fs::create_dir_all(&looping).unwrap();
+        std::fs::write(
+            looping.join("extension.json"),
+            r#"{"name":"looping","publisher":"local","version":"1.0.0","apiVersion":2,"main":"guest.wat","capabilities":["ui"],"contributes":{"commands":[{"command":"looping.run","title":"Loop"}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            looping.join("guest.wat"),
+            r#"(module (memory (export "memory") 1) (func (export "nova_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "nova_run") (param i32 i32) (result i64) (loop $l (br $l)) (i64.const 0)))"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_extension_cli(&[
+                "test".to_string(),
+                looping.display().to_string(),
+                "--fuel".to_string(),
+                "10000".to_string(),
+            ]),
+            1,
+            "infinite loops must be stopped by the fuel limit in the test harness"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

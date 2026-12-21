@@ -217,11 +217,14 @@ Additional migration tests cover:
   normalize (trim/drop empty folders, canonicalize/dedupe roots); files from a
   future unsupported version are rejected with `InvalidData`.
 - Extension manifests and registry state: legacy explicit `apiVersion: 0`
-  manifests migrate to API v1, snake_case/camelCase aliases normalize, invalid
-  versions are rejected, and minimal legacy `state.json` files load with
-  defaults while preserving disabled/configuration/dev-link data.
-- Legacy VS Code `package.json` declarative import remains covered by the
-  extension importer tests.
+  manifests migrate to API v2, API v1 fixtures remain compatible, snake_case/
+  camelCase aliases normalize, invalid/newer versions are rejected, v2
+  categories/dependencies/debug-task contributions and `when` clauses are
+  validated, broken updates roll back, and minimal legacy `state.json` files
+  load with defaults while preserving disabled/configuration/dev-link data.
+- Legacy VS Code `package.json` declarative import (including v2 debug/task/
+  category/dependency mapping and process capability inference) remains covered
+  by the extension importer tests.
 
 See [MIGRATIONS.md](MIGRATIONS.md) for the complete migration contract and
 test references.

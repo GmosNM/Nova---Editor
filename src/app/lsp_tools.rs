@@ -492,20 +492,51 @@ impl EditorApp {
             self.status = "No managed install is available for this language".to_owned();
             return;
         };
+        let server = plan.server.clone();
+        let command = plan.command.clone();
         if !plan.approved {
             self.status = "Approve the install command before running it".to_owned();
             return;
         }
         if plan.installed_program.is_some() {
-            self.status = format!("{} is already installed", plan.server);
+            self.status = format!("{server} is already installed");
             return;
         }
-        let Some(command) = plan.command.clone() else {
+        let Some(command) = command else {
             self.lsp_tools.install_message =
                 Some("No offline install command is available for this server.".to_owned());
             self.status = "Offline fallback: install the server manually and retry LSP".to_owned();
             return;
         };
+        self.launch_managed_operation(false, &server, command);
+    }
+
+    pub(super) fn run_managed_update(&mut self) {
+        self.refresh_install_plan();
+        let Some(plan) = self.lsp_tools.install_plan.as_ref() else {
+            self.status = "No managed update is available for this language".to_owned();
+            return;
+        };
+        let server = plan.server.clone();
+        let command = plan.command.clone();
+        if !plan.approved {
+            self.status = "Approve the install/update command before running it".to_owned();
+            return;
+        }
+        if plan.installed_program.is_none() {
+            self.status = format!("{server} is not installed; run install first");
+            return;
+        }
+        let Some(command) = command else {
+            self.lsp_tools.install_message =
+                Some("No offline update command is available for this server.".to_owned());
+            self.status = "Offline fallback: update the server manually and retry LSP".to_owned();
+            return;
+        };
+        self.launch_managed_operation(true, &server, command);
+    }
+
+    fn launch_managed_operation(&mut self, updating: bool, server: &str, command: String) {
         let directory = self
             .workspace
             .root()
@@ -513,20 +544,24 @@ impl EditorApp {
             .or_else(|| self.file.as_ref().and_then(|path| path.parent().map(Path::to_path_buf)))
             .or_else(|| env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        let noun = if updating { "update" } else { "install" };
+        let verb = if updating { "Update" } else { "Install" };
         match self.terminal.run_in_new_session(&directory, &command) {
             Ok(()) => {
                 self.terminal.open = true;
                 self.lsp_tools.install_message = Some(format!(
                     "Started `{command}` in the terminal. After it finishes, restart the language server."
                 ));
-                self.status = format!("Installing {} via terminal", plan.server);
+                self.status = format!(
+                    "{} {server} via terminal",
+                    if updating { "Updating" } else { "Installing" }
+                );
             }
             Err(error) => {
                 self.lsp_tools.install_message = Some(format!(
-                    "Offline fallback: could not run install command ({error}). Install {} manually and use Retry LSP.",
-                    plan.server
+                    "Offline fallback: could not run {noun} command ({error}). {verb} {server} manually and use Retry LSP."
                 ));
-                self.status = format!("Managed install failed: {error}");
+                self.status = format!("Managed {noun} failed: {error}");
             }
         }
     }
@@ -861,6 +896,8 @@ impl EditorApp {
         let mut restart = false;
         let mut open_settings = false;
         let mut run_install = false;
+        let mut run_update = false;
+        let mut cancel_requests = false;
         let mut approval_change: Option<(String, bool)> = None;
         egui::Window::new("Language status")
             .open(&mut visible)
@@ -958,6 +995,15 @@ impl EditorApp {
                             if ui.button("Restart server").clicked() {
                                 restart = true;
                             }
+                            if ui
+                                .add_enabled(
+                                    progress.is_some(),
+                                    egui::Button::new("Cancel pending requests"),
+                                )
+                                .clicked()
+                            {
+                                cancel_requests = true;
+                            }
                         });
                         if self.lsp_tools.config_editor_open {
                             if self.lsp_tools.config_editor_draft.is_empty() {
@@ -1018,6 +1064,15 @@ impl EditorApp {
                                     {
                                         run_install = true;
                                     }
+                                    if ui
+                                        .add_enabled(
+                                            approved && installed.is_some(),
+                                            egui::Button::new("Run update"),
+                                        )
+                                        .clicked()
+                                    {
+                                        run_update = true;
+                                    }
                                     if ui.button("Copy command").clicked() {
                                         ctx.copy_text(command.to_owned());
                                     }
@@ -1066,6 +1121,16 @@ impl EditorApp {
         }
         if run_install {
             self.run_managed_install();
+        }
+        if run_update {
+            self.run_managed_update();
+        }
+        if cancel_requests {
+            if self.lsp.cancel_pending_requests() {
+                self.status = "Cancelled pending language server requests".to_owned();
+            } else {
+                self.status = "No active language server to cancel requests".to_owned();
+            }
         }
         if restart {
             self.restart_language_server();

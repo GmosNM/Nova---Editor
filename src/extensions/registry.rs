@@ -89,6 +89,8 @@ pub struct ExtensionRegistry {
     installed: BTreeMap<String, InstalledExtension>,
     dev_links: BTreeMap<String, DevLink>,
     log_lines: Vec<String>,
+    #[cfg(test)]
+    fail_post_install_validation: bool,
 }
 
 impl ExtensionRegistry {
@@ -100,6 +102,8 @@ impl ExtensionRegistry {
             installed: BTreeMap::new(),
             dev_links: BTreeMap::new(),
             log_lines: Vec::new(),
+            #[cfg(test)]
+            fail_post_install_validation: false,
         };
         registry.load();
         registry
@@ -410,12 +414,53 @@ impl ExtensionRegistry {
             let _ = std::fs::remove_dir_all(&temp);
             return Err(format!("install failed: {err}"));
         }
+        // Keep any prior enabled/disabled choice across updates.
+        if let Err(error) = self.save_state() {
+            rollback_swap(&destination, &backup, had_existing);
+            self.reload_installed();
+            return Err(format!("could not persist extension state: {error}"));
+        }
+        self.reload_installed();
+        #[cfg(test)]
+        let validation_ok = if self.fail_post_install_validation {
+            self.fail_post_install_validation = false;
+            false
+        } else {
+            installed_package_is_valid(&destination, &id, &review.manifest.version)
+                && self
+                    .get(&id)
+                    .is_some_and(|ext| ext.version() == review.manifest.version)
+        };
+        #[cfg(not(test))]
+        let validation_ok = installed_package_is_valid(&destination, &id, &review.manifest.version)
+            && self
+                .get(&id)
+                .is_some_and(|ext| ext.version() == review.manifest.version);
+        if !validation_ok {
+            rollback_swap(&destination, &backup, had_existing);
+            self.reload_installed();
+            let outcome = if had_existing {
+                "restored the previously installed version"
+            } else {
+                "removed the incomplete install"
+            };
+            self.append_log(
+                &id,
+                &[format!(
+                    "Install of {} v{} failed validation; {outcome}",
+                    review.manifest.display_name(),
+                    review.manifest.version
+                )],
+            );
+            return Err(format!(
+                "installed package {} v{} failed validation; {outcome}",
+                review.manifest.display_name(),
+                review.manifest.version
+            ));
+        }
         if had_existing {
             let _ = std::fs::remove_dir_all(&backup);
         }
-        // Keep any prior enabled/disabled choice across updates.
-        self.save_state()?;
-        self.reload_installed();
         let version = self
             .get(&id)
             .map(|ext| ext.version().to_string())
@@ -617,6 +662,26 @@ impl ExtensionRegistry {
             .filter(|ext| ext.active(workspace_trusted))
             .map(|ext| &ext.manifest)
             .collect()
+    }
+}
+
+fn installed_package_is_valid(destination: &Path, id: &str, version: &str) -> bool {
+    match load_manifest_from_dir(destination) {
+        Ok(loaded) => {
+            loaded.manifest.id() == id
+                && loaded.manifest.version == version
+                && loaded.manifest.validate().is_empty()
+        }
+        Err(_) => false,
+    }
+}
+
+fn rollback_swap(destination: &Path, backup: &Path, had_existing: bool) {
+    let _ = std::fs::remove_dir_all(destination);
+    if had_existing && backup.exists() {
+        let _ = std::fs::rename(backup, destination);
+    } else if backup.exists() {
+        let _ = std::fs::remove_dir_all(backup);
     }
 }
 
@@ -894,6 +959,44 @@ mod tests {
         registry.uninstall(id).unwrap();
         assert!(registry.get(id).is_none());
         assert!(!root.join("installed").join(id).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn broken_update_rolls_back_to_previous_version_and_logs_failure() {
+        let root = temp_root("rollback");
+        let package = root.join("marketplace").join("demo");
+        write_package(&package, "demo", "1.0.0", "demo.hello");
+        let mut registry = ExtensionRegistry::new(root.join("data"));
+        registry.install(&package, true, false).unwrap();
+        let id = "testpub.demo";
+        assert_eq!(registry.get(id).unwrap().version(), "1.0.0");
+
+        write_package(&package, "demo", "2.0.0", "demo.hello");
+        registry.fail_post_install_validation = true;
+        let error = registry.install(&package, true, false).unwrap_err();
+        assert!(error.contains("failed validation"), "{error}");
+        assert!(error.contains("restored the previously installed version"), "{error}");
+        assert_eq!(
+            registry.get(id).unwrap().version(),
+            "1.0.0",
+            "previous version must stay active after a broken update"
+        );
+        let destination = root.join("data").join("installed").join(id);
+        let loaded = load_manifest_from_dir(&destination).unwrap();
+        assert_eq!(loaded.manifest.version, "1.0.0");
+        assert!(
+            !root
+                .join("data")
+                .join("installed")
+                .read_dir()
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with(".old-")),
+            "rollback must consume the backup directory"
+        );
+        let logs = registry.logs_for(id);
+        assert!(logs.contains("failed validation"), "{logs}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

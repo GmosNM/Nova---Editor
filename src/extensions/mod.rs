@@ -1,3 +1,4 @@
+pub mod context;
 pub mod dev;
 pub mod external;
 pub mod grammar;
@@ -13,8 +14,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use manifest::{
-    Capability, ExtensionManifest, FormatterContribution, LinterContribution, PackageFormat,
-    ThemeContribution, WorkspaceTemplateContribution, safe_relative_path,
+    Capability, DebugAdapterContribution, ExtensionManifest, FormatterContribution,
+    LinterContribution, PackageFormat, TaskProviderContribution, ThemeContribution,
+    WorkspaceTemplateContribution, parse_version, safe_relative_path, version_is_newer,
 };
 use registry::{ExtensionRegistry, InstalledExtension, MarketplaceScan, PackageReview};
 use sandbox::{InvocationResult, SandboxError, SandboxLimits, SandboxRequest};
@@ -103,9 +105,104 @@ impl ExtensionManager {
     }
 
     pub fn active_extensions(&self, workspace_trusted: bool) -> Vec<&InstalledExtension> {
-        self.registry
-            .installed()
+        let installed = self.registry.installed().collect::<Vec<_>>();
+        installed
+            .iter()
+            .copied()
             .filter(|ext| ext.active(workspace_trusted))
+            .filter(|ext| {
+                ext.manifest.dependencies.iter().all(|(dependency, minimum)| {
+                    installed.iter().any(|candidate| {
+                        candidate.enabled
+                            && dependency_satisfied(&candidate.manifest, dependency, minimum)
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// Returns `(dependency id, minimum version, satisfied, detail)` rows for
+    /// the capability review and installed-extension cards.
+    pub fn dependency_status(
+        &self,
+        manifest: &ExtensionManifest,
+    ) -> Vec<(String, String, bool, String)> {
+        manifest
+            .dependencies
+            .iter()
+            .map(|(dependency, minimum)| {
+                match self
+                    .registry
+                    .installed()
+                    .find(|ext| ext.manifest.id().eq_ignore_ascii_case(dependency))
+                {
+                    Some(ext) if !ext.enabled => (
+                        dependency.clone(),
+                        minimum.clone(),
+                        false,
+                        format!("{} v{} is installed but disabled", dependency, ext.version()),
+                    ),
+                    Some(ext)
+                        if minimum.trim().is_empty()
+                            || version_is_newer(ext.version(), minimum)
+                            || parse_version(ext.version()) == parse_version(minimum) =>
+                    {
+                        (
+                            dependency.clone(),
+                            minimum.clone(),
+                            true,
+                            format!("{} v{} installed", dependency, ext.version()),
+                        )
+                    }
+                    Some(ext) => (
+                        dependency.clone(),
+                        minimum.clone(),
+                        false,
+                        format!(
+                            "{} v{} installed, requires >= {}",
+                            dependency,
+                            ext.version(),
+                            minimum
+                        ),
+                    ),
+                    None => (
+                        dependency.clone(),
+                        minimum.clone(),
+                        false,
+                        format!("{dependency} is not installed"),
+                    ),
+                }
+            })
+            .collect()
+    }
+
+    pub fn debug_adapters(&self, workspace_trusted: bool) -> Vec<(String, DebugAdapterContribution)> {
+        self.active_extensions(workspace_trusted)
+            .into_iter()
+            .flat_map(|extension| {
+                extension
+                    .manifest
+                    .contributes
+                    .debug_adapters
+                    .iter()
+                    .cloned()
+                    .map(move |adapter| (extension.id(), adapter))
+            })
+            .collect()
+    }
+
+    pub fn task_providers(&self, workspace_trusted: bool) -> Vec<(String, TaskProviderContribution)> {
+        self.active_extensions(workspace_trusted)
+            .into_iter()
+            .flat_map(|extension| {
+                extension
+                    .manifest
+                    .contributes
+                    .task_providers
+                    .iter()
+                    .cloned()
+                    .map(move |provider| (extension.id(), provider))
+            })
             .collect()
     }
 
@@ -885,6 +982,18 @@ pub fn capability_review_lines(review: &PackageReview) -> Vec<String> {
         .collect()
 }
 
+fn dependency_satisfied(candidate: &ExtensionManifest, dependency: &str, minimum: &str) -> bool {
+    if !candidate.id().eq_ignore_ascii_case(dependency) {
+        return false;
+    }
+    minimum.trim().is_empty()
+        || parse_version(&candidate.version) == parse_version(minimum)
+        || matches!(
+            (parse_version(&candidate.version), parse_version(minimum)),
+            (Some(candidate), Some(minimum)) if candidate >= minimum
+        )
+}
+
 pub fn contribution_list(manifest: &ExtensionManifest) -> Vec<String> {
     let contributes = &manifest.contributes;
     let mut lines = Vec::new();
@@ -938,6 +1047,45 @@ pub fn contribution_list(manifest: &ExtensionManifest) -> Vec<String> {
             "{} workspace template(s)",
             contributes.workspace_templates.len()
         ));
+    }
+    if !contributes.debug_adapters.is_empty() {
+        let configurations: usize = contributes
+            .debug_adapters
+            .iter()
+            .map(|adapter| adapter.launch_configurations.len())
+            .sum();
+        lines.push(format!(
+            "{} debug adapter(s) with {} launch configuration(s)",
+            contributes.debug_adapters.len(),
+            configurations
+        ));
+    }
+    if !contributes.task_providers.is_empty() {
+        let tasks: usize = contributes
+            .task_providers
+            .iter()
+            .map(|provider| provider.tasks.len())
+            .sum();
+        lines.push(format!(
+            "{} task provider(s) with {} task(s)",
+            contributes.task_providers.len(),
+            tasks
+        ));
+    }
+    if !manifest.dependencies.is_empty() {
+        let dependencies = manifest
+            .dependencies
+            .iter()
+            .map(|(id, minimum)| {
+                if minimum.trim().is_empty() {
+                    id.clone()
+                } else {
+                    format!("{id} >= {minimum}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("Dependencies: {dependencies}"));
     }
     lines
 }
@@ -1012,6 +1160,123 @@ mod tests {
             .format_document("txt", "keep me", None, Some(&root), trusted, None)
             .unwrap()
             .is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dependencies_gate_activation_and_v2_contributions_are_exposed() {
+        let root = temp_root("deps");
+        let make_package = |dir_name: &str, manifest: serde_json::Value| -> PathBuf {
+            let dir = root.join(dir_name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("extension.json"),
+                serde_json::to_vec_pretty(&manifest).unwrap(),
+            )
+            .unwrap();
+            dir
+        };
+        let base_010 = make_package(
+            "base-010",
+            serde_json::json!({
+                "name": "base",
+                "publisher": "local",
+                "version": "0.1.0",
+                "apiVersion": 2,
+                "capabilities": [],
+                "contributes": { "commands": [{ "command": "local.base.ping", "title": "Ping" }] }
+            }),
+        );
+        let base_020 = make_package(
+            "base-020",
+            serde_json::json!({
+                "name": "base",
+                "publisher": "local",
+                "version": "0.2.0",
+                "apiVersion": 2,
+                "capabilities": [],
+                "contributes": { "commands": [{ "command": "local.base.ping", "title": "Ping" }] }
+            }),
+        );
+        let child = make_package(
+            "child",
+            serde_json::json!({
+                "name": "child",
+                "publisher": "local",
+                "version": "1.0.0",
+                "apiVersion": 2,
+                "capabilities": ["process"],
+                "dependencies": { "local.base": "0.2.0" },
+                "contributes": {
+                    "commands": [{ "command": "local.child.run", "title": "Run" }],
+                    "debugAdapters": [{
+                        "id": "child-dap",
+                        "label": "Child DAP",
+                        "languages": ["sample"],
+                        "command": "child-dap",
+                        "launchConfigurations": [{ "name": "Child: launch", "request": "launch" }]
+                    }],
+                    "taskProviders": [{
+                        "id": "child-tasks",
+                        "label": "Child Tasks",
+                        "languages": ["sample"],
+                        "tasks": [{ "name": "Child: build", "command": "childc" }]
+                    }]
+                }
+            }),
+        );
+        let mut manager = ExtensionManager::new(root.join("registry"));
+        manager.install(&base_010, true, false).unwrap();
+        manager.install(&child, true, false).unwrap();
+
+        let ids = |manager: &ExtensionManager, trusted: bool| {
+            manager
+                .active_extensions(trusted)
+                .into_iter()
+                .map(|ext| ext.id())
+                .collect::<Vec<_>>()
+        };
+        let active_ids = ids(&manager, true);
+        assert!(active_ids.contains(&"local.base".to_string()), "{active_ids:?}");
+        assert!(!active_ids.contains(&"local.child".to_string()), "{active_ids:?}");
+        assert!(manager.debug_adapters(true).is_empty());
+        let child_manifest = manager
+            .registry()
+            .installed()
+            .find(|ext| ext.id() == "local.child")
+            .unwrap()
+            .manifest
+            .clone();
+        let status = manager.dependency_status(&child_manifest);
+        assert_eq!(status.len(), 1);
+        assert!(!status[0].2, "{status:?}");
+        assert!(status[0].3.contains("requires >= 0.2.0"), "{status:?}");
+
+        manager.install(&base_020, true, false).unwrap();
+        let active_ids = ids(&manager, true);
+        assert!(active_ids.contains(&"local.child".to_string()), "{active_ids:?}");
+        let adapters = manager.debug_adapters(true);
+        assert_eq!(adapters.len(), 1);
+        assert_eq!(adapters[0].0, "local.child");
+        assert_eq!(adapters[0].1.id, "child-dap");
+        let providers = manager.task_providers(true);
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].1.tasks[0].name, "Child: build");
+        let status = manager.dependency_status(&child_manifest);
+        assert!(status[0].2 && status[0].3.contains("0.2.0 installed"), "{status:?}");
+        let lines = contribution_list(&child_manifest);
+        assert!(lines.iter().any(|line| line.contains("debug adapter(s) with 1 launch configuration(s)")), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("task provider(s) with 1 task(s)")), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("Dependencies: local.base >= 0.2.0")), "{lines:?}");
+
+        // Process capability requires a trusted workspace.
+        let untrusted = ids(&manager, false);
+        assert!(!untrusted.contains(&"local.child".to_string()), "{untrusted:?}");
+        manager.set_enabled("local.base", false).unwrap();
+        let active_ids = ids(&manager, true);
+        assert!(!active_ids.contains(&"local.child".to_string()), "{active_ids:?}");
+        let status = manager.dependency_status(&child_manifest);
+        assert!(!status[0].2 && status[0].3.contains("disabled"), "{status:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

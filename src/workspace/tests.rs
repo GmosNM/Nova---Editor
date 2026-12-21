@@ -535,6 +535,218 @@ fn workspace_index_rebuilds_refreshes_and_searches_incrementally() {
 }
 
 #[test]
+fn workspace_index_persists_cache_references_diagnostics_and_invalidates() {
+    let root = temp_dir();
+    let cache_dir = temp_dir();
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::write(
+        root.join("a.rs"),
+        "pub fn alpha() {\n    let value = helper(); // TODO: fix alpha\n}\n",
+    )
+    .unwrap();
+    fs::write(root.join("b.rs"), "fn beta() {\n    alpha();\n}\n").unwrap();
+    fs::write(root.join("large.rs"), vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    let canonical_root = fs::canonicalize(&root).unwrap();
+    let canonical_a = fs::canonicalize(root.join("a.rs")).unwrap();
+    let canonical_b = fs::canonicalize(root.join("b.rs")).unwrap();
+
+    let mut index = WorkspaceIndex::default();
+    index
+        .rebuild_with_cache(&[root.clone()], Some(&cache_dir), None)
+        .unwrap();
+    assert!(!index.cache_status().loaded_from_cache);
+    assert_eq!(index.files().len(), 3);
+    let alpha = index
+        .symbols_for(&canonical_a)
+        .iter()
+        .find(|symbol| symbol.name == "alpha")
+        .unwrap();
+    assert_eq!(alpha.visibility, "public");
+    assert!(alpha.signature.contains("pub fn alpha"));
+    let helper_refs = index.references_for("helper", 10);
+    assert_eq!(helper_refs.len(), 1);
+    assert_eq!(helper_refs[0].kind, "call");
+    assert_eq!(helper_refs[0].path, canonical_a);
+    let alpha_refs = index.references_for("alpha", 10);
+    assert_eq!(alpha_refs.len(), 1);
+    assert_eq!(alpha_refs[0].path, canonical_b);
+    let diagnostics = index.diagnostics(10);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, "TODO");
+    assert!(diagnostics[0].message.contains("fix alpha"));
+    let metadata = index.metadata_for_path(&canonical_a).unwrap();
+    assert_eq!(metadata.language, "rust");
+    assert_eq!(metadata.lines, 3);
+    assert_eq!(index.metadata_for_path(&canonical_b).unwrap().language, "rust");
+    let health = index.health();
+    assert_eq!(health.files, 3);
+    assert_eq!(health.skipped_files, 1);
+    assert_eq!(health.symbols, 2);
+    assert_eq!(health.references, 3);
+    assert_eq!(health.diagnostics, 1);
+    assert_eq!(health.roots.len(), 1);
+    assert_eq!(health.roots[0].root, canonical_root);
+    assert_eq!(health.roots[0].files, 3);
+    assert_eq!(health.roots[0].symbols, 2);
+    assert_eq!(health.roots[0].diagnostics, 1);
+
+    let cache_path = index.save_cache(&cache_dir).unwrap();
+    assert!(cache_path.starts_with(cache_dir.join("index-cache")));
+    assert!(cache_path.is_file());
+    assert!(index.cache_status().saved_to_cache);
+
+    let mut restored = WorkspaceIndex::default();
+    restored
+        .rebuild_with_cache(&[root.clone()], Some(&cache_dir), None)
+        .unwrap();
+    assert!(restored.cache_status().loaded_from_cache);
+    assert_eq!(restored.cache_status().cache_hits, 3);
+    assert_eq!(restored.cache_status().scanned_files, 0);
+    assert_eq!(restored.cache_status().cache_misses, 0);
+    assert_eq!(restored.references_for("helper", 10).len(), 1);
+    assert_eq!(restored.diagnostics(10).len(), 1);
+
+    let mut other = WorkspaceIndex::default();
+    other.set_roots_for_test(vec![root.clone()]);
+    assert!(!other.load_cache(&cache_dir.join("missing"), None));
+
+    let generation = restored.generation();
+    fs::write(
+        root.join("a.rs"),
+        "pub fn alpha() {\n    let value = helper();\n}\nfn gamma() { alpha(); }\n",
+    )
+    .unwrap();
+    assert!(restored.refresh(None).unwrap());
+    assert!(restored.generation() > generation);
+    assert_eq!(restored.cache_status().scanned_files, 1);
+    assert_eq!(restored.cache_status().cache_misses, 1);
+    assert_eq!(restored.cache_status().cache_hits, 2);
+    assert!(restored.references_for("gamma", 10).is_empty());
+    assert_eq!(restored.references_for("alpha", 10).len(), 2);
+    assert!(restored.diagnostics(10).is_empty());
+    assert!(
+        restored
+            .symbols_for(&canonical_a)
+            .iter()
+            .any(|symbol| symbol.name == "gamma")
+    );
+    let generation = restored.generation();
+    fs::write(
+        root.join("a.rs"),
+        "pub fn alpha() {}\nfn gamma() { alpha(); }\nfn epsilon() {}\n",
+    )
+    .unwrap();
+    assert!(restored.refresh_symbols_for(&canonical_a));
+    assert!(restored.generation() > generation);
+    assert!(
+        restored
+            .symbols_for(&canonical_a)
+            .iter()
+            .any(|symbol| symbol.name == "epsilon")
+    );
+    assert!(!restored.refresh_symbols_for(&canonical_a));
+    assert!(!restored.refresh_symbols_for(Path::new("missing-file.rs")));
+
+    fs::write(root.join("c.py"), "# TODO: python\ndef delta():\n    pass\n").unwrap();
+    assert!(restored.refresh(None).unwrap());
+    assert_eq!(restored.files().len(), 4);
+    assert!(restored.references_for("delta", 10).is_empty());
+    assert_eq!(restored.diagnostics(10).len(), 1);
+    assert_eq!(restored.diagnostics(10)[0].code, "TODO");
+
+    fs::remove_file(root.join("b.rs")).unwrap();
+    assert!(restored.refresh(None).unwrap());
+    assert_eq!(restored.files().len(), 3);
+    assert_eq!(restored.references_for("alpha", 10).len(), 1);
+    assert!(!restored.files().contains(&canonical_b));
+
+    assert!(restored.invalidate_path(&canonical_a));
+    assert!(!restored.invalidate_path(&canonical_a));
+    restored.save_cache(&cache_dir).unwrap();
+    assert!(restored.invalidate_cache(&cache_dir).unwrap());
+    assert!(!cache_path.exists());
+    assert!(!restored.cache_status().loaded_from_cache);
+
+    fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+    fs::write(&cache_path, b"{broken").unwrap();
+    let mut broken = WorkspaceIndex::default();
+    broken.set_roots_for_test(vec![root.clone()]);
+    assert!(!broken.load_cache(&cache_dir, None));
+    assert!(broken.cache_status().last_error.is_some());
+    assert!(
+        WorkspaceIndex::default()
+            .rebuild_with_cache(&[root.clone()], Some(&cache_dir), None)
+            .is_ok()
+    );
+
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(
+        restored.refresh(Some(&cancelled)).unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(cache_dir).unwrap();
+}
+
+#[test]
+fn workspace_index_100k_files_meets_navigation_and_invalidation_budgets() {
+    let roots = vec![PathBuf::from("C:\\synthetic-workspace")];
+    let mut index = synthetic_index_for_test(&roots, 100_000);
+    assert_eq!(index.files().len(), 100_000);
+    assert_eq!(index.symbol_count(), 200_000);
+
+    let started = std::time::Instant::now();
+    let found = index.search_symbols("Symbol99999", 10);
+    let search_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "Symbol99999");
+    assert!(
+        search_ms <= 1500.0,
+        "100k symbol navigation took {search_ms:.1} ms (budget 1500 ms)"
+    );
+
+    let started = std::time::Instant::now();
+    let references = index.references_for("helper_42", 10);
+    let reference_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(references.len(), 10);
+    assert!(references.iter().all(|reference| reference.name == "helper_42"));
+    assert!(
+        reference_ms <= 750.0,
+        "100k reference lookup took {reference_ms:.1} ms (budget 750 ms)"
+    );
+
+    let started = std::time::Instant::now();
+    let diagnostics = index.diagnostics(20);
+    let diagnostics_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(diagnostics.len(), 20);
+    assert!(
+        diagnostics_ms <= 750.0,
+        "100k diagnostics query took {diagnostics_ms:.1} ms (budget 750 ms)"
+    );
+
+    let started = std::time::Instant::now();
+    for number in 0..10_000 {
+        let path = roots[0]
+            .join(format!("folder-{}", number / 1000))
+            .join(format!("file-{number}.rs"));
+        assert!(index.invalidate_path(&path));
+    }
+    let invalidate_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        invalidate_ms <= 1000.0,
+        "10k index cache invalidations took {invalidate_ms:.1} ms (budget 1000 ms)"
+    );
+    let health = index.health();
+    assert_eq!(health.files, 100_000);
+    assert_eq!(health.symbols, 200_000);
+    assert_eq!(health.roots[0].files, 100_000);
+    println!(
+        "BENCH index_100k_search_ms={search_ms:.1} index_100k_references_ms={reference_ms:.1} index_100k_diagnostics_ms={diagnostics_ms:.1} index_100k_invalidate_10k_ms={invalidate_ms:.1}"
+    );
+}
+
+#[test]
 fn workspace_health_reports_missing_roots_markers_and_ignored_folders() {
     let empty = workspace_health(&[]);
     assert_eq!(empty.len(), 1);

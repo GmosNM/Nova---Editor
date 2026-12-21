@@ -151,8 +151,9 @@ Nova migrates older configurations on load (`settings_version` is now `5`;
 legacy keybinding fields and `custom` overrides are consolidated, legacy
 language keys and out-of-range legacy UI/diagnostic values are normalized).
 Workspace files migrate from unversioned v0 to v1; extension manifests with
-legacy API version 0 or snake_case aliases are normalized to API v1/camelCase;
-older extension state files default missing sections. See
+legacy API version 0 or snake_case aliases are normalized to API v2/camelCase
+(API v1 packages remain accepted); older extension state files default missing
+sections. See
 [MIGRATIONS.md](MIGRATIONS.md). If a file cannot deserialize, Nova reports the
 error and keeps your file intact for manual repair.
 

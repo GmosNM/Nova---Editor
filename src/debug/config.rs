@@ -370,6 +370,49 @@ fn adapter_label_for_program(adapter: &str) -> String {
         .unwrap_or_else(|| "Custom DAP adapter".into())
 }
 
+pub fn discover_extension_adapter(
+    extension_id: &str,
+    contribution: &crate::extensions::manifest::DebugAdapterContribution,
+    adapter_args: &[String],
+    path_env: &str,
+    pathext: &str,
+    cwd: Option<&Path>,
+) -> AdapterDiscovery {
+    let adapter_id = format!("ext:{extension_id}:{}", contribution.id);
+    let label = if contribution.label.trim().is_empty() {
+        contribution.id.clone()
+    } else {
+        contribution.label.clone()
+    };
+    let hint = if contribution.install_hint.trim().is_empty() {
+        format!(
+            "Install '{}' or make it available on PATH.",
+            contribution.command
+        )
+    } else {
+        contribution.install_hint.clone()
+    };
+    let mut discovery = AdapterDiscovery {
+        adapter_id,
+        label,
+        searched: vec![contribution.command.clone()],
+        install_hint: Some(hint.clone()),
+        ..Default::default()
+    };
+    if let Some(program) = resolve_program_in(&contribution.command, path_env, pathext, cwd) {
+        let mut args = contribution.args.clone();
+        args.extend(adapter_args.iter().cloned());
+        discovery.program = Some(program);
+        discovery.args = args;
+    } else {
+        discovery.error = Some(format!(
+            "Adapter executable '{}' for extension {extension_id} was not found. {hint}",
+            contribution.command
+        ));
+    }
+    discovery
+}
+
 pub fn builtin_launch_configurations(root: &Path) -> Vec<LaunchConfiguration> {
     let mut configurations = Vec::new();
     let has = |name: &str| root.join(name).exists();
@@ -585,6 +628,56 @@ mod tests {
 
         let spec = adapter_spec("debugpy").unwrap();
         let _ = spec;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extension_adapter_discovery_resolves_command_from_contribution() {
+        let dir = std::env::temp_dir().join(format!("nova-ext-dap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-ext-dap.exe");
+        std::fs::write(&fake, b"fake").unwrap();
+        let contribution = crate::extensions::manifest::DebugAdapterContribution {
+            id: "sample-dap".into(),
+            label: "Sample DAP".into(),
+            languages: vec!["sample".into()],
+            command: "fake-ext-dap".into(),
+            args: vec!["--stdio".into()],
+            install_hint: "Install sample-dap".into(),
+            launch_configurations: Vec::new(),
+        };
+        let found = discover_extension_adapter(
+            "acme.sample",
+            &contribution,
+            &["--trace".into()],
+            &dir.to_string_lossy(),
+            ".exe",
+            Some(&dir),
+        );
+        assert!(found.is_available(), "{found:?}");
+        assert_eq!(found.adapter_id, "ext:acme.sample:sample-dap");
+        assert_eq!(found.label, "Sample DAP");
+        assert_eq!(found.program.as_deref(), Some(fake.as_path()));
+        assert_eq!(found.args, vec!["--stdio".to_string(), "--trace".to_string()]);
+        assert!(found.install_hint.as_deref().unwrap_or_default().contains("Install sample-dap"));
+
+        let missing = discover_extension_adapter(
+            "acme.sample",
+            &crate::extensions::manifest::DebugAdapterContribution {
+                command: "missing-ext-dap".into(),
+                install_hint: "Install missing-ext-dap".into(),
+                ..Default::default()
+            },
+            &[],
+            "",
+            ".EXE",
+            Some(&dir),
+        );
+        assert!(!missing.is_available());
+        assert_eq!(missing.adapter_id, "ext:acme.sample:");
+        let error = missing.error.as_deref().unwrap_or_default();
+        assert!(error.contains("missing-ext-dap") && error.contains("acme.sample"), "{error}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

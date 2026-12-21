@@ -901,6 +901,7 @@ impl EditorApp {
             || self.workspace_state.workspace_file_open
             || self.workspace_state.workspace_switcher_open
             || self.workspace_state.health_open
+            || self.workspace_state.index_status_open
             || self.workspace_state.templates_open
             || self.workspace_state.bookmark_panel_open
             || self.workspace_state.search_editor.open
@@ -2080,6 +2081,9 @@ impl EditorApp {
         }
         if self.workspace_state.health_open {
             self.show_workspace_health(&ctx);
+        }
+        if self.workspace_state.index_status_open {
+            self.show_index_status(&ctx);
         }
         if self.workspace_state.templates_open {
             self.show_templates_dialog(&ctx);

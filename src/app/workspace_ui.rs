@@ -124,6 +124,7 @@ pub(super) struct WorkspaceState {
     pub closed_tabs: Vec<ClosedTab>,
     pub workspace_file: Option<PathBuf>,
     pub workspace_file_settings: settings::WorkspaceSettings,
+    pub root_workspace_settings: Vec<(PathBuf, settings::WorkspaceSettings)>,
     pub workspace_name: String,
     pub workspace_tabs: Vec<Vec<PathBuf>>,
     pub active_workspace_tab: usize,
@@ -137,6 +138,8 @@ pub(super) struct WorkspaceState {
     pub workspace_switcher_open: bool,
     pub health_open: bool,
     pub health_issues: Vec<HealthIssue>,
+    pub index_status_open: bool,
+    pub index_reference_query: String,
     pub templates_open: bool,
     pub template_selected: WorkspaceTemplate,
     pub template_path: String,
@@ -174,6 +177,7 @@ impl Default for WorkspaceState {
             closed_tabs: Vec::new(),
             workspace_file: None,
             workspace_file_settings: settings::WorkspaceSettings::default(),
+            root_workspace_settings: Vec::new(),
             workspace_name: String::new(),
             workspace_tabs: Vec::new(),
             active_workspace_tab: 0,
@@ -187,6 +191,8 @@ impl Default for WorkspaceState {
             workspace_switcher_open: false,
             health_open: false,
             health_issues: Vec::new(),
+            index_status_open: false,
+            index_reference_query: String::new(),
             templates_open: false,
             template_selected: WorkspaceTemplate::RustBinary,
             template_path: String::new(),
@@ -234,10 +240,7 @@ pub(super) fn trim_long(mut text: String, max: usize) -> String {
 impl EditorApp {
     // Trust -----------------------------------------------------------------
 
-    pub(super) fn workspace_trusted(&self) -> bool {
-        let Some(root) = self.workspace.root() else {
-            return true;
-        };
+    pub(super) fn root_trusted(&self, root: &Path) -> bool {
         let canonical = canonical_or_self(root);
         self.workspace_state
             .trusted_workspaces
@@ -245,34 +248,70 @@ impl EditorApp {
             .any(|trusted| canonical_or_self(trusted) == canonical)
     }
 
+    pub(super) fn workspace_trusted(&self) -> bool {
+        let roots = self.workspace.roots();
+        if roots.is_empty() {
+            return true;
+        }
+        roots.iter().all(|root| self.root_trusted(root))
+    }
+
+    pub(super) fn set_root_trusted(&mut self, root: &Path, trusted: bool) {
+        let canonical = canonical_or_self(root);
+        if trusted {
+            if !self.root_trusted(&canonical) {
+                self.workspace_state.trusted_workspaces.push(canonical.clone());
+            }
+        } else {
+            self.workspace_state
+                .trusted_workspaces
+                .retain(|item| canonical_or_self(item) != canonical);
+        }
+        if trusted {
+            self.status = format!("Trusted workspace folder {}", root.display());
+        } else {
+            self.status = format!("Restricted workspace folder {}", root.display());
+        }
+        if !self.workspace_trusted() {
+            self.lsp_document_sync_needed = true;
+        }
+        if self.workspace_trusted() {
+            self.workspace_state.trust_prompt_open = false;
+            self.workspace_state.trust_prompt_root = None;
+        }
+        self.on_extensions_changed();
+    }
+
     pub(super) fn approve_workspace_trust(&mut self) {
-        let Some(root) = self.workspace.root().map(Path::to_path_buf) else {
-            return;
-        };
-        let canonical = canonical_or_self(&root);
-        if !self
-            .workspace_state
-            .trusted_workspaces
-            .iter()
-            .any(|trusted| canonical_or_self(trusted) == canonical)
-        {
-            self.workspace_state.trusted_workspaces.push(canonical.clone());
+        let roots = self.workspace.roots().to_vec();
+        for root in &roots {
+            let canonical = canonical_or_self(root);
+            if !self
+                .workspace_state
+                .trusted_workspaces
+                .iter()
+                .any(|trusted| canonical_or_self(trusted) == canonical)
+            {
+                self.workspace_state.trusted_workspaces.push(canonical);
+            }
         }
         self.workspace_state.trust_prompt_open = false;
         self.workspace_state.trust_prompt_root = None;
-        self.status = format!("Trusted workspace {}", root.display());
+        self.status = format!("Trusted workspace ({} folder(s))", roots.len());
         self.on_extensions_changed();
     }
 
     pub(super) fn revoke_workspace_trust(&mut self) {
-        let Some(root) = self.workspace.root() else {
-            return;
-        };
-        let canonical = canonical_or_self(root);
-        self.workspace_state
-            .trusted_workspaces
-            .retain(|trusted| canonical_or_self(trusted) != canonical);
-        self.status = "Workspace is now in restricted mode".to_owned();
+        let roots = self.workspace.roots().to_vec();
+        for root in &roots {
+            let canonical = canonical_or_self(root);
+            self.workspace_state
+                .trusted_workspaces
+                .retain(|trusted| canonical_or_self(trusted) != canonical);
+        }
+        if !roots.is_empty() {
+            self.status = "Workspace is now in restricted mode".to_owned();
+        }
         self.on_extensions_changed();
     }
 
@@ -315,8 +354,21 @@ impl EditorApp {
                 if let Some(root) = root.as_ref() {
                     ui.label(format!("Workspace: {}", root.display()));
                 }
+                let roots = self.workspace.roots().to_vec();
+                if !roots.is_empty() {
+                    ui.label("Folder trust status:");
+                    for folder in &roots {
+                        let trusted = self.root_trusted(folder);
+                        ui.label(format!(
+                            "{} {} — {}",
+                            if trusted { "[trusted]" } else { "[restricted]" },
+                            folder.display(),
+                            if trusted { "extensions and tasks enabled" } else { "editing only" }
+                        ));
+                    }
+                }
                 ui.label(
-                    "Untrusted workspaces disable project tasks, AI commands, debug adapters and extension execution. You can still edit files and use trusted-only actions after approval.",
+                    "Untrusted folders disable project tasks, AI commands, debug adapters and extension execution for their files. You can edit files and trust individual folders from Workspace index.",
                 );
                 ui.horizontal(|ui| {
                     if ui.button("Trust and enable").clicked() {
@@ -674,9 +726,14 @@ impl EditorApp {
                             .color(color),
                     );
                 }
-                if ui.button("Re-run check").clicked() {
-                    self.workspace_state.health_issues = workspace::workspace_health(self.workspace.roots());
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Re-run check").clicked() {
+                        self.workspace_state.health_issues = workspace::workspace_health(self.workspace.roots());
+                    }
+                    if ui.button("Index status...").clicked() {
+                        self.workspace_state.index_status_open = true;
+                    }
+                });
             });
         if ctx.input(|input| input.key_pressed(Key::Escape)) {
             visible = false;

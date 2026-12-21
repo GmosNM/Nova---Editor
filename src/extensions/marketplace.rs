@@ -39,6 +39,7 @@ pub struct RemoteExtension {
     pub rating: f32,
     pub rating_count: u64,
     pub verified: bool,
+    pub categories: Vec<String>,
     pub download_url: String,
     pub sha256: Option<String>,
 }
@@ -92,6 +93,8 @@ struct RawExtension {
     versions: Vec<RawVersion>,
     #[serde(default)]
     statistics: Vec<RawStatistic>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -259,6 +262,7 @@ fn parse_search_response(bytes: &[u8]) -> Result<RemoteSearchResult, String> {
                 .flags
                 .split(',')
                 .any(|flag| flag.trim().eq_ignore_ascii_case("verified"));
+        let categories = parse_categories(&raw, &version);
         entries.push(RemoteExtension {
             id,
             publisher: raw.publisher.publisher_name.trim().to_string(),
@@ -271,6 +275,7 @@ fn parse_search_response(bytes: &[u8]) -> Result<RemoteSearchResult, String> {
             rating,
             rating_count,
             verified,
+            categories,
             download_url,
             sha256,
         });
@@ -284,6 +289,52 @@ fn parse_search_response(bytes: &[u8]) -> Result<RemoteSearchResult, String> {
         .filter(|count| *count > 0)
         .unwrap_or(entries.len() as u64);
     Ok(RemoteSearchResult { total, entries })
+}
+
+fn parse_categories(raw: &RawExtension, version_label: &str) -> Vec<String> {
+    let mut categories = Vec::new();
+    let mut push = |value: &str| {
+        let trimmed = value.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= 64
+            && !trimmed.starts_with("__")
+            && !categories
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            categories.push(trimmed.to_owned());
+        }
+    };
+    for tag in &raw.tags {
+        push(tag);
+    }
+    if let Some(version) = raw
+        .versions
+        .iter()
+        .find(|version| version.version.trim() == version_label)
+    {
+        for property in &version.properties {
+            if !property.key.to_ascii_lowercase().contains("categories") {
+                continue;
+            }
+            let value = property.value.trim();
+            if let Ok(serde_json::Value::Array(items)) =
+                serde_json::from_str::<serde_json::Value>(value)
+            {
+                for item in items {
+                    if let Some(item) = item.as_str() {
+                        push(item);
+                    }
+                }
+            } else {
+                for item in value.split(',') {
+                    push(item);
+                }
+            }
+        }
+    }
+    categories.truncate(8);
+    categories
 }
 
 fn pick_version(versions: &[RawVersion]) -> Option<(String, String, Option<String>)> {
@@ -1156,7 +1207,8 @@ mod tests {
                             {
                                 "version": "12.4.0",
                                 "properties": [
-                                    { "key": "Microsoft.VisualStudio.Services.VsixSha256", "value": sha }
+                                    { "key": "Microsoft.VisualStudio.Services.VsixSha256", "value": sha },
+                                    { "key": "Microsoft.VisualStudio.Code.Categories", "value": "[\"Programming Languages\",\"Formatters\"]" }
                                 ],
                                 "files": [
                                     {
@@ -1196,6 +1248,10 @@ mod tests {
         assert_eq!(entry.publisher_display, "Prettier");
         assert_eq!(entry.display_name, "Prettier - Code formatter");
         assert_eq!(entry.version, "12.4.0");
+        assert_eq!(
+            entry.categories,
+            vec!["Programming Languages".to_string(), "Formatters".to_string()]
+        );
         assert_eq!(entry.installs, 123456);
         assert!((entry.rating - 4.5).abs() < 0.001);
         assert_eq!(entry.rating_count, 987);

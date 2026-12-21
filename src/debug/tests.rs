@@ -684,3 +684,56 @@ fn manager_switches_between_multiple_sessions_and_reports_crashes() {
     let _ = (first_in, first_out);
     let _ = first_id;
 }
+
+#[test]
+fn extension_adapters_add_launch_configuration_and_report_missing_binary_hint() {
+    let root = temp_dir("ext-adapter");
+    let mut manager = DebugManager::with_workspace(Some(root.clone()), &[]);
+    let adapter = crate::extensions::manifest::DebugAdapterContribution {
+        id: "sample-dap".into(),
+        label: "Sample DAP".into(),
+        languages: vec!["sample".into()],
+        command: "missing-sample-dap".into(),
+        args: vec!["--stdio".into()],
+        install_hint: "Install sample-dap from vendor".into(),
+        launch_configurations: vec![crate::extensions::manifest::DebugConfigurationContribution {
+            name: "Sample: launch".into(),
+            request: "launch".into(),
+            program: "${workspaceFolder}/main.sample".into(),
+            args: vec!["--debug".into()],
+            cwd: "${workspaceFolder}".into(),
+            mode: "run".into(),
+            framework: "sample".into(),
+            console: "internalConsole".into(),
+            stop_on_entry: true,
+        }],
+    };
+    manager.set_extension_adapters(vec![("acme.sample".into(), adapter)]);
+    let config = manager
+        .launch_configs
+        .iter()
+        .find(|config| config.name == "Sample: launch")
+        .expect("contributed launch configuration");
+    assert_eq!(config.adapter, "ext:acme.sample:sample-dap");
+    assert_eq!(config.program.as_deref(), Some("${workspaceFolder}/main.sample"));
+    assert_eq!(config.args, vec!["--debug".to_string()]);
+    assert_eq!(config.cwd.as_deref(), Some("${workspaceFolder}"));
+    assert_eq!(config.mode.as_deref(), Some("run"));
+    assert_eq!(config.framework.as_deref(), Some("sample"));
+    assert_eq!(config.console.as_deref(), Some("internalConsole"));
+    assert!(config.stop_on_entry);
+    let discovery = manager
+        .discoveries
+        .iter()
+        .find(|discovery| discovery.adapter_id == "ext:acme.sample:sample-dap")
+        .expect("extension adapter discovery");
+    assert!(!discovery.is_available());
+    let error = discovery.error.as_deref().unwrap_or_default();
+    assert!(error.contains("missing-sample-dap"), "{error}");
+    assert!(error.contains("Install sample-dap from vendor"), "{error}");
+
+    // Clearing extension adapters removes the contributed configuration.
+    manager.set_extension_adapters(Vec::new());
+    assert!(!manager.launch_configs.iter().any(|config| config.name == "Sample: launch"));
+    let _ = std::fs::remove_dir_all(root);
+}

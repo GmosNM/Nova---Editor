@@ -295,8 +295,10 @@ configuration option.
 Open the Extensions view from the command palette/top bar. Tabs cover:
 
 - **Installed / Marketplace** — bundled examples, local marketplace sources,
-  and remote VS Marketplace search. Review capabilities, signature status,
-  warnings, configuration schema, and theme colors before install.
+  remote VS Marketplace search, category filters, offline folder install,
+  update actions, and dependency/capability review. Review capabilities,
+  signature status, warnings, configuration schema, and theme colors before
+  install.
 - **Developer** — scaffold extensions, link a folder for hot reload, view
   logs, manage signing/trust, and see CLI usage.
 - **Security** — trusted keys and unsigned-package policy.
@@ -306,11 +308,15 @@ modules (`wasmi`). Signatures use Ed25519; untrusted signers, unsigned
 packages (unless explicitly allowed), and tampered packages are rejected by
 policy. Privileged capabilities require a trusted workspace. VS Code packages
 are imported declaratively where possible; JavaScript entry points are never
-executed. See [EXTENSION_API.md](EXTENSION_API.md) for the contract and
-developer CLI:
+executed. API v2 adds categories/dependencies, debug adapter/task-provider
+contributions, and validated/evaluated menu/keybinding `when` clauses while
+continuing to accept API v1 packages. See [EXTENSION_API.md](EXTENSION_API.md)
+for the contract and developer CLI:
 
 ```text
 Nova extension scaffold <name> [--dir <parent>]
+Nova extension validate <dir> [--trusted-keys <file>]
+Nova extension test <dir> [--fuel <n>] [--workspace <dir>]
 Nova extension keygen [--out <file>]
 Nova extension sign <dir> --key <file>
 Nova extension verify <dir> [--trusted-keys <file>]
@@ -322,14 +328,17 @@ Settings sections include General, Appearance, Typography, Keys, AI, Language
 servers, Workspace, Terminal, Files & safety, UI & icons, Languages,
 Accessibility, and Diagnostics & updates. Settings can be searched, imported,
 and exported. Theme options include Dark, Light, High contrast, extension
-themes, and token-level color overrides; theme-only JSON import/export uses
-`nova-theme.json` (`nova-theme/v1`). Language overrides are keyed by extension
+themes, and token-level color overrides; the live theme editor previews changes
+and imports/exports theme-only JSON (`nova-theme.json`, `nova-theme/v1`). The
+icon editor previews explorer icons live and imports/exports icon-only JSON
+(`nova-icons.json`, `nova-icons/v1`). Language overrides are keyed by extension
 (for example `py`, `rs`) or `*` and control tab size, wrap, rulers, formatter
 (`lsp`, `extension`, `none`, or an extension id), diagnostics, and
 format-on-save.
 
-Extension menu `when` clauses are not evaluated in 1.0, and extension HTTP
-allowlists currently permit plain HTTP to declared hosts (prefer HTTPS hosts).
+Extension `when` clauses support documented editor/resource/platform/workspace
+context keys (unknown keys are falsy); extension HTTP allowlists currently
+permit plain HTTP to declared hosts (prefer HTTPS hosts).
 
 Keybindings include per-command chords and context scopes, conflict
 detection, reset-to-default, and per-command reset.

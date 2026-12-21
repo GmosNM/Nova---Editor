@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{ThemeChoice, ThemeOverrides, parse_hex_color};
 
-pub const EXTENSION_API_VERSION: u32 = 1;
-pub const SUPPORTED_EXTENSION_API_VERSIONS: &[u32] = &[1];
+pub const EXTENSION_API_VERSION: u32 = 2;
+pub const SUPPORTED_EXTENSION_API_VERSIONS: &[u32] = &[1, 2];
 pub const MAX_MANIFEST_BYTES: usize = 512 * 1024;
 pub const MAX_TEMPLATE_FILES: usize = 64;
 pub const MAX_TEMPLATE_BYTES: usize = 256 * 1024;
@@ -71,6 +71,10 @@ pub struct Contributions {
     pub snippets: Vec<SnippetContribution>,
     #[serde(alias = "workspace_templates")]
     pub workspace_templates: Vec<WorkspaceTemplateContribution>,
+    #[serde(alias = "debug_adapters")]
+    pub debug_adapters: Vec<DebugAdapterContribution>,
+    #[serde(alias = "task_providers")]
+    pub task_providers: Vec<TaskProviderContribution>,
 }
 
 impl Contributions {
@@ -90,6 +94,8 @@ impl Contributions {
             && self.icon_themes.is_empty()
             && self.snippets.is_empty()
             && self.workspace_templates.is_empty()
+            && self.debug_adapters.is_empty()
+            && self.task_providers.is_empty()
     }
 }
 
@@ -340,6 +346,55 @@ impl Default for SnippetBody {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DebugConfigurationContribution {
+    pub name: String,
+    pub request: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub mode: String,
+    pub framework: String,
+    pub console: String,
+    pub stop_on_entry: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DebugAdapterContribution {
+    pub id: String,
+    pub label: String,
+    pub languages: Vec<String>,
+    pub command: String,
+    pub args: Vec<String>,
+    pub install_hint: String,
+    #[serde(alias = "launch_configurations")]
+    pub launch_configurations: Vec<DebugConfigurationContribution>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TaskDefinitionContribution {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub group: String,
+    pub problem_matcher: String,
+    pub depends_on: Vec<String>,
+    pub background: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TaskProviderContribution {
+    pub id: String,
+    pub label: String,
+    pub languages: Vec<String>,
+    pub tasks: Vec<TaskDefinitionContribution>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct WorkspaceTemplateContribution {
     pub id: String,
@@ -366,6 +421,9 @@ pub struct ExtensionManifest {
     pub network_allowlist: Vec<String>,
     #[serde(alias = "activation_events")]
     pub activation_events: Vec<String>,
+    #[serde(alias = "categories")]
+    pub categories: Vec<String>,
+    pub dependencies: BTreeMap<String, String>,
     pub contributes: Contributions,
 }
 
@@ -382,6 +440,8 @@ impl Default for ExtensionManifest {
             capabilities: Vec::new(),
             network_allowlist: Vec::new(),
             activation_events: Vec::new(),
+            categories: Vec::new(),
+            dependencies: BTreeMap::new(),
             contributes: Contributions::default(),
         }
     }
@@ -515,10 +575,24 @@ impl ExtensionManifest {
             if keybinding.command.trim().is_empty() || keybinding.key.trim().is_empty() {
                 errors.push("keybindings need command and key".to_owned());
             }
+            if let Err(error) =
+                crate::extensions::context::validate_when_expression(&keybinding.when)
+            {
+                errors.push(format!(
+                    "keybinding '{}' has an invalid when clause: {error}",
+                    keybinding.command
+                ));
+            }
         }
         for menu in &self.contributes.menus {
             if menu.command.trim().is_empty() || menu.menu.trim().is_empty() {
                 errors.push("menu contributions need command and menu".to_owned());
+            }
+            if let Err(error) = crate::extensions::context::validate_when_expression(&menu.when) {
+                errors.push(format!(
+                    "menu contribution '{}' has an invalid when clause: {error}",
+                    menu.command
+                ));
             }
         }
         for status in &self.contributes.status_bar {
@@ -689,9 +763,124 @@ impl ExtensionManifest {
                 ));
             }
         }
+        validate_debug_and_task_contributions(self, &mut errors);
+        for (index, category) in self.categories.iter().enumerate() {
+            if category.trim().is_empty() || category.len() > 64 {
+                errors.push(format!("category #{index} must be 1-64 characters"));
+            }
+            if index >= 6 {
+                errors.push("at most 6 categories may be declared".to_owned());
+                break;
+            }
+        }
+        for (dependency, minimum) in &self.dependencies {
+            if !valid_identifier(dependency) {
+                errors.push(format!("invalid dependency id '{dependency}'"));
+            } else if dependency.eq_ignore_ascii_case(&self.id()) {
+                errors.push("an extension cannot depend on itself".to_owned());
+            }
+            if !minimum.trim().is_empty() && parse_version(minimum).is_none() {
+                errors.push(format!(
+                    "dependency '{dependency}' has invalid minimum version '{minimum}'"
+                ));
+            }
+        }
         errors
     }
 
+}
+
+fn validate_debug_and_task_contributions(
+    manifest: &ExtensionManifest,
+    errors: &mut Vec<String>,
+) {
+    let mut debug_ids = std::collections::BTreeSet::new();
+    for adapter in &manifest.contributes.debug_adapters {
+        if !valid_identifier(&adapter.id) {
+            errors.push(format!("invalid debug adapter id '{}'", adapter.id));
+        } else if !debug_ids.insert(adapter.id.as_str()) {
+            errors.push(format!("duplicate debug adapter '{}'", adapter.id));
+        }
+        if adapter.label.trim().is_empty() {
+            errors.push(format!("debug adapter '{}' needs a label", adapter.id));
+        }
+        if adapter.command.trim().is_empty() {
+            errors.push(format!("debug adapter '{}' needs a command", adapter.id));
+        }
+        if adapter.command.contains(['\n', '\r', '\0'])
+            || adapter.args.iter().any(|arg| arg.contains('\0'))
+        {
+            errors.push(format!(
+                "debug adapter '{}' command or arguments contain invalid characters",
+                adapter.id
+            ));
+        }
+        for configuration in &adapter.launch_configurations {
+            if configuration.name.trim().is_empty() {
+                errors.push(format!(
+                    "debug adapter '{}' has a launch configuration without a name",
+                    adapter.id
+                ));
+            }
+            if !matches!(configuration.request.as_str(), "" | "launch" | "attach") {
+                errors.push(format!(
+                    "debug adapter '{}' launch configuration '{}' has invalid request '{}'",
+                    adapter.id, configuration.name, configuration.request
+                ));
+            }
+            if configuration.program.contains(['\n', '\r', '\0'])
+                || configuration.cwd.contains(['\n', '\r', '\0'])
+                || configuration.args.iter().any(|arg| arg.contains('\0'))
+            {
+                errors.push(format!(
+                    "debug adapter '{}' launch configuration '{}' contains invalid characters",
+                    adapter.id, configuration.name
+                ));
+            }
+        }
+    }
+    let mut provider_ids = std::collections::BTreeSet::new();
+    let mut task_names = std::collections::BTreeSet::new();
+    for provider in &manifest.contributes.task_providers {
+        if !valid_identifier(&provider.id) {
+            errors.push(format!("invalid task provider id '{}'", provider.id));
+        } else if !provider_ids.insert(provider.id.as_str()) {
+            errors.push(format!("duplicate task provider '{}'", provider.id));
+        }
+        if provider.label.trim().is_empty() {
+            errors.push(format!("task provider '{}' needs a label", provider.id));
+        }
+        for task in &provider.tasks {
+            if task.name.trim().is_empty() || task.command.trim().is_empty() {
+                errors.push(format!(
+                    "task provider '{}' tasks need name and command",
+                    provider.id
+                ));
+                continue;
+            }
+            if !task_names.insert(task.name.to_ascii_lowercase()) {
+                errors.push(format!("duplicate contributed task '{}'", task.name));
+            }
+            if task.command.contains(['\n', '\r', '\0'])
+                || task.args.iter().any(|arg| arg.contains('\0'))
+                || task.cwd.contains(['\n', '\r', '\0'])
+            {
+                errors.push(format!(
+                    "task '{}' command, arguments or cwd contain invalid characters",
+                    task.name
+                ));
+            }
+        }
+    }
+    if (!manifest.contributes.debug_adapters.is_empty()
+        || !manifest.contributes.task_providers.is_empty())
+        && !manifest.has_capability(Capability::Process)
+    {
+        errors.push(
+            "contributing debug adapters or task providers requires the process capability"
+                .to_owned(),
+        );
+    }
 }
 
 fn validate_theme_colors(colors: &ThemeOverrides) -> Option<String> {
@@ -943,13 +1132,32 @@ mod tests {
             "publisher": "acme",
             "displayName": "Camel Display",
             "version": "1.0.0",
-            "apiVersion": 1,
+            "apiVersion": 2,
             "main": "guest.wat",
             "capabilities": ["ui"],
+            "categories": ["Programming Languages", "Formatters"],
+            "dependencies": { "acme.base": "1.2.0", "acme.optional": "" },
             "networkAllowlist": [],
             "activationEvents": ["onCommand:acme.hello", "onLanguage:sample"],
             "contributes": {
                 "commands": [{ "command": "acme.hello", "title": "Hello" }],
+                "keybindings": [{ "command": "acme.hello", "key": "ctrl+alt+h", "when": "editorTextFocus && resourceExtname == .sample" }],
+                "menus": [{ "command": "acme.hello", "menu": "editor/context", "group": "navigation", "when": "resourceLanguage == sample && workspaceTrusted" }],
+                "debugAdapters": [{
+                    "id": "sample-dap",
+                    "label": "Sample DAP",
+                    "languages": ["sample"],
+                    "command": "sample-dap",
+                    "args": ["--stdio"],
+                    "installHint": "Install sample-dap",
+                    "launchConfigurations": [{ "name": "Sample: launch", "request": "launch", "program": "${workspaceFolder}/main.sample", "args": ["--debug"] }]
+                }],
+                "taskProviders": [{
+                    "id": "sample-tasks",
+                    "label": "Sample tasks",
+                    "languages": ["sample"],
+                    "tasks": [{ "name": "Sample: build", "command": "samplec", "args": ["build"], "group": "build", "problemMatcher": "$sample" }]
+                }],
                 "statusBar": [{ "id": "camel", "text": "Camel", "alignment": "right" }],
                 "configuration": {
                     "title": "Camel",
@@ -990,6 +1198,13 @@ mod tests {
             manifest.activation_events,
             vec!["onCommand:acme.hello", "onLanguage:sample"]
         );
+        assert_eq!(
+            manifest.categories,
+            vec!["Programming Languages".to_string(), "Formatters".to_string()]
+        );
+        assert_eq!(manifest.dependencies.get("acme.base").map(String::as_str), Some("1.2.0"));
+        assert_eq!(manifest.contributes.keybindings[0].when, "editorTextFocus && resourceExtname == .sample");
+        assert_eq!(manifest.contributes.menus[0].when, "resourceLanguage == sample && workspaceTrusted");
         assert_eq!(manifest.contributes.status_bar[0].id, "camel");
         assert_eq!(manifest.contributes.status_bar[0].alignment, StatusAlignment::Right);
         assert_eq!(manifest.contributes.configuration.title, "Camel");
@@ -1004,8 +1219,16 @@ mod tests {
             Some("SMP")
         );
         assert_eq!(manifest.contributes.workspace_templates[0].id, "camel-template");
-        // LSP contribution requires `process`; adding it makes the contract valid.
-        assert!(manifest.validate().iter().any(|error| error.contains("process")));
+        let adapter = &manifest.contributes.debug_adapters[0];
+        assert_eq!(adapter.id, "sample-dap");
+        assert_eq!(adapter.args, vec!["--stdio"]);
+        assert_eq!(adapter.launch_configurations[0].program, "${workspaceFolder}/main.sample");
+        let task = &manifest.contributes.task_providers[0].tasks[0];
+        assert_eq!(task.name, "Sample: build");
+        assert_eq!(task.command, "samplec");
+        // Process-backed contributions require `process`; adding it makes the contract valid.
+        let errors = manifest.validate();
+        assert!(errors.iter().any(|error| error.contains("process")), "{errors:?}");
         manifest.capabilities.push(Capability::Process);
         assert!(manifest.validate().is_empty(), "{:?}", manifest.validate());
 
@@ -1015,12 +1238,88 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("extension.json"),
-            r#"{"name":"old","publisher":"acme","version":"1.0.0","apiVersion":2}"#,
+            r#"{"name":"old","publisher":"acme","version":"1.0.0","apiVersion":3}"#,
         )
         .unwrap();
         let error = load_manifest_from_dir(&dir).unwrap_err();
-        assert!(error.contains("unsupported extension apiVersion 2"), "{error}");
+        assert!(error.contains("unsupported extension apiVersion 3"), "{error}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn api_v1_fixtures_remain_compatible_and_v2_contract_violations_are_reported() {
+        let v1: ExtensionManifest = serde_json::from_str(
+            r#"{
+                "name": "v1-ext",
+                "publisher": "acme",
+                "version": "0.9.0",
+                "apiVersion": 1,
+                "capabilities": ["ui"],
+                "contributes": {
+                    "commands": [{ "command": "v1.hello", "title": "Hello" }],
+                    "keybindings": [{ "command": "v1.hello", "key": "ctrl+alt+1", "when": "editorTextFocus" }]
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(v1.api_version, 1);
+        assert!(v1.validate().is_empty(), "{:?}", v1.validate());
+
+        let mut bad = base();
+        bad.api_version = 2;
+        bad.capabilities = vec![Capability::Ui, Capability::Process];
+        bad.dependencies.insert("acme.missing".into(), "not-a-version".into());
+        bad.contributes.keybindings.push(KeybindingContribution {
+            command: "acme.hello".into(),
+            key: "ctrl+alt+h".into(),
+            when: "editorTextFocus &&".into(),
+        });
+        bad.contributes.debug_adapters.push(DebugAdapterContribution {
+            id: "bad adapter".into(),
+            label: String::new(),
+            command: "x
+y".into(),
+            ..Default::default()
+        });
+        bad.contributes.task_providers.push(TaskProviderContribution {
+            id: "tasks".into(),
+            label: "Tasks".into(),
+            languages: vec!["sample".into()],
+            tasks: vec![TaskDefinitionContribution {
+                name: "Dup".into(),
+                command: "a".into(),
+                ..Default::default()
+            }],
+        });
+        bad.contributes.task_providers.push(TaskProviderContribution {
+            id: "tasks".into(),
+            label: "Tasks".into(),
+            languages: vec!["sample".into()],
+            tasks: vec![TaskDefinitionContribution {
+                name: "dup".into(),
+                command: "b".into(),
+                ..Default::default()
+            }],
+        });
+        let errors = bad.validate();
+        assert!(errors.iter().any(|error| error.contains("invalid minimum version")), "{errors:?}");
+        assert!(errors.iter().any(|error| error.contains("invalid when clause")), "{errors:?}");
+        assert!(errors.iter().any(|error| error.contains("invalid debug adapter id")), "{errors:?}");
+        assert!(errors.iter().any(|error| error.contains("duplicate task provider")), "{errors:?}");
+        assert!(errors.iter().any(|error| error.contains("duplicate contributed task")), "{errors:?}");
+
+        let mut no_process = base();
+        no_process.contributes.task_providers.push(TaskProviderContribution {
+            id: "tasks".into(),
+            label: "Tasks".into(),
+            languages: vec!["sample".into()],
+            tasks: vec![TaskDefinitionContribution {
+                name: "Task".into(),
+                command: "run".into(),
+                ..Default::default()
+            }],
+        });
+        assert!(no_process.validate().iter().any(|error| error.contains("process capability")), "{:?}", no_process.validate());
     }
 
     #[test]

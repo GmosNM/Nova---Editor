@@ -99,53 +99,75 @@ round-trip tests in `src/settings/tests.rs`.
 
 ## Extension API and manifests (`extension.json` / `package.json`)
 
-Current API: `EXTENSION_API_VERSION = 1`;
-`SUPPORTED_EXTENSION_API_VERSIONS = [1]` in `src/extensions/manifest.rs`.
+Current API: `EXTENSION_API_VERSION = 2`;
+`SUPPORTED_EXTENSION_API_VERSIONS = [1, 2]` in `src/extensions/manifest.rs`.
 
 ### Legacy and compatibility migrations
 
 - **Manifest aliases:** native manifests use camelCase, but snake_case aliases
   are accepted for compatibility: `display_name`, `api_version`,
   `network_allowlist`, `activation_events`, `status_bar`,
-  `external_formatters`, `icon_themes`, `workspace_templates`, and
-  snake_case language/LSP fields (`line_comment`, `block_comment`,
-  `tab_size`, `indent_size`, `file_extensions`, `install_hint`). Serialization
-  writes canonical camelCase.
-- **Legacy API version:** manifests omitting `apiVersion` default to 1.
-  Explicit legacy `apiVersion: 0` is migrated to 1 by
-  `ExtensionManifest::migrate()` before validation/load. Any other unsupported
-  version (for example `2`) is rejected with "unsupported extension apiVersion".
+  `external_formatters`, `icon_themes`, `workspace_templates`,
+  `debug_adapters`, `task_providers`, and snake_case language/LSP fields
+  (`line_comment`, `block_comment`, `tab_size`, `indent_size`,
+  `file_extensions`, `install_hint`). Serialization writes canonical camelCase.
+- **Legacy API version:** manifests omitting `apiVersion` default to 2.
+  Explicit legacy `apiVersion: 0` is migrated to 2 by
+  `ExtensionManifest::migrate()` before validation/load. API v1 manifests remain
+  accepted unchanged for compatibility; any other unsupported version (for
+  example `3`) is rejected with "unsupported extension apiVersion".
+- **API v2 additions:** optional `categories` (up to 6 strings, 1–64 chars),
+  `dependencies` (extension id -> minimum version; invalid/self deps rejected;
+  unsatisfied dependencies keep the extension inactive), menu/keybinding `when`
+  expression validation/evaluation, and `contributes.debugAdapters`/
+  `contributes.taskProviders` (both require `process`).
 - **Configuration contributions:** `contributes.configuration` accepts either
   an object `{ "title", "properties" }` or an array of such objects (merged;
   first non-empty title wins).
 - **Snippet bodies:** string or array of lines.
 - **Theme/icon ids:** extension theme and icon-theme ids are qualified as
   `<extension_id>:<id>`; legacy bare ids still resolve when unambiguous.
-- **VS Code packages:** `package.json` is converted declaratively to API v1;
-  JavaScript/Node entry points are warned about and not executed. Nova-specific
-  capabilities/allowlist/WASM/external formatter opt-ins live under `"nova"`.
+- **VS Code packages:** `package.json` is converted declaratively to API v2;
+  JavaScript/Node entry points are warned about and not executed (JS/TS debug
+  adapters are skipped unless a native `nova.debugAdapters` command is given).
+  Imported `categories`, `extensionDependencies`/`extensionPack`,
+  `nova.debugAdapters`, and `nova.taskProviders` map to v2 fields, and
+  `process` is inferred for LSP/debug/task contributions unless
+  `nova.capabilities` is explicit. Nova-specific allowlist/WASM/external
+  formatter opt-ins live under `"nova"`.
 - **Registry state (`extensions/state.json`):** `disabled`, `configuration`,
   and `dev_links` all default when missing, so early state files containing
   only `{"disabled":[...]}` load and are rewritten with the full shape on the
   next state save. Invalid saved config values are validated against the
-  current contributed schema; unknown saved keys are ignored.
+  current contributed schema; unknown saved keys are ignored. Failed updates
+  restore the retained backup of the previous version and log the failure.
 
 ### Upgrade rules for extension authors
 
-- Use `"apiVersion": 1` and camelCase fields in new packages; keep package
-  versions numeric `x.y.z` (numeric comparison for update detection).
+- Use `"apiVersion": 2` and camelCase fields in new packages; API v1 packages
+  continue to load. Keep package versions numeric `x.y.z` (numeric comparison
+  for update detection).
 - Declare the minimum capabilities (`ui`, `workspaceRead`, `workspaceWrite`
   requires `workspaceRead`, `network` requires `networkAllowlist`, `process`
-  for LSP/external formatters). Validation errors are listed together.
+  for LSP/external formatters/debug adapters/task providers). Validation errors
+  are listed together.
 - Guests implement ABI v1 exports (`memory`, `nova_alloc`, `nova_run`, and
-  optional `nova_format`/`nova_lint`) and return `(ptr << 32) | len`.
+  optional `nova_format`/`nova_lint`) and return `(ptr << 32) | len`. The JSON
+  `nova_run` envelope reports `apiVersion: 2`.
 
 Tests: `src/extensions/manifest.rs` (camelCase contract round-trip,
-`legacy_manifests_migrate_to_api_v1_and_canonical_camel_case`, unknown API
-version rejection, traversal/path validation), `src/extensions/registry.rs`
+`legacy_manifests_migrate_to_api_v1_and_canonical_camel_case`,
+`api_v1_fixtures_remain_compatible_and_v2_contract_violations_are_reported`,
+unknown API version rejection, traversal/path validation),
+`src/extensions/context.rs` (`when` expression evaluation/validation),
+`src/extensions/vscode.rs` (v2 import/capability inference),
+`src/extensions/dev.rs` (CLI validate/test harness), and
+`src/extensions/registry.rs`
 (`legacy_state_file_defaults_missing_sections_and_preserves_disabled`,
+`broken_update_rolls_back_to_previous_version_and_logs_failure`,
 configuration/install lifecycle), and `src/extensions/mod.rs`
-(`extension_theme_and_icon_ids_are_qualified_but_legacy_ids_resolve`).
+(`dependencies_gate_activation_and_v2_contributions_are_exposed`,
+`extension_theme_and_icon_ids_are_qualified_but_legacy_ids_resolve`).
 
 ## Adding a migration
 

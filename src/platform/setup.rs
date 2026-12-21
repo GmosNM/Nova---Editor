@@ -1030,7 +1030,81 @@ fn remove_uninstall_entries() {
     registry_delete_tree("Software\\NovaInstaller");
 }
 
-fn perform_install(form: &FormState) -> Result<InstallReport, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallStage {
+    Validate,
+    CopyExecutable,
+    PrepareFolders,
+    ShellIntegration,
+    Shortcuts,
+    UpdatePreference,
+    Environment,
+    RegisterUninstall,
+    Finish,
+}
+
+impl InstallStage {
+    const ALL: [Self; 9] = [
+        Self::Validate,
+        Self::CopyExecutable,
+        Self::PrepareFolders,
+        Self::ShellIntegration,
+        Self::Shortcuts,
+        Self::UpdatePreference,
+        Self::Environment,
+        Self::RegisterUninstall,
+        Self::Finish,
+    ];
+
+    fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|stage| *stage == self)
+            .unwrap_or(0)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Validate => "Checking installation options",
+            Self::CopyExecutable => "Copying Nova executable",
+            Self::PrepareFolders => "Preparing data and workspace folders",
+            Self::ShellIntegration => "Registering shell integration",
+            Self::Shortcuts => "Creating shortcuts",
+            Self::UpdatePreference => "Saving update preference",
+            Self::Environment => "Applying environment variables",
+            Self::RegisterUninstall => "Registering uninstaller",
+            Self::Finish => "Finalizing installation",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct InstallProgress {
+    stage: InstallStage,
+    fraction: f32,
+}
+
+impl InstallProgress {
+    fn new(stage: InstallStage) -> Self {
+        Self {
+            stage,
+            fraction: (stage.index() as f32) / (InstallStage::ALL.len() as f32),
+        }
+    }
+
+    fn completed(stage: InstallStage) -> Self {
+        Self {
+            stage,
+            fraction: ((stage.index() + 1) as f32) / (InstallStage::ALL.len() as f32),
+        }
+    }
+}
+
+fn perform_install(
+    form: &FormState,
+    report_progress: &mut dyn FnMut(InstallProgress),
+) -> Result<InstallReport, String> {
+    report_progress(InstallProgress::new(InstallStage::Validate));
     let install_dir = normalize_user_path(&form.install_dir, "Install folder")?;
     let data_dir = normalize_user_path(&form.data_dir, "Data folder")?;
     if data_dir == install_dir {
@@ -1048,18 +1122,21 @@ fn perform_install(form: &FormState) -> Result<InstallReport, String> {
         }
     };
     let additional_env = parse_env_lines(&form.additional_env)?;
+    report_progress(InstallProgress::completed(InstallStage::Validate));
     let previous = load_install_metadata();
     let source_exe = env::current_exe().map_err(|error| error.to_string())?;
     fs::create_dir_all(&install_dir)
         .map_err(|error| format!("Could not create {}: {error}", install_dir.display()))?;
     let installed_exe = install_dir.join("Nova.exe");
     copy_executable(&source_exe, &installed_exe)?;
+    report_progress(InstallProgress::completed(InstallStage::CopyExecutable));
     fs::create_dir_all(&data_dir)
         .map_err(|error| format!("Could not create {}: {error}", data_dir.display()))?;
     if let Some(workspace) = &workspace_dir {
         fs::create_dir_all(workspace)
             .map_err(|error| format!("Could not create {}: {error}", workspace.display()))?;
     }
+    report_progress(InstallProgress::completed(InstallStage::PrepareFolders));
     let mut warnings = Vec::new();
     let shell_options = shell::ShellOptions {
         file_associations: form.file_associations,
@@ -1074,12 +1151,15 @@ fn perform_install(form: &FormState) -> Result<InstallReport, String> {
     {
         warnings.push(format!("Shell integration: {error}"));
     }
+    report_progress(InstallProgress::completed(InstallStage::ShellIntegration));
     if let Err(error) = apply_shortcuts(&installed_exe, form.start_menu, form.desktop_shortcut) {
         warnings.push(format!("Shortcuts: {error}"));
     }
+    report_progress(InstallProgress::completed(InstallStage::Shortcuts));
     if let Err(error) = write_update_preference(&data_dir, form.auto_update) {
         warnings.push(format!("Automatic update preference: {error}"));
     }
+    report_progress(InstallProgress::completed(InstallStage::UpdatePreference));
     let metadata = InstallMetadata {
         install_dir: install_dir.to_string_lossy().into_owned(),
         data_dir: data_dir.to_string_lossy().into_owned(),
@@ -1098,7 +1178,10 @@ fn perform_install(form: &FormState) -> Result<InstallReport, String> {
     };
     save_install_metadata(&metadata)?;
     apply_install_environment(&metadata, previous.as_ref())?;
+    report_progress(InstallProgress::completed(InstallStage::Environment));
     write_uninstall_entry(&metadata, &installed_exe)?;
+    report_progress(InstallProgress::completed(InstallStage::RegisterUninstall));
+    report_progress(InstallProgress::completed(InstallStage::Finish));
     Ok(InstallReport {
         installed_exe,
         data_dir,
@@ -1123,6 +1206,11 @@ fn launch_installed(
         .map_err(|error| format!("Could not launch {}: {error}", exe.display()))
 }
 
+enum InstallMessage {
+    Progress(InstallProgress),
+    Finished(Result<InstallReport, String>),
+}
+
 struct InstallerApp {
     form: FormState,
     previous: Option<InstallMetadata>,
@@ -1131,11 +1219,26 @@ struct InstallerApp {
     report: Option<InstallReport>,
     launch_after: bool,
     logo: Option<egui::TextureHandle>,
+    progress: InstallProgress,
+    job: Option<Receiver<InstallMessage>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SetupPage {
     Form,
+    Installing,
     Done,
+}
+
+const SUCCESS: Color32 = Color32::from_rgb(121, 214, 160);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(30, 47, 68);
+
+fn card_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(PANEL)
+        .stroke(egui::Stroke::new(1.0, BORDER))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(18, 16))
 }
 
 impl InstallerApp {
@@ -1149,6 +1252,8 @@ impl InstallerApp {
             report: None,
             launch_after: true,
             logo: None,
+            progress: InstallProgress::new(InstallStage::Validate),
+            job: None,
         }
     }
 
@@ -1165,6 +1270,91 @@ impl InstallerApp {
         }
     }
 
+    fn start_install(&mut self) {
+        self.error.clear();
+        self.progress = InstallProgress::new(InstallStage::Validate);
+        self.page = SetupPage::Installing;
+        let form = self.form.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.job = Some(receiver);
+        std::thread::spawn(move || {
+            let progress_sender = sender.clone();
+            let mut report = |progress: InstallProgress| {
+                let _ = progress_sender.send(InstallMessage::Progress(progress));
+            };
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                perform_install(&form, &mut report)
+            })) {
+                Ok(result) => result,
+                Err(_) => Err("Installer stopped unexpectedly. Close any running Nova and try again."
+                    .to_owned()),
+            };
+            let _ = sender.send(InstallMessage::Finished(result));
+        });
+    }
+
+    fn poll_install(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = self.job.as_ref() else {
+            return;
+        };
+        let mut finished = None;
+        loop {
+            match receiver.try_recv() {
+                Ok(InstallMessage::Progress(progress)) => {
+                    self.progress = progress;
+                    ctx.request_repaint();
+                }
+                Ok(InstallMessage::Finished(result)) => {
+                    finished = Some(result);
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    finished = Some(Err("Installer worker stopped unexpectedly".to_owned()));
+                    break;
+                }
+            }
+        }
+        if let Some(result) = finished {
+            self.job = None;
+            match result {
+                Ok(report) => {
+                    self.previous = load_install_metadata();
+                    self.report = Some(report);
+                    self.page = SetupPage::Done;
+                }
+                Err(error) => {
+                    self.error = error;
+                    self.page = SetupPage::Form;
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    fn step_pill(ui: &mut egui::Ui, number: &str, label: &str, active: bool, complete: bool) {
+        let (fill, stroke, text) = if complete {
+            (Color32::from_rgb(28, 56, 43), SUCCESS, SUCCESS)
+        } else if active {
+            (ACCENT_SOFT, ACCENT, TEXT)
+        } else {
+            (PANEL, BORDER, MUTED)
+        };
+        egui::Frame::NONE
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, stroke))
+            .corner_radius(egui::CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(12, 5))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("{number}  {label}"))
+                        .size(12.0)
+                        .strong()
+                        .color(text),
+                );
+            });
+    }
+
     fn path_field(
         &mut self,
         ui: &mut egui::Ui,
@@ -1176,7 +1366,7 @@ impl InstallerApp {
         ui.label(RichText::new(label).strong().color(TEXT));
         let mut browse = false;
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 100.0).max(200.0);
+            let width = (ui.available_width() - 104.0).max(200.0);
             let value = match field {
                 PathField::Install => &mut self.form.install_dir,
                 PathField::Data => &mut self.form.data_dir,
@@ -1187,7 +1377,9 @@ impl InstallerApp {
                     .desired_width(width)
                     .hint_text(hint),
             );
-            browse = ui.button("Browse...").clicked();
+            browse = ui
+                .add(egui::Button::new("Browse...").min_size(egui::Vec2::new(88.0, 30.0)))
+                .clicked();
         });
         if browse {
             match windows::choose_folder(title) {
@@ -1208,101 +1400,242 @@ impl InstallerApp {
         ui.add_space(6.0);
     }
 
+    fn option_row(ui: &mut egui::Ui, checked: &mut bool, title: &str, detail: &str) {
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(18, 21, 29))
+            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(35, 40, 53)))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.checkbox(checked, RichText::new(title).strong().color(TEXT));
+                ui.label(RichText::new(detail).small().color(MUTED));
+            });
+    }
+
     fn show_form(&mut self, ui: &mut egui::Ui) {
         let upgrade = self.previous.is_some();
+        ui.add_space(4.0);
         ui.label(
             RichText::new(if upgrade {
-                "Update or repair the Nova installation"
+                "Update or repair your Nova installation"
             } else {
                 "Install Nova with everything configured for your first launch"
             })
-            .size(15.0)
+            .size(16.0)
             .color(MUTED),
         );
-        ui.add_space(10.0);
-        self.path_field(
-            ui,
-            "Install folder",
-            r"C:\Users\You\AppData\Local\Programs\Nova",
-            "Choose the Nova install folder",
-            PathField::Install,
-        );
-        self.path_field(
-            ui,
-            "Data folder",
-            r"C:\Users\You\AppData\Roaming\Nova",
-            "Choose where settings, history, extensions, and updates live (NOVA_DATA_DIR)",
-            PathField::Data,
-        );
-        self.path_field(
-            ui,
-            "Initial workspace folder (optional)",
-            r"C:\Users\You\Projects",
-            "Choose the folder Nova should open on first launch (NOVA_WORKSPACE)",
-            PathField::Workspace,
-        );
-        ui.label(RichText::new("Additional user environment variables").strong().color(TEXT));
-        ui.add(
-            egui::TextEdit::multiline(&mut self.form.additional_env)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("KEY=VALUE\n# one per line, optional; inherited by Nova, terminal, and tasks"),
-        );
-        ui.label(
-            RichText::new("Written to your Windows user environment so Nova, its integrated terminal, and tasks inherit them.")
-                .small()
-                .color(MUTED),
-        );
-        ui.add_space(10.0);
-        ui.label(RichText::new("Integration and startup").strong().color(TEXT));
-        ui.checkbox(
-            &mut self.form.context_menu,
-            "Add \"Open with Nova\" to the right-click menu for all files and folders",
-        );
-        ui.checkbox(
-            &mut self.form.file_associations,
-            "Associate Nova with common source and config file types (Open with list)",
-        );
-        ui.checkbox(
-            &mut self.form.add_to_path,
-            "Add the install folder to my user PATH (run `nova` from a terminal)",
-        );
-        ui.checkbox(&mut self.form.start_menu, "Create a Start menu shortcut");
-        ui.checkbox(&mut self.form.desktop_shortcut, "Create a desktop shortcut");
-        ui.checkbox(
-            &mut self.form.auto_update,
-            "Auto-update: check GitHub Releases and install verified updates on restart",
-        );
-        ui.label(
-            RichText::new("Nova sets NOVA_HOME, NOVA_DATA_DIR, and (when chosen) NOVA_WORKSPACE for your user account.")
-                .small()
-                .color(MUTED),
-        );
-        if !self.error.trim().is_empty() {
-            ui.add_space(8.0);
-            ui.label(RichText::new(&self.error).color(ERROR));
-        }
         ui.add_space(12.0);
-        ui.separator();
-        ui.add_space(6.0);
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("01").strong().size(12.0).color(ACCENT));
+                ui.label(RichText::new("Locations").strong().size(15.0).color(TEXT));
+            });
+            ui.label(
+                RichText::new("Choose where Nova lives and where your settings and projects are stored.")
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(8.0);
+            self.path_field(
+                ui,
+                "Install folder",
+                r"C:\Users\You\AppData\Local\Programs\Nova",
+                "Choose the Nova install folder",
+                PathField::Install,
+            );
+            self.path_field(
+                ui,
+                "Data folder",
+                r"C:\Users\You\AppData\Roaming\Nova",
+                "Choose where settings, history, extensions, and updates live (NOVA_DATA_DIR)",
+                PathField::Data,
+            );
+            self.path_field(
+                ui,
+                "Initial workspace folder (optional)",
+                r"C:\Users\You\Projects",
+                "Choose the folder Nova should open on first launch (NOVA_WORKSPACE)",
+                PathField::Workspace,
+            );
+        });
+        ui.add_space(12.0);
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("02").strong().size(12.0).color(ACCENT));
+                ui.label(RichText::new("Environment variables").strong().size(15.0).color(TEXT));
+            });
+            ui.label(
+                RichText::new("Written to your Windows user environment so Nova, its integrated terminal, and tasks inherit them.")
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.form.additional_env)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("KEY=VALUE\n# one per line, optional"),
+            );
+        });
+        ui.add_space(12.0);
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("03").strong().size(12.0).color(ACCENT));
+                ui.label(RichText::new("Integration and startup").strong().size(15.0).color(TEXT));
+            });
+            ui.label(
+                RichText::new("Nova sets NOVA_HOME, NOVA_DATA_DIR, and (when chosen) NOVA_WORKSPACE for your user account.")
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+            Self::option_row(
+                ui,
+                &mut self.form.context_menu,
+                "Open with Nova context menu",
+                "Add \"Open with Nova\" to the right-click menu for all files and folders",
+            );
+            ui.add_space(4.0);
+            Self::option_row(
+                ui,
+                &mut self.form.file_associations,
+                "File associations",
+                "Associate Nova with common source and config file types (Open with list)",
+            );
+            ui.add_space(4.0);
+            Self::option_row(
+                ui,
+                &mut self.form.add_to_path,
+                "Add to user PATH",
+                "Run `nova` from a terminal using the install folder",
+            );
+            ui.add_space(4.0);
+            ui.columns(2, |columns| {
+                Self::option_row(
+                    &mut columns[0],
+                    &mut self.form.start_menu,
+                    "Start menu shortcut",
+                    "Pin Nova to your Start menu",
+                );
+                Self::option_row(
+                    &mut columns[1],
+                    &mut self.form.desktop_shortcut,
+                    "Desktop shortcut",
+                    "Place a Nova shortcut on the desktop",
+                );
+            });
+            ui.add_space(4.0);
+            Self::option_row(
+                ui,
+                &mut self.form.auto_update,
+                "Automatic updates",
+                "Check GitHub Releases, verify checksums, and install verified updates on restart",
+            );
+        });
+        if !self.error.trim().is_empty() {
+            ui.add_space(10.0);
+            egui::Frame::NONE
+                .fill(Color32::from_rgb(54, 25, 28))
+                .stroke(egui::Stroke::new(1.0, ERROR))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new(&self.error).color(ERROR));
+                });
+        }
+        ui.add_space(14.0);
         ui.horizontal(|ui| {
             let label = if upgrade { "Update Nova" } else { "Install Nova" };
-            let button = egui::Button::new(RichText::new(label).strong().color(Color32::BLACK))
+            let button = egui::Button::new(RichText::new(label).strong().size(14.0).color(Color32::BLACK))
                 .fill(ACCENT)
-                .min_size(egui::Vec2::new(140.0, 34.0));
+                .stroke(egui::Stroke::NONE)
+                .corner_radius(egui::CornerRadius::same(8))
+                .min_size(egui::Vec2::new(156.0, 38.0));
             if ui.add(button).clicked() {
-                self.error.clear();
-                match perform_install(&self.form) {
-                    Ok(report) => {
-                        self.previous = load_install_metadata();
-                        self.report = Some(report);
-                        self.page = SetupPage::Done;
-                    }
-                    Err(error) => self.error = error,
-                }
+                self.start_install();
             }
-            if ui.button("Cancel").clicked() {
+            let cancel = egui::Button::new(RichText::new("Cancel").color(TEXT))
+                .fill(Color32::from_rgb(28, 32, 43))
+                .min_size(egui::Vec2::new(96.0, 38.0));
+            if ui.add(cancel).clicked() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    }
+
+    fn show_installing(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(18.0);
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new("Installing Nova")
+                    .strong()
+                    .size(20.0)
+                    .color(TEXT),
+            );
+            ui.label(
+                RichText::new(self.progress.stage.label())
+                    .size(14.0)
+                    .color(ACCENT),
+            );
+            ui.add_space(10.0);
+            ui.add(
+                egui::ProgressBar::new(self.progress.fraction.clamp(0.0, 1.0))
+                    .desired_width(ui.available_width())
+                    .desired_height(12.0)
+                    .fill(ACCENT)
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .show_percentage()
+                    .animate(true),
+            );
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new("Keep this window open while Nova is being configured.")
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(10.0);
+            let current = self.progress.stage.index();
+            for (index, stage) in InstallStage::ALL.iter().enumerate() {
+                let done = index < current
+                    || (index == current && self.progress.fraction >= 1.0);
+                let active = index == current && !done;
+                let (marker, color) = if done {
+                    ("DONE", SUCCESS)
+                } else if active {
+                    ("NOW", ACCENT)
+                } else {
+                    ("WAIT", MUTED)
+                };
+                egui::Frame::NONE
+                    .fill(if active {
+                        ACCENT_SOFT
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(marker)
+                                    .monospace()
+                                    .size(11.0)
+                                    .strong()
+                                    .color(color),
+                            );
+                            ui.label(
+                                RichText::new(stage.label())
+                                    .size(13.0)
+                                    .color(if done || active { TEXT } else { MUTED }),
+                            );
+                        });
+                    });
             }
         });
     }
@@ -1311,41 +1644,59 @@ impl InstallerApp {
         let Some(report) = self.report.clone() else {
             return;
         };
-        ui.label(
-            RichText::new("Nova is ready")
-                .strong()
-                .size(22.0)
-                .color(TEXT),
-        );
-        ui.add_space(8.0);
-        ui.label(format!("Executable: {}", report.installed_exe.display()));
-        ui.label(format!("Data folder: {}", report.data_dir.display()));
-        if let Some(workspace) = &report.workspace_dir {
-            ui.label(format!("Initial workspace: {}", workspace.display()));
-        }
-        ui.label(
-            "NOVA_HOME, NOVA_DATA_DIR, NOVA_WORKSPACE, PATH, right-click \"Open with Nova\", shortcuts, and automatic GitHub Releases updates are configured.",
-        );
-        if !report.warnings.is_empty() {
+        ui.add_space(6.0);
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new("Nova is ready")
+                    .strong()
+                    .size(22.0)
+                    .color(SUCCESS),
+            );
             ui.add_space(8.0);
-            ui.label(RichText::new("Warnings").strong().color(WARNING));
-            for warning in &report.warnings {
-                ui.label(RichText::new(warning).color(WARNING));
+            let mut row = |label: &str, value: String| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(label).strong().color(MUTED));
+                    ui.label(RichText::new(value).color(TEXT));
+                });
+            };
+            row("Executable", report.installed_exe.display().to_string());
+            row("Data folder", report.data_dir.display().to_string());
+            if let Some(workspace) = &report.workspace_dir {
+                row("Initial workspace", workspace.display().to_string());
             }
-        }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "NOVA_HOME, NOVA_DATA_DIR, NOVA_WORKSPACE, PATH, right-click \"Open with Nova\", shortcuts, and automatic GitHub Releases updates are configured.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            if !report.warnings.is_empty() {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Warnings").strong().color(WARNING));
+                for warning in &report.warnings {
+                    ui.label(RichText::new(warning).color(WARNING));
+                }
+            }
+        });
         if !self.error.trim().is_empty() {
             ui.add_space(8.0);
             ui.label(RichText::new(&self.error).color(ERROR));
         }
         ui.add_space(12.0);
-        ui.checkbox(&mut self.launch_after, "Launch Nova now");
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.checkbox(&mut self.launch_after, "Launch Nova now");
+        });
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
-            let button = egui::Button::new(RichText::new("Finish").strong().color(Color32::BLACK))
+            let button = egui::Button::new(RichText::new("Finish").strong().size(14.0).color(Color32::BLACK))
                 .fill(ACCENT)
-                .min_size(egui::Vec2::new(120.0, 34.0));
+                .stroke(egui::Stroke::NONE)
+                .corner_radius(egui::CornerRadius::same(8))
+                .min_size(egui::Vec2::new(140.0, 38.0));
             if ui.add(button).clicked() {
                 if self.launch_after {
                     if let Err(error) = launch_installed(
@@ -1359,7 +1710,14 @@ impl InstallerApp {
                 }
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            if ui.button("Open data folder").clicked() {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Open data folder").color(TEXT))
+                        .fill(Color32::from_rgb(28, 32, 43))
+                        .min_size(egui::Vec2::new(150.0, 38.0)),
+                )
+                .clicked()
+            {
                 let _ = Command::new("explorer").arg(&report.data_dir).spawn();
             }
         });
@@ -1376,36 +1734,87 @@ enum PathField {
 impl eframe::App for InstallerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_install(&ctx);
         self.ensure_logo(&ctx);
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(BG).inner_margin(24))
+            .frame(egui::Frame::NONE.fill(BG).inner_margin(egui::Margin::symmetric(28, 24)))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        self.paint_logo(ui, 64.0);
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Nova Setup")
-                                    .strong()
-                                    .size(26.0)
-                                    .color(TEXT),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "Version {}  •  Windows x64  •  Unsigned build unless code-signed separately",
-                                    env!("CARGO_PKG_VERSION")
-                                ))
-                                .color(MUTED),
-                            );
+                    egui::Frame::NONE
+                        .fill(PANEL)
+                        .stroke(egui::Stroke::new(1.0, BORDER))
+                        .corner_radius(egui::CornerRadius::same(14))
+                        .inner_margin(egui::Margin::symmetric(20, 16))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                self.paint_logo(ui, 56.0);
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Nova Setup")
+                                                .strong()
+                                                .size(26.0)
+                                                .color(TEXT),
+                                        );
+                                        egui::Frame::NONE
+                                            .fill(ACCENT_SOFT)
+                                            .corner_radius(egui::CornerRadius::same(12))
+                                            .inner_margin(egui::Margin::symmetric(8, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "v{}",
+                                                        env!("CARGO_PKG_VERSION")
+                                                    ))
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(ACCENT),
+                                                );
+                                            });
+                                    });
+                                    ui.label(
+                                        RichText::new(
+                                            "Windows x64  ·  Fast, local-first code editor  ·  Unsigned build unless code-signed separately",
+                                        )
+                                        .size(12.0)
+                                        .color(MUTED),
+                                    );
+                                });
+                            });
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                Self::step_pill(
+                                    ui,
+                                    "1",
+                                    "Configure",
+                                    matches!(self.page, SetupPage::Form),
+                                    matches!(self.page, SetupPage::Installing | SetupPage::Done),
+                                );
+                                Self::step_pill(
+                                    ui,
+                                    "2",
+                                    "Install",
+                                    matches!(self.page, SetupPage::Installing),
+                                    matches!(self.page, SetupPage::Done),
+                                );
+                                Self::step_pill(
+                                    ui,
+                                    "3",
+                                    "Finish",
+                                    matches!(self.page, SetupPage::Done),
+                                    false,
+                                );
+                            });
                         });
-                    });
                     ui.add_space(14.0);
-                    ui.separator();
-                    ui.add_space(10.0);
                     match self.page {
                         SetupPage::Form => self.show_form(ui),
+                        SetupPage::Installing => self.show_installing(ui),
                         SetupPage::Done => self.show_done(ui),
                     }
+                    ui.add_space(16.0);
                 });
             });
     }
@@ -1856,7 +2265,7 @@ pub(crate) fn run_setup() -> eframe::Result {
     let previous = load_install_metadata();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Nova Setup")
-        .with_inner_size([860.0, 780.0])
+        .with_inner_size([920.0, 820.0])
         .with_min_inner_size([720.0, 560.0]);
     if let Some(icon) = branding::app_icon() {
         viewport = viewport.with_icon(icon);
@@ -2001,6 +2410,25 @@ mod tests {
         assert_eq!(value["updates"]["channel"], "beta");
         assert_eq!(value["updates"]["auto_check"], true);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_progress_stages_are_ordered_and_monotonic() {
+        let mut previous = 0.0f32;
+        for (index, stage) in InstallStage::ALL.iter().enumerate() {
+            assert_eq!(stage.index(), index);
+            assert!(!stage.label().is_empty());
+            let start = InstallProgress::new(*stage);
+            let end = InstallProgress::completed(*stage);
+            assert!(start.fraction >= previous);
+            assert!(end.fraction > start.fraction);
+            assert!(end.fraction <= 1.0);
+            previous = end.fraction;
+        }
+        assert_eq!(InstallProgress::completed(InstallStage::Finish).fraction, 1.0);
+        let app = InstallerApp::new(None);
+        assert_eq!(app.page, SetupPage::Form);
+        assert!(app.job.is_none());
     }
 
     #[test]

@@ -2245,3 +2245,33 @@ fn multi_server_lsp_honors_preferred_server_and_arbitrates_missing_capabilities(
     drop(client);
     cleanup_fixture_directory(&directory);
 }
+
+#[test]
+fn cancel_pending_requests_clears_progress_bumps_tokens_and_signals_worker() {
+    let mut client = LspClient::default();
+    assert!(!client.cancel_pending_requests());
+    let (commands, command_receiver) = mpsc::channel();
+    let (events, receiver) = mpsc::channel::<ClientEvent>();
+    client.sender = Some(commands);
+    client.receiver = Some(receiver);
+    client.progress.push(ProgressState {
+        token: "index".into(),
+        title: "Indexing".into(),
+        message: None,
+        percentage: Some(10),
+        cancellable: true,
+        done: false,
+    });
+    client.hover_token = 41;
+    client.completion_token = 42;
+    assert!(client.cancel_pending_requests());
+    match command_receiver.try_recv() {
+        Ok(ClientCommand::CancelAll) => {}
+        _ => panic!("expected CancelAll command"),
+    }
+    assert!(client.progress().is_empty());
+    assert!(client.active_progress_label().is_none());
+    assert!(client.hover_token > 41);
+    assert!(client.completion_token > 42);
+    drop(events);
+}

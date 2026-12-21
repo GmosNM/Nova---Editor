@@ -11,8 +11,10 @@ post-1.0 feature milestones.
   quality gates completed.
 - [x] Unsigned prerelease `v1.0.0-rc.5` published from `a51d760` with the
   development-mode polish (`a85342c`); 7 assets and SHA-256 digests verified.
-- [x] Local suite green on rc.5: `625 passed, 0 failed, 13 ignored`.
-- [ ] Signed 1.0.0 release and remaining external/manual sign-off gates.
+- [x] Local post-rc.5 working tree implements the 1.1.0–1.3.0 upgrades below
+  (unreleased): `641 passed, 0 failed, 13 ignored` on the full locked suite.
+- [ ] Continued localization/RTL breadth beyond the documented partial scope,
+  and signed 1.0.0 release plus remaining external/manual sign-off gates.
 
 **Legend:** `[x]` done/verified, `[ ]` remaining, `(external)` requires
 signing secrets, clean VMs, community soak, or human sign-off. Evidence lives
@@ -52,7 +54,15 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 - [ ] **1.0.0 — Stable release** — external release gates pending.
 - [ ] **1.0.x — Stabilization and development polish** — development-mode
   polish done; stabilization and end-to-end verification remaining.
-- [ ] **1.1.0+ — Post-1.0 milestones** — planned.
+- [x] **1.1.0 — Navigation and workspace intelligence** — local implementation
+  complete (unreleased, not tagged).
+- [x] **1.2.0 — Language intelligence completion** — local implementation
+  complete (unreleased, not tagged).
+- [ ] **1.3.0 — Extension ecosystem and customization depth** — local
+  implementation complete except continued localization/RTL breadth
+  (unreleased, not tagged).
+- [ ] **1.4.0+ — Remote development, cross-platform ports, and team workflows**
+  — planned.
 
 ## Completed baseline and 0.x milestones
 
@@ -287,13 +297,18 @@ Already in 1.0 baseline:
 
 Remaining upgrades:
 
-- [ ] Persist the workspace index cache on disk and refresh it on worker threads
-  with cancellation, invalidation, and explicit reindex controls.
-- [ ] Extend the incremental index to references, diagnostics, and richer symbol
-  metadata; add index health/status UI.
-- [ ] Add call hierarchy and type hierarchy panels.
-- [ ] Polish per-root settings/filters/trust state and multi-root index behavior.
-- [ ] Add 100k-file navigation/index-cache invalidation tests and latency
+- [x] Persist the workspace index cache on disk (content-stamped JSON cache
+  under the Nova data directory with atomic writes) and refresh it on worker
+  threads with cancellation, invalidation, and explicit reindex/clear-cache
+  controls.
+- [x] Extend the incremental index to references, diagnostics, and richer symbol
+  metadata; add index health/status UI with per-root stats, cache hits, active
+  file details, references, and diagnostics.
+- [x] Add call hierarchy and type hierarchy panels.
+- [x] Polish per-root settings/filters/trust state and multi-root index
+  behavior, including `.nova/settings.json` overlays and per-root trust
+  approval/revocation.
+- [x] Add 100k-file navigation/index-cache invalidation tests and latency
   budgets.
 
 ### 1.2.0 — Language intelligence completion
@@ -307,17 +322,17 @@ Already in 1.0 baseline:
   folding ranges, and document links.
 - [x] Fixture-driven LSP tests and clickable terminal diagnostics.
 
-Remaining upgrades:
+Completed locally (unreleased):
 
-- [ ] Managed LSP installation/update with approval, offline fallback, server
+- [x] Managed LSP installation/update with approval, offline fallback, server
   lifecycle UI, logs, restart, crash recovery, and workspace-folder negotiation.
-- [ ] Inlay hints, selection ranges, call hierarchy, type hierarchy, request
+- [x] Inlay hints, selection ranges, call hierarchy, type hierarchy, request
   tracing, progress reporting, timeouts, and cancellation UI.
-- [ ] Advanced code actions/refactors: organize imports, fix-all, source actions,
+- [x] Advanced code actions/refactors: organize imports, fix-all, source actions,
   extract/rename refactors, format range/selection, and preview-before-apply.
-- [ ] Diagnostics triage: severity/source filters, ignore rules, related
+- [x] Diagnostics triage: severity/source filters, ignore rules, related
   information, multiline spans, quick-fix menu, and problem navigation.
-- [ ] Complete first-class language profiles/tests for Rust, Python,
+- [x] Complete first-class language profiles/tests for Rust, Python,
   TypeScript/JavaScript, Go, C/C++, C#, Java, JSON, YAML, TOML, Markdown,
   HTML/CSS, SQL, Bash, and PowerShell.
 
@@ -333,19 +348,28 @@ Already in 1.0 baseline:
 - [x] Base theme/UI customization, keybinding editor, settings search/import/
   export, and partial localization/RTL.
 
-Remaining upgrades:
+Completed locally (unreleased):
 
-- [ ] Extension API v2: LSP server/formatter/linter registration hooks, debug
-  adapter and task-provider contributions, richer menu/keybinding contexts, and
-  fixture compatibility tests.
-- [ ] Marketplace polish: search/categories/updates, dependency and capability
+- [x] Extension API v2: LSP server/formatter/linter registration hooks, debug
+  adapter and task-provider contributions, richer menu/keybinding contexts
+  (`when` expression parser/evaluator), categories/dependencies, and fixture
+  compatibility tests while accepting API v1 packages.
+- [x] Marketplace polish: search/categories/updates, dependency and capability
   review, signature verification UX, offline package install, and broken-update
-  rollback.
-- [ ] Extension test harness, hot-reload polish, performance limits, and clear
-  diagnostic logs.
-- [ ] Live theme/icon editor with preview and import/export.
+  rollback with logs.
+- [x] Extension test harness (`Nova extension validate`/`test` with sandbox
+  performance limits), hot-reload polish, and clear diagnostic logs.
+- [x] Live theme/icon editor with preview and import/export (`nova-theme/v1`,
+  `nova-icons/v1`).
+
+Still partial:
+
 - [ ] Continue localization coverage and RTL layout work for remaining chrome
-  and dialogs; document egui shaping limitations.
+  and dialogs; [ACCESSIBILITY.md](docs/ACCESSIBILITY.md) documents the current
+  partial catalogs/RTL mirroring scope and epaint/egui 0.38's lack of
+  bidirectional text shaping. New extension/marketplace/index-status/
+  language-status surfaces and the standalone installer/uninstaller still fall
+  back to English/LTR.
 
 ### 1.4.0 — Remote development
 

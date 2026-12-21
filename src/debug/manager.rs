@@ -6,8 +6,8 @@ use std::{
 use super::{
     breakpoints::{BreakpointState, SourceBreakpoint, same_path},
     config::{
-        AdapterDiscovery, LaunchConfiguration, builtin_launch_configurations,
-        discover_adapter, merge_launch_configurations,
+        AdapterDiscovery, DebugRequestKind, LaunchConfiguration, builtin_launch_configurations,
+        adapter_spec, discover_adapter, discover_extension_adapter, merge_launch_configurations,
     },
     session::{BreakpointUpdate, DebugSession, DebugState, StackFrameInfo},
 };
@@ -17,6 +17,8 @@ pub struct DebugManager {
     pub active_session: Option<u64>,
     next_id: u64,
     pub launch_configs: Vec<LaunchConfiguration>,
+    configured_launch_configs: Vec<LaunchConfiguration>,
+    extension_adapters: Vec<(String, crate::extensions::manifest::DebugAdapterContribution)>,
     pub workspace_root: Option<PathBuf>,
     pub discoveries: Vec<AdapterDiscovery>,
     pub breakpoints: BreakpointState,
@@ -41,6 +43,8 @@ impl DebugManager {
             active_session: None,
             next_id: 1,
             launch_configs: Vec::new(),
+            configured_launch_configs: Vec::new(),
+            extension_adapters: Vec::new(),
             workspace_root: None,
             discoveries: Vec::new(),
             breakpoints: BreakpointState::default(),
@@ -79,12 +83,105 @@ impl DebugManager {
                 .map(|path| BreakpointState::load(path))
                 .unwrap_or_default();
         }
-        let builtin = root
+        self.configured_launch_configs = configured.to_vec();
+        self.rebuild_launch_configs();
+    }
+
+    pub fn set_extension_adapters(
+        &mut self,
+        adapters: Vec<(String, crate::extensions::manifest::DebugAdapterContribution)>,
+    ) {
+        self.extension_adapters = adapters;
+        self.rebuild_launch_configs();
+    }
+
+    fn rebuild_launch_configs(&mut self) {
+        let builtin = self
+            .workspace_root
             .as_deref()
             .map(builtin_launch_configurations)
             .unwrap_or_default();
-        self.launch_configs = merge_launch_configurations(builtin, configured);
+        let mut configured = self.configured_launch_configs.clone();
+        for (extension_id, adapter) in &self.extension_adapters {
+            for template in &adapter.launch_configurations {
+                if template.name.trim().is_empty() {
+                    continue;
+                }
+                configured.push(LaunchConfiguration {
+                    name: template.name.clone(),
+                    adapter: format!("ext:{extension_id}:{}", adapter.id),
+                    request: if template.request == "attach" {
+                        DebugRequestKind::Attach
+                    } else {
+                        DebugRequestKind::Launch
+                    },
+                    program: (!template.program.trim().is_empty()).then(|| template.program.clone()),
+                    args: template.args.clone(),
+                    cwd: (!template.cwd.trim().is_empty()).then(|| template.cwd.clone()),
+                    stop_on_entry: template.stop_on_entry,
+                    console: (!template.console.trim().is_empty()).then(|| template.console.clone()),
+                    framework: (!template.framework.trim().is_empty()).then(|| template.framework.clone()),
+                    mode: (!template.mode.trim().is_empty()).then(|| template.mode.clone()),
+                    ..Default::default()
+                });
+            }
+        }
+        self.launch_configs = merge_launch_configurations(builtin, &configured);
         self.refresh_discoveries();
+    }
+
+    fn discover_for(
+        &self,
+        adapter: &str,
+        adapter_args: &[String],
+        path_env: &str,
+        pathext: &str,
+        cwd: Option<&Path>,
+    ) -> AdapterDiscovery {
+        let trimmed = adapter.trim();
+        let requested = if trimmed.is_empty() { "lldb-dap" } else { trimmed };
+        let keyed = requested
+            .strip_prefix("ext:")
+            .and_then(|rest| rest.split_once(':'));
+        if let Some((extension_id, adapter_id)) = keyed {
+            if let Some((_, contribution)) = self.extension_adapters.iter().find(|(id, adapter)| {
+                id.eq_ignore_ascii_case(extension_id)
+                    && adapter.id.eq_ignore_ascii_case(adapter_id)
+            }) {
+                return discover_extension_adapter(
+                    extension_id,
+                    contribution,
+                    adapter_args,
+                    path_env,
+                    pathext,
+                    cwd,
+                );
+            }
+            return AdapterDiscovery {
+                adapter_id: requested.to_owned(),
+                label: adapter_id.to_owned(),
+                error: Some(format!(
+                    "Extension debug adapter '{requested}' is not available (extension disabled or not installed)."
+                )),
+                ..Default::default()
+            };
+        }
+        if adapter_spec(requested).is_none()
+            && let Some((extension_id, contribution)) = self
+                .extension_adapters
+                .iter()
+                .find(|(_, contribution)| contribution.id.eq_ignore_ascii_case(requested))
+        {
+            return discover_extension_adapter(
+                extension_id,
+                contribution,
+                adapter_args,
+                path_env,
+                pathext,
+                cwd,
+            );
+        }
+        discover_adapter(requested, adapter_args, path_env, pathext, cwd)
     }
 
     pub fn refresh_discoveries(&mut self) {
@@ -100,7 +197,7 @@ impl DebugManager {
         }
         self.discoveries = adapters
             .iter()
-            .map(|(adapter, args)| discover_adapter(adapter, args, &path_env, &pathext, cwd))
+            .map(|(adapter, args)| self.discover_for(adapter, args, &path_env, &pathext, cwd))
             .collect();
     }
 
@@ -145,7 +242,7 @@ impl DebugManager {
     pub fn start_configuration(&mut self, config: &LaunchConfiguration) -> Result<u64, String> {
         let path_env = std::env::var("PATH").unwrap_or_default();
         let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-        let discovery = discover_adapter(
+        let discovery = self.discover_for(
             &config.adapter,
             &config.adapter_args,
             &path_env,

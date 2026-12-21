@@ -188,11 +188,14 @@ Nova extension scaffold my-extension --dir .\extensions
 ```
 
 2. Inspect `extensions\my-extension\extension.json` and `guest.wat`. The
-   starter declares API v1 and exports `nova_alloc`, `nova_run`,
-   `nova_format`, and `nova_lint`.
-3. Generate a signing key and sign the package:
+   starter declares API v2 (with a `categories` entry) and exports
+   `nova_alloc`, `nova_run`, `nova_format`, and `nova_lint`.
+3. Validate and test the package in the sandbox, then generate a signing key
+   and sign it:
 
 ```powershell
+Nova extension validate .\extensions\my-extension
+Nova extension test .\extensions\my-extension --fuel 40000000
 Nova extension keygen --out .\nova-key.txt
 Nova extension sign .\extensions\my-extension --key .\nova-key.txt
 Nova extension verify .\extensions\my-extension --trusted-keys .\trusted-keys.json

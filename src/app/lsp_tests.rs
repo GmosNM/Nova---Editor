@@ -1051,6 +1051,18 @@ fn managed_install_requires_approval_and_falls_back_offline() {
     editor.run_managed_install();
     assert_eq!(editor.status, "rust-analyzer is already installed");
 
+    editor.refresh_install_plan();
+    editor.set_server_install_approval("rust", false);
+    editor.run_managed_update();
+    assert_eq!(
+        editor.status,
+        "Approve the install/update command before running it"
+    );
+    editor.set_server_install_approval("rust", true);
+    editor.lsp_tools.install_probe_override = Some(None);
+    editor.run_managed_update();
+    assert_eq!(editor.status, "rust-analyzer is not installed; run install first");
+
     editor.lsp_tools.install_probe_override = Some(None);
     fs::remove_dir_all(&root).unwrap();
     editor.run_managed_install();
@@ -1079,6 +1091,8 @@ fn managed_install_requires_approval_and_falls_back_offline() {
         "Not installed on PATH (offline fallback available)",
         "Approve managed install for this language",
         "Run install",
+        "Run update",
+        "Cancel pending requests",
     ] {
         assert!(texts.contains(expected), "missing language status text {expected:?}\n{texts}");
     }

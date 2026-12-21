@@ -113,6 +113,7 @@ impl EditorApp {
         if !self.split_render_frame {
             self.lsp_document_sync_needed = true;
         }
+        self.apply_effective_config();
         true
     }
 

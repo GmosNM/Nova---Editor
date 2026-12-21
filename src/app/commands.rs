@@ -166,6 +166,10 @@ pub(super) enum Action {
     ToggleExplorerHiddenFiles,
     UndoWorkspaceReplace,
     RebuildIndex,
+    RefreshIndex,
+    CancelIndexRefresh,
+    ClearIndexCache,
+    IndexStatus,
     NextProblem,
     PreviousProblem,
     CopyDiagnostic,
@@ -365,7 +369,11 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "toggle_explorer_follow_cursor", label: "Explorer: Toggle follow active file", default_shortcut: "", scope: Global, action: Action::ToggleExplorerFollowCursor },
         CommandDef { id: "toggle_explorer_hidden_files", label: "Explorer: Toggle hidden files", default_shortcut: "", scope: Global, action: Action::ToggleExplorerHiddenFiles },
         CommandDef { id: "undo_workspace_replace", label: "Search: Undo last workspace replace", default_shortcut: "", scope: Global, action: Action::UndoWorkspaceReplace },
-        CommandDef { id: "rebuild_workspace_index", label: "Workspace: Rebuild symbol index", default_shortcut: "", scope: Global, action: Action::RebuildIndex },
+        CommandDef { id: "rebuild_workspace_index", label: "Workspace: Full rebuild of symbol index", default_shortcut: "", scope: Global, action: Action::RebuildIndex },
+        CommandDef { id: "refresh_workspace_index", label: "Workspace: Refresh symbol index (incremental cache)", default_shortcut: "", scope: Global, action: Action::RefreshIndex },
+        CommandDef { id: "cancel_workspace_index", label: "Workspace: Cancel index refresh", default_shortcut: "", scope: Global, action: Action::CancelIndexRefresh },
+        CommandDef { id: "clear_workspace_index_cache", label: "Workspace: Clear index cache", default_shortcut: "", scope: Global, action: Action::ClearIndexCache },
+        CommandDef { id: "workspace_index_status", label: "Workspace: Show index health and status", default_shortcut: "", scope: Global, action: Action::IndexStatus },
         CommandDef { id: "next_problem", label: "View: Next problem", default_shortcut: "F8", scope: Global, action: Action::NextProblem },
         CommandDef { id: "previous_problem", label: "View: Previous problem", default_shortcut: "Shift+F8", scope: Global, action: Action::PreviousProblem },
         CommandDef { id: "copy_diagnostic", label: "View: Copy diagnostic at cursor", default_shortcut: "", scope: Editor, action: Action::CopyDiagnostic },
@@ -1163,10 +1171,11 @@ impl EditorApp {
                 Action::UndoWorkspaceReplace => {
                     self.undo_last_workspace_replace();
                 }
-                Action::RebuildIndex => {
-                    self.rebuild_index_async();
-                    self.status = "Rebuilding workspace symbol index...".to_owned();
-                }
+                Action::RebuildIndex => self.rebuild_index_async(),
+                Action::RefreshIndex => self.refresh_index_async(),
+                Action::CancelIndexRefresh => self.cancel_index_refresh(),
+                Action::ClearIndexCache => self.clear_index_cache(),
+                Action::IndexStatus => self.open_index_status(),
                 Action::NextProblem => self.jump_problem(true, true),
                 Action::PreviousProblem => self.jump_problem(false, true),
                 Action::CopyDiagnostic => {
@@ -1357,6 +1366,7 @@ impl EditorApp {
             }
             eligible.push((PaletteCommand::Builtin(definition.action), binding));
         }
+        let extension_context = self.extension_context_state(editor_focused, false, false);
         let manifests = self.active_extension_manifests();
         let extension_bindings: Vec<(String, String, String)> = manifests
             .iter()
@@ -1368,12 +1378,8 @@ impl EditorApp {
                     if key.is_empty() || binding.command.trim().is_empty() {
                         continue;
                     }
-                    let trimmed_when = binding.when.trim();
-                    if let Some(rest) = trimmed_when.strip_prefix('!') {
-                        if rest.contains("editorTextFocus") && editor_focused {
-                            continue;
-                        }
-                    } else if trimmed_when.contains("editorTextFocus") && !editor_focused {
+                    if !crate::extensions::context::evaluate_when(&binding.when, &extension_context)
+                    {
                         continue;
                     }
                     entries.push((extension_id.clone(), binding.command.clone(), key.to_owned()));

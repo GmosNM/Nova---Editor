@@ -42,6 +42,10 @@ impl<T: Send + 'static> SearchJob<T> {
         }
     }
 
+    pub(super) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
     pub(super) fn poll(&self) -> Option<Result<T, String>> {
         match self.receiver.try_recv() {
             Ok(result) => Some(result),

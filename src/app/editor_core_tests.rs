@@ -1888,6 +1888,113 @@ fn extension_language_configuration_grammar_menus_and_status_are_wired() {
 }
 
 #[test]
+fn extension_menu_when_context_and_task_providers_drive_editor_state() {
+    let directory = temp_dir("ext-context");
+    let package = directory.join("contextual-package");
+    fs::create_dir_all(&package).unwrap();
+    let manifest = serde_json::json!({
+        "name": "contextual",
+        "publisher": "acme",
+        "displayName": "Contextual",
+        "version": "1.0.0",
+        "apiVersion": 2,
+        "capabilities": ["ui", "process"],
+        "contributes": {
+            "commands": [
+                { "command": "acme.context.vp", "title": "Vp Action", "category": "Context" },
+                { "command": "acme.context.rs", "title": "Rs Action", "category": "Context" },
+                { "command": "acme.context.explorer", "title": "Explorer Action", "category": "Context" }
+            ],
+            "menus": [
+                {
+                    "command": "acme.context.vp",
+                    "menu": "editor/context",
+                    "group": "navigation",
+                    "when": "editorTextFocus && resourceExtname == .vp && workspaceTrusted"
+                },
+                {
+                    "command": "acme.context.rs",
+                    "menu": "editor/context",
+                    "group": "navigation",
+                    "when": "editorTextFocus && resourceExtname == .rs"
+                },
+                {
+                    "command": "acme.context.explorer",
+                    "menu": "explorer/context",
+                    "group": "navigation",
+                    "when": "explorerViewletFocus && resourceFilename == 'active.vp'"
+                }
+            ],
+            "keybindings": [
+                {
+                    "command": "acme.context.vp",
+                    "key": "ctrl+alt+v",
+                    "when": "editorTextFocus && resourceExtname == .vp"
+                },
+                {
+                    "command": "acme.context.rs",
+                    "key": "ctrl+alt+r",
+                    "when": "editorTextFocus && resourceExtname == .rs"
+                }
+            ],
+            "taskProviders": [{
+                "id": "contextual-tasks",
+                "label": "Contextual tasks",
+                "languages": ["plaintext"],
+                "tasks": [{ "name": "Contextual: Echo", "command": "echo", "args": ["contextual-task"] }]
+            }]
+        }
+    });
+    fs::write(package.join("extension.json"), serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    let mut registry = crate::extensions::registry::ExtensionRegistry::new(directory.join("extensions"));
+    registry.install(&package, true, false).unwrap();
+    drop(registry);
+
+    let mut editor = EditorApp::new_with_config(
+        Some(directory.join("active.vp")),
+        "content".to_owned(),
+        String::new(),
+        default_test_config(),
+        Some(directory.clone()),
+    );
+    let editor_menu = editor.extension_menu_items("editor/context");
+    assert_eq!(editor_menu.len(), 1, "{editor_menu:?}");
+    assert_eq!(editor_menu[0].command, "acme.context.vp");
+    assert_eq!(editor_menu[0].label, "Context: Vp Action");
+    let explorer_menu = editor.extension_menu_items("explorer/context");
+    assert_eq!(explorer_menu.len(), 1, "{explorer_menu:?}");
+    assert_eq!(explorer_menu[0].command, "acme.context.explorer");
+    let context = editor.extension_context_state(true, false, false);
+    assert!(context.editor_focused && context.editor_text_focus && !context.explorer_focused);
+    assert!(context.workspace_trusted);
+    assert_eq!(context.resource_extname.as_deref(), Some(".vp"));
+    assert_eq!(context.resource_filename.as_deref(), Some("active.vp"));
+    assert!(crate::extensions::context::evaluate_when(
+        "editorTextFocus && resourceExtname == .vp",
+        &context
+    ));
+    assert!(!crate::extensions::context::evaluate_when(
+        "editorTextFocus && resourceExtname == .rs",
+        &context
+    ));
+
+    editor.file = Some(directory.join("active.rs"));
+    let editor_menu = editor.extension_menu_items("editor/context");
+    assert_eq!(editor_menu.len(), 1, "{editor_menu:?}");
+    assert_eq!(editor_menu[0].command, "acme.context.rs");
+    let explorer_menu = editor.extension_menu_items("explorer/context");
+    assert!(explorer_menu.is_empty(), "{explorer_menu:?}");
+
+    let tasks = editor.task_all_tasks();
+    assert!(
+        tasks.iter().any(|task| task.name == "Contextual: Echo" && task.command == "echo"),
+        "{tasks:?}"
+    );
+    assert_eq!(editor.task_task_source("Contextual: Echo"), "Extension");
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
 fn marketplace_search_focuses_query_and_blocks_editor_typing() {
     let directory = temp_dir("marketplace-focus");
     let mut editor = editor_with_config(&directory, default_test_config());
@@ -2065,6 +2172,73 @@ fn theme_editor_draft_import_export_and_preview_palette() {
     fs::write(&bad_theme, r#"{"theme":"ultraviolet"}"#).unwrap();
     assert!(!third.import_theme_draft_from_path(&bad_theme));
     assert!(third.status.contains("Invalid theme choice"));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn icon_editor_draft_import_export_preview_and_custom_mapping_resolution() {
+    let directory = temp_dir("icon-io");
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.settings_draft.ui.icon_theme = "acme.demo:icons".to_owned();
+    editor.settings_draft.ui.icon_style = settings::IconStyle::Minimal;
+    editor.settings_draft.custom_icons = "*.rs=RX\nDockerfile=DK".to_owned();
+    let exported = directory.join("nova-icons.json");
+    assert!(editor.export_icon_draft_to_path(&exported));
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&exported).unwrap()).unwrap();
+    assert_eq!(json["format"], "nova-icons/v1");
+    assert_eq!(json["icon_theme"], "acme.demo:icons");
+    assert_eq!(json["custom_icons"], "*.rs=RX\nDockerfile=DK");
+
+    let mut target = editor_with_config(&directory, default_test_config());
+    assert!(target.import_icon_draft_from_path(&exported));
+    assert_eq!(target.settings_draft.ui.icon_theme, "acme.demo:icons");
+    assert_eq!(target.settings_draft.ui.icon_style, settings::IconStyle::Minimal);
+    assert_eq!(target.settings_draft.custom_icons, "*.rs=RX\nDockerfile=DK");
+    assert!(target.status.contains("Imported icon theme"));
+    assert!(target.base_config.custom_icons.is_empty());
+
+    let parsed = crate::app::explorer::parse_custom_icons(&target.settings_draft.custom_icons);
+    assert_eq!(
+        crate::app::explorer::resolve_custom_icon(&parsed, "main.rs", false),
+        Some("RX")
+    );
+    assert_eq!(
+        crate::app::explorer::resolve_custom_icon(&parsed, "Dockerfile", false),
+        Some("DK")
+    );
+    assert_eq!(
+        crate::app::explorer::resolve_custom_icon(&parsed, "README.md", false),
+        None
+    );
+    assert_eq!(
+        crate::app::explorer::resolve_custom_icon(&parsed, "src", true),
+        None
+    );
+
+    let nested = directory.join("nested-icons.json");
+    fs::write(
+        &nested,
+        r##"{"ui":{"icon_theme":"acme.nested:set","icon_style":"badges"},"custom_icons":"*.sql=SQL"}"##,
+    )
+    .unwrap();
+    let mut third = editor_with_config(&directory, default_test_config());
+    assert!(third.import_icon_draft_from_path(&nested));
+    assert_eq!(third.settings_draft.ui.icon_theme, "acme.nested:set");
+    assert_eq!(third.settings_draft.ui.icon_style, settings::IconStyle::Badges);
+    assert_eq!(third.settings_draft.custom_icons, "*.sql=SQL");
+
+    let malformed = directory.join("bad-icons.json");
+    fs::write(&malformed, "{not json").unwrap();
+    assert!(!third.import_icon_draft_from_path(&malformed));
+    assert!(third.status.starts_with("Invalid icon theme JSON"));
+    let wrong_type = directory.join("wrong-icons.json");
+    fs::write(&wrong_type, r#"{"icon_theme":42}"#).unwrap();
+    assert!(!third.import_icon_draft_from_path(&wrong_type));
+    assert!(third.status.contains("icon_theme must be a string"));
+    let empty = directory.join("empty-icons.json");
+    fs::write(&empty, "{}").unwrap();
+    assert!(!third.import_icon_draft_from_path(&empty));
+    assert!(third.status.contains("must include icon_theme"));
     fs::remove_dir_all(&directory).unwrap();
 }
 

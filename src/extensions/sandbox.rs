@@ -61,7 +61,6 @@ impl std::error::Error for SandboxError {}
 pub struct InvocationResult {
     pub output: String,
     pub logs: Vec<String>,
-    #[cfg(test)]
     pub fuel_used: u64,
     pub logs_truncated: bool,
 }
@@ -467,13 +466,11 @@ pub fn invoke(request: &SandboxRequest<'_>) -> Result<InvocationResult, SandboxE
         .instantiate_and_start(&mut store, &module)
         .map_err(|e| SandboxError::Instantiate(e.to_string()))?;
     let output = call_export(&mut store, &instance, request.export, request.input)?;
-    #[cfg(test)]
     let fuel_remaining = store.get_fuel().unwrap_or(0);
     let state = store.into_data();
     Ok(InvocationResult {
         output,
         logs: state.logs,
-        #[cfg(test)]
         fuel_used: request.limits.fuel.saturating_sub(fuel_remaining),
         logs_truncated: state.logs_truncated,
     })

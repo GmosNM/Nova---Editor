@@ -8,6 +8,72 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
+## Unreleased — post-rc.5 local candidate (not published)
+
+Local working-tree changes on top of `v1.0.0-rc.5` (`a51d760`), verified by the
+locked local suite (`641 passed, 0 failed, 13 ignored`; `cargo check --locked
+--all-targets` clean). No tag, release assets, or signed artifacts were produced
+for these changes; `v1.0.0-rc.5` remains the latest published prerelease.
+
+### Navigation and workspace intelligence (1.1.0 scope)
+
+- Workspace index cache persisted on disk as content-stamped JSON (atomic
+  write/rename) with invalidation, explicit reindex/clear-cache controls, and
+  worker-thread refresh with cancellation.
+- Incremental index extended to references, diagnostics, and richer symbol
+  metadata; new Index status window shows index health, per-root stats, cache
+  hits, active-file symbols/references/diagnostics, and reference search.
+- Call hierarchy and type hierarchy panels.
+- Per-root `.nova/settings.json` settings overlays, per-root trust
+  approval/revocation, multi-root index behavior, and 100k-file
+  navigation/cache-invalidation tests and latency budgets.
+
+### Language intelligence completion (1.2.0 scope)
+
+- Managed LSP install/update flow with explicit per-language approval, PATH
+  detection, terminal execution, offline fallback messaging, server lifecycle
+  UI/logs, restart, crash recovery, and workspace-folder negotiation.
+- Inlay hints, selection ranges, call/type hierarchy, request tracing,
+  progress reporting, timeouts, and cancellation controls.
+- Advanced code actions/refactors (organize imports, fix-all, source actions,
+  extract/rename, format range/selection) with stale-aware preview-before-apply.
+- Diagnostics triage with severity/source filters, ignore rules, related
+  information, multiline spans, quick-fix menu, and problem navigation.
+- First-class language profiles and tests for Rust, Python,
+  TypeScript/JavaScript, Go, C/C++, C#, Java, JSON, YAML, TOML, Markdown,
+  HTML/CSS, SQL, Bash, and PowerShell.
+
+### Extension ecosystem and customization (1.3.0 scope)
+
+- Extension API v2 with API v1 compatibility, `when` expression parsing and
+  evaluation for menus/keybindings, categories/dependencies, and
+  debug adapter/task-provider contributions; VS Code importer maps these v2
+  fields and infers `process` unless capabilities are explicit.
+- Marketplace polish: category filters, update detection/actions, dependency
+  and capability review, signature/trust review, offline folder install, and
+  broken-update rollback with diagnostic logs.
+- Extension CLI `validate`/`test` harness with sandbox performance/fuel limits,
+  runaway-loop rejection, hook timing/fuel/log output, plus existing hot reload
+  and log views.
+- Live icon editor with preview and `nova-icons/v1` JSON import/export
+  alongside the live theme editor (`nova-theme/v1`).
+
+### Installer and remaining scope
+
+- Refined `NovaSetup.exe` with a modern card-based UI and a staged install
+  progress bar (validation, executable copy, folders, shell integration,
+  shortcuts, update preference, environment, uninstaller registration, finish);
+  the uninstaller UI was modernized to match.
+- Localization/RTL remains intentionally partial and documented in
+  [ACCESSIBILITY.md](ACCESSIBILITY.md): built-in catalogs still cover the
+  Settings shell, LSP document-feature controls, accessibility/release
+  controls, and selected commands, while remaining chrome/dialogs and new
+  panels/installer surfaces fall back to English/LTR; epaint/egui 0.38 does not
+  shape bidirectional text.
+- All external 1.0 release gates (signing secrets, tagged signed workflow, clean
+  VM matrix, long soak, community soak/triage, final sign-offs) remain pending
+  in [RC_CHECKLIST.md](RC_CHECKLIST.md).
+
 ## 1.0.0-rc.5 (unsigned prerelease)
 
 Unsigned prerelease published 2026-12-21 from commit
@@ -85,7 +151,8 @@ and final sign-off.
   as a custom `NovaSetup.exe` installer/uninstaller, per-user and per-machine
   MSI installers, a portable ZIP (`NovaData` beside the executable), and a
   standalone executable/update package (Authenticode-signed in signed release
-  builds; unsigned rc prereleases are checksum-verified only). Setup configures install/data/
+  builds; unsigned rc prereleases are checksum-verified only). Setup uses a
+  modern card-based UI with a staged progress bar and configures install/data/
   workspace folders, `NOVA_HOME`/`NOVA_DATA_DIR`/`NOVA_WORKSPACE` and extra
   user environment variables, PATH, right-click "Open with Nova" for all files
   and folders, file associations, shortcuts, and automatic updates; the
@@ -136,14 +203,16 @@ and final sign-off.
   (`wasmi`, fresh per-invocation sandbox, capabilities, fuel/memory/I/O/timeout
   limits), Ed25519 signatures/trust policy, local marketplace sources, remote
   VS Marketplace search/download with bounded VSIX extraction, VS Code
-  declarative importer (JavaScript entry points never executed), developer
-  scaffold/hot reload/CLI, bundled samples, and a Prettier external-formatter
-  bridge.
+  declarative importer (JavaScript entry points never executed), Extension API
+  v2 (debug adapter/task-provider contributions, categories/dependencies,
+  `when` contexts, v1 compatibility), category/offline/update/rollback
+  marketplace flows, developer scaffold/hot reload/validate/test CLI, bundled
+  samples, and a Prettier external-formatter bridge.
 - Customization: Dark/Light/High contrast themes, extension themes, token color
-  overrides, `nova-theme.json` import/export, UI/layout presets, status-bar
-  item visibility, icon styles/icon themes/custom badges, per-language
-  overrides, keybinding editor with chords/scopes/conflicts/reset, and
-  settings search/import/export.
+  overrides, live theme/icon editors with `nova-theme/v1` and `nova-icons/v1`
+  import/export and preview, UI/layout presets, status-bar item visibility, icon
+  styles/icon themes/custom badges, per-language overrides, keybinding editor
+  with chords/scopes/conflicts/reset, and settings search/import/export.
 - Platform hardening: CLI targets/actions (`--goto`, `--new-window`,
   `--new-instance`, `--portable`, `--data-dir`, `--setup`, `--uninstall`,
   `--export-diagnostics`, `--register-shell`/`--unregister-shell`),
@@ -176,12 +245,14 @@ and final sign-off.
 - `.nova-workspace` files are versioned (v1); unversioned v0 files migrate on
   load, and files from newer unsupported versions are rejected with a clear
   error instead of being guessed.
-- Extension manifests use API v1; snake_case aliases and legacy explicit
-  `apiVersion: 0` migrate/normalize to canonical camelCase/v1, while unknown
-  or later API versions are rejected. VS Code declarative packages continue to
-  import with warnings for unsupported contributions. Extension registry state
-  defaults missing sections while preserving disabled/configuration/dev-link
-  data.
+- Extension manifests use API v2 (`EXTENSION_API_VERSION = 2`); API v1 packages
+  remain accepted, explicit legacy `apiVersion: 0` migrates to 2, snake_case
+  aliases normalize to canonical camelCase, and unknown/later API versions are
+  rejected. v2 adds categories, dependencies, `debugAdapters`/`taskProviders`,
+  and validated/evaluated `when` clauses for menus and keybindings. VS Code
+  declarative packages continue to import with warnings for unsupported
+  contributions. Extension registry state defaults missing sections while
+  preserving disabled/configuration/dev-link data.
 - See [MIGRATIONS.md](MIGRATIONS.md) for full details and test references.
 
 ### Known limitations in 1.0
@@ -190,9 +261,11 @@ and final sign-off.
 - RTL mirroring is partial (main shell and Settings navigation) with no bidi
   text shaping; editor, terminal output, Markdown preview, Explorer rows, and
   most dialogs remain LTR.
-- VS Code extension JavaScript/Node entry points are not executed; extension
-  menu `when` clauses are ignored. Extension HTTP allowlist currently permits
-  plain HTTP to allowlisted hosts (prefer HTTPS hosts).
+- VS Code extension JavaScript/Node entry points are not executed (JS/TS debug
+  adapters require a native `nova.debugAdapters` command). Extension menu and
+  keybinding `when` clauses support the documented context keys/operators;
+  unsupported context keys evaluate falsy. Extension HTTP allowlist currently
+  permits plain HTTP to allowlisted hosts (prefer HTTPS hosts).
 - Terminal auto-runs are N/A in 1.0 (no project/startup auto-run hook).
 - Automatic uninstall feedback submission requires deploying
   `services/uninstall-feedback/` and setting `NOVA_UNINSTALL_FEEDBACK_URL`
@@ -202,8 +275,10 @@ and final sign-off.
   affected surfaces fail gracefully (see `docs/QUALITY_GATES.md`).
 - Built-in translation catalogs currently cover the Settings shell, section
   titles/subtitles, language-server document-feature controls, accessibility/
-  release controls, and selected command labels; untranslated UI strings fall
-  back to English or user locale overlays.
+  release controls, and selected command labels; remaining chrome/dialogs and
+  newer extension/index-status/language-status/installer surfaces fall back to
+  English or user locale overlays. RTL mirroring remains partial (main shell
+  and Settings navigation) with no bidi shaping in egui 0.38.
 - Unsigned prerelease builds (such as `v1.0.0-rc.5`) ship with
   `SHA256SUMS.txt` checksums but without Authenticode signatures, MSI packages,
   or signed update manifests until release signing secrets are configured.

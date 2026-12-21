@@ -17,8 +17,8 @@ tagged.
 | Color-blind-safe diagnostics | Implemented (deuteranopia, protanopia, tritanopia modes) |
 | Font/UI scaling | Implemented (75% to 200% whole-interface UI scale) |
 | Reduced motion | Implemented (master toggle plus animation checkboxes) |
-| Localization | Built-in catalogs for English, Spanish, French, German, Portuguese (Brazil), and Arabic; user overlay support |
-| RTL layout | Partial: RTL locale detection plus main shell chrome and Settings navigation mirroring; code, terminal output, Markdown preview, custom list rows, and most standalone dialogs remain LTR; no bidi text shaping (audit below) |
+| Localization | Partial: built-in catalogs for English, Spanish, French, German, Portuguese (Brazil), and Arabic cover the Settings shell/sections, LSP document-feature controls, accessibility/release controls, and selected command labels; user overlay support; remaining chrome/dialogs fall back to English |
+| RTL layout | Partial: RTL locale detection plus main shell chrome and Settings navigation mirroring; code, terminal output, Markdown preview, custom list rows, most standalone dialogs, the installer/uninstaller, and newer extension/index-status/language-status panels remain LTR; no bidi text shaping (audit below) |
 | Platform screen-reader verification | Manual release checklist item; verify with Windows Narrator or NVDA |
 
 ## Keyboard navigation and focus
@@ -95,7 +95,10 @@ A hidden status element with `Role::Status` and `Live::Polite` is updated by
 - Built-in catalog coverage currently includes the Settings shell (sections,
   subtitles, and search labels), language-server document-feature controls,
   accessibility/release controls, and selected command labels; remaining UI
-  strings fall back to English or user locale overlays.
+  strings (including newer extension/marketplace, index-status,
+  language-status, and installer/uninstaller surfaces) fall back to English or
+  user locale overlays. This is an explicitly partial coverage scope, not full
+  UI localization.
 - Catalogs can be extended or overridden per data directory with JSON files
   under `<data_dir>/locales/<locale>.json` (key -> translated string). Built-in
   strings remain the fallback for missing keys, and English is the final
@@ -117,10 +120,12 @@ A hidden status element with `Role::Status` and `Live::Polite` is updated by
   rail placement, search/import/export toolbar, section controls, and footer
   buttons.
 - RTL limitations: the code editor, integrated terminal output, Markdown
-  preview, custom-painted Explorer tree rows, and most standalone dialogs keep
-  left-to-right internals. epaint/egui 0.38 does not shape bidirectional text,
-  so mixed-direction strings may not render in strict bidi reading order.
-  The Settings note states this scope explicitly.
+  preview, custom-painted Explorer tree rows, most standalone dialogs, the
+  standalone installer/uninstaller window, and the newer extension/marketplace
+  and index/language-status windows keep left-to-right internals.
+  epaint/egui 0.38 does not shape bidirectional text, so mixed-direction strings
+  may not render in strict bidi reading order. The Settings note states this
+  scope explicitly.
 
 ## Automated coverage
 

@@ -931,6 +931,46 @@ impl LspClient {
         Some(label)
     }
 
+    pub fn cancel_pending_requests(&mut self) -> bool {
+        let mut sent = false;
+        if let Some(sender) = &self.sender
+            && sender.send(ClientCommand::CancelAll).is_ok()
+        {
+            sent = true;
+        }
+        for peer in &mut self.peers {
+            if let Some(sender) = &peer.sender
+                && sender.send(ClientCommand::CancelAll).is_ok()
+            {
+                sent = true;
+            }
+            peer.progress.clear();
+        }
+        if !sent {
+            return false;
+        }
+        self.progress.clear();
+        self.diagnostics_token = self.diagnostics_token.wrapping_add(1);
+        self.completion_token = self.completion_token.wrapping_add(1);
+        self.hover_token = self.hover_token.wrapping_add(1);
+        self.signature_token = self.signature_token.wrapping_add(1);
+        self.references_token = self.references_token.wrapping_add(1);
+        self.rename_token = self.rename_token.wrapping_add(1);
+        self.action_token = self.action_token.wrapping_add(1);
+        self.inlay_token = self.inlay_token.wrapping_add(1);
+        self.document_symbols_token = self.document_symbols_token.wrapping_add(1);
+        self.workspace_symbols_token = self.workspace_symbols_token.wrapping_add(1);
+        self.semantic_tokens_token = self.semantic_tokens_token.wrapping_add(1);
+        self.code_lens_token = self.code_lens_token.wrapping_add(1);
+        self.folding_ranges_token = self.folding_ranges_token.wrapping_add(1);
+        self.document_links_token = self.document_links_token.wrapping_add(1);
+        self.selection_ranges_token = self.selection_ranges_token.wrapping_add(1);
+        self.call_hierarchy_token = self.call_hierarchy_token.wrapping_add(1);
+        self.type_hierarchy_token = self.type_hierarchy_token.wrapping_add(1);
+        self.execute_command_token = self.execute_command_token.wrapping_add(1);
+        true
+    }
+
     pub fn trace_entries(&self) -> Vec<String> {
         self.trace.iter().cloned().collect()
     }

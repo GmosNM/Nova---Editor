@@ -133,8 +133,11 @@ See [MIGRATIONS.md](MIGRATIONS.md). Current versions:
   consolidation and trimming).
 - Workspace file: `WORKSPACE_FILE_VERSION = 1`; unversioned v0 files migrate
   on load, future versions are rejected with a clear error.
-- Extension API: v1; legacy explicit apiVersion 0 and snake_case aliases
-  migrate/normalize, unknown/later API versions are rejected.
+- Extension API: v2 (`EXTENSION_API_VERSION = 2`, accepts API v1 and v2);
+  legacy explicit apiVersion 0 migrates to 2 and snake_case aliases normalize,
+  while unknown/later API versions are rejected. v2 adds categories,
+  dependencies, `debugAdapters`/`taskProviders`, and validated/evaluated `when`
+  clauses.
 - Extension registry state: per-field serde defaults preserve old minimal
   `state.json` files and unknown extra fields are ignored.
 

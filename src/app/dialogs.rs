@@ -2694,8 +2694,12 @@ impl EditorApp {
                         };
                         match workspace_result {
                             Ok(()) => {
-                                if workspace_root.is_some() {
+                                if let Some(root) = workspace_root.as_deref() {
                                     self.workspace_settings = self.workspace_settings_draft.clone();
+                                    self.set_root_workspace_settings(
+                                        root,
+                                        self.workspace_settings_draft.clone(),
+                                    );
                                 }
                                 let font_error = apply(self);
                                 self.status = match font_error {
@@ -4038,6 +4042,78 @@ impl EditorApp {
             .small()
             .color(self.palette.muted),
         );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Import icons JSON...").clicked() {
+                self.import_icon_draft();
+            }
+            if ui.button("Export icons JSON...").clicked() {
+                self.export_icon_draft();
+            }
+            ui.label(
+                RichText::new("Icon changes preview below; Save settings keeps them.")
+                    .small()
+                    .color(self.palette.muted),
+            );
+        });
+        let mut preview_mappings = self.settings_draft.custom_icons.clone();
+        let extension_icons = self
+            .extensions
+            .icon_mappings(&self.settings_draft.ui.icon_theme, self.workspace_trusted());
+        for (pattern, badge) in extension_icons {
+            if !preview_mappings.is_empty() && !preview_mappings.ends_with('\n') {
+                preview_mappings.push('\n');
+            }
+            preview_mappings.push_str(&format!("{pattern}={badge}"));
+        }
+        let preview_icons = explorer::parse_custom_icons(&preview_mappings);
+        let preview_style = self.settings_draft.ui.icon_style;
+        let preview_palette = self.palette;
+        ui.label(RichText::new("Icon preview").small().color(preview_palette.muted));
+        ui.horizontal_wrapped(|ui| {
+            for name in [
+                "main.rs",
+                "app.py",
+                "index.ts",
+                "Dockerfile",
+                "README.md",
+                "data.json",
+            ] {
+                let entry = WorkspaceEntry {
+                    path: PathBuf::from(name),
+                    name: name.to_owned(),
+                    is_dir: false,
+                };
+                let (icon, color) = if let Some(custom) =
+                    explorer::resolve_custom_icon(&preview_icons, name, false)
+                {
+                    (custom.to_owned(), preview_palette.accent)
+                } else {
+                    let (icon, color) = workspace_entry_icon(&entry);
+                    (icon.to_owned(), color)
+                };
+                let color = if matches!(preview_style, settings::IconStyle::Minimal) {
+                    preview_palette.muted
+                } else {
+                    color
+                };
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(92.0, 48.0), egui::Sense::hover());
+                let painter = ui.painter();
+                explorer::draw_explorer_file_badge(
+                    painter,
+                    Pos2::new(rect.center().x, rect.center().y - 7.0),
+                    &icon,
+                    color,
+                );
+                painter.text(
+                    Pos2::new(rect.center().x, rect.center().y + 15.0),
+                    egui::Align2::CENTER_CENTER,
+                    name,
+                    egui::FontId::proportional(10.0),
+                    preview_palette.muted,
+                );
+            }
+        });
     }
 
     fn show_settings_languages(&mut self, ui: &mut egui::Ui) {

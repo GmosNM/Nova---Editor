@@ -93,16 +93,7 @@ impl ExplorerState {
         let include_patterns = split(include);
         let exclude_patterns = split(exclude);
         let nesting_rules = workspace::parse_nesting_rules(nesting);
-        let custom_icons: Vec<(String, String)> = custom_icons
-            .lines()
-            .filter_map(|line| {
-                let (left, right) = line.split_once('=')?;
-                let pattern = left.trim();
-                let icon = right.trim();
-                (!pattern.is_empty() && !icon.is_empty())
-                    .then(|| (pattern.to_owned(), icon.to_owned()))
-            })
-            .collect();
+        let custom_icons = parse_custom_icons(custom_icons);
         let changed = !self.configured
             || self.show_hidden != show_hidden
             || self.include_patterns != include_patterns
@@ -121,25 +112,7 @@ impl ExplorerState {
     }
 
     pub(super) fn custom_icon<'a>(&'a self, entry: &WorkspaceEntry) -> Option<&'a str> {
-        if entry.is_dir {
-            return None;
-        }
-        let lower = entry.name.to_lowercase();
-        let extension = Path::new(&entry.name)
-            .extension()
-            .map(|ext| ext.to_string_lossy().to_lowercase());
-        self.custom_icons.iter().find_map(|(pattern, icon)| {
-            let lower_pattern = pattern.to_lowercase();
-            if lower == lower_pattern
-                || lower.ends_with(&format!(".{}", lower_pattern.trim_start_matches('.')))
-                || extension.as_deref() == Some(lower_pattern.trim_start_matches('.'))
-                || workspace::glob_matches(pattern, &entry.name)
-            {
-                Some(icon.as_str())
-            } else {
-                None
-            }
-        })
+        resolve_custom_icon(&self.custom_icons, &entry.name, entry.is_dir)
     }
 
     pub(super) fn focus_root(&self, ctx: &egui::Context) -> bool {
@@ -161,6 +134,44 @@ impl ExplorerState {
         };
         self.operation = Some(operation);
     }
+}
+
+pub(super) fn parse_custom_icons(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (left, right) = line.split_once('=')?;
+            let pattern = left.trim();
+            let icon = right.trim();
+            (!pattern.is_empty() && !icon.is_empty())
+                .then(|| (pattern.to_owned(), icon.to_owned()))
+        })
+        .collect()
+}
+
+pub(super) fn resolve_custom_icon<'a>(
+    custom_icons: &'a [(String, String)],
+    name: &str,
+    is_dir: bool,
+) -> Option<&'a str> {
+    if is_dir {
+        return None;
+    }
+    let lower = name.to_lowercase();
+    let extension = Path::new(name)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase());
+    custom_icons.iter().find_map(|(pattern, icon)| {
+        let lower_pattern = pattern.to_lowercase();
+        if lower == lower_pattern
+            || lower.ends_with(&format!(".{}", lower_pattern.trim_start_matches('.')))
+            || extension.as_deref() == Some(lower_pattern.trim_start_matches('.'))
+            || workspace::glob_matches(pattern, name)
+        {
+            Some(icon.as_str())
+        } else {
+            None
+        }
+    })
 }
 
 enum TreeRow {
@@ -695,7 +706,7 @@ fn draw_explorer_folder_glyph(
     );
 }
 
-fn draw_explorer_file_badge(
+pub(super) fn draw_explorer_file_badge(
     painter: &egui::Painter,
     center: Pos2,
     label: &str,

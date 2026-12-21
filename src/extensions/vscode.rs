@@ -48,6 +48,10 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
     }
 
     let nova = object.get("nova");
+    let explicit_capabilities = nova
+        .and_then(|nova| nova.get("capabilities"))
+        .and_then(Value::as_array)
+        .is_some();
     let mut capabilities = Vec::new();
     if let Some(values) = nova.and_then(|nova| nova.get("capabilities")).and_then(Value::as_array)
     {
@@ -105,6 +109,67 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+
+    let mut categories = object
+        .get("categories")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .take(6)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if categories.is_empty()
+        && let Some(values) = nova
+            .and_then(|nova| nova.get("categories"))
+            .and_then(Value::as_array)
+    {
+        categories = values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .take(6)
+            .map(str::to_owned)
+            .collect();
+    }
+    let mut dependencies = BTreeMap::new();
+    if let Some(entries) = object
+        .get("extensionDependencies")
+        .and_then(Value::as_array)
+    {
+        for entry in entries.iter().filter_map(Value::as_str) {
+            let entry = entry.trim();
+            if !entry.is_empty() {
+                dependencies.insert(entry.to_ascii_lowercase(), String::new());
+            }
+        }
+    }
+    if let Some(entries) = nova
+        .and_then(|nova| nova.get("dependencies"))
+        .and_then(Value::as_object)
+    {
+        for (dependency, requirement) in entries {
+            let minimum = requirement
+                .as_str()
+                .or_else(|| requirement.get("version").and_then(Value::as_str))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            dependencies.insert(dependency.to_ascii_lowercase(), minimum);
+        }
+    }
+    if !dependencies.is_empty() {
+        warnings.push(
+            "Imported extension dependencies; install and enable those extensions in Nova to activate this package."
+                .to_owned(),
+        );
+    }
 
     let contributes_value = object.get("contributes");
     let mut contributes = Contributions::default();
@@ -489,13 +554,164 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
         }
     }
 
+    if let Some(entries) = nova
+        .and_then(|nova| nova.get("debugAdapters"))
+        .and_then(Value::as_array)
+    {
+        for entry in entries {
+            match serde_json::from_value::<DebugAdapterContribution>(entry.clone()) {
+                Ok(adapter) => contributes.debug_adapters.push(adapter),
+                Err(error) => warnings.push(format!(
+                    "Nova debug adapter entry could not be parsed: {error}"
+                )),
+            }
+        }
+    }
+    if let Some(entries) = nova
+        .and_then(|nova| nova.get("taskProviders"))
+        .and_then(Value::as_array)
+    {
+        for entry in entries {
+            match serde_json::from_value::<TaskProviderContribution>(entry.clone()) {
+                Ok(provider) => contributes.task_providers.push(provider),
+                Err(error) => warnings.push(format!(
+                    "Nova task provider entry could not be parsed: {error}"
+                )),
+            }
+        }
+    }
+    if let Some(debuggers) = contributes_value
+        .and_then(|contributes| contributes.get("debuggers"))
+        .and_then(Value::as_array)
+    {
+        for debugger in debuggers {
+            let id = string_field(debugger.get("type"));
+            if id.trim().is_empty()
+                || contributes
+                    .debug_adapters
+                    .iter()
+                    .any(|adapter| adapter.id.eq_ignore_ascii_case(&id))
+            {
+                continue;
+            }
+            let label = {
+                let label = localized_text(debugger.get("label"), &nls);
+                if label.trim().is_empty() {
+                    id.clone()
+                } else {
+                    label
+                }
+            };
+            let program = string_field(debugger.get("program"));
+            let runtime = match debugger.get("runtime") {
+                Some(Value::String(runtime)) => runtime.clone(),
+                _ => String::new(),
+            };
+            let command = if !program.trim().is_empty() {
+                program
+            } else {
+                runtime
+            };
+            let lower = command.to_ascii_lowercase();
+            if command.trim().is_empty()
+                || lower.ends_with(".js")
+                || lower.ends_with(".mjs")
+                || lower.ends_with(".cjs")
+                || lower.ends_with(".ts")
+            {
+                warnings.push(format!(
+                    "Debugger '{id}' uses a JavaScript entry point and cannot run in Nova's process host; add a nova.debugAdapters entry with a native DAP command to enable it."
+                ));
+                continue;
+            }
+            let languages = debugger
+                .get("languages")
+                .and_then(Value::as_array)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let mut launch_configurations = Vec::new();
+            if let Some(attributes) = debugger
+                .get("configurationAttributes")
+                .and_then(Value::as_object)
+            {
+                for (request, attribute) in attributes {
+                    let Some(properties) = attribute.get("properties").and_then(Value::as_object)
+                    else {
+                        continue;
+                    };
+                    let default_string = |key: &str| {
+                        properties
+                            .get(key)
+                            .and_then(|property| property.get("default"))
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    let program_default = default_string("program");
+                    let cwd_default = default_string("cwd");
+                    if program_default.is_empty() && cwd_default.is_empty() {
+                        continue;
+                    }
+                    launch_configurations.push(DebugConfigurationContribution {
+                        name: format!("{label}: {request}"),
+                        request: request.clone(),
+                        program: program_default,
+                        cwd: cwd_default,
+                        mode: default_string("mode"),
+                        ..Default::default()
+                    });
+                }
+            }
+            contributes.debug_adapters.push(DebugAdapterContribution {
+                id,
+                label,
+                languages,
+                command,
+                args: Vec::new(),
+                install_hint: String::new(),
+                launch_configurations,
+            });
+        }
+    }
+    if !contributes.task_providers.is_empty()
+        && contributes
+            .task_providers
+            .iter()
+            .all(|provider| provider.tasks.is_empty())
+        && !capabilities.contains(&Capability::Process)
+        && !explicit_capabilities
+    {
+        warnings.push(
+            "Task providers declare no runnable tasks; add tasks so Nova can schedule them."
+                .to_owned(),
+        );
+    }
+
     if !contributes.lsp.is_empty()
         && !capabilities.contains(&Capability::Process)
-        && nova.is_none()
+        && !explicit_capabilities
     {
         capabilities.push(Capability::Process);
         warnings.push(
             "Process capability was inferred for contributed language servers; review it before installing."
+                .to_owned(),
+        );
+    }
+    if (!contributes.lsp.is_empty()
+        || !contributes.debug_adapters.is_empty()
+        || !contributes.task_providers.is_empty())
+        && !capabilities.contains(&Capability::Process)
+        && !explicit_capabilities
+    {
+        capabilities.push(Capability::Process);
+        warnings.push(
+            "Process capability was inferred for contributed language servers, debug adapters or task providers; review it before installing."
                 .to_owned(),
         );
     }
@@ -511,6 +727,8 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
         capabilities,
         network_allowlist,
         activation_events,
+        categories,
+        dependencies,
         contributes,
     };
     Ok(LoadedManifest {
@@ -844,6 +1062,93 @@ mod tests {
         assert_eq!(loaded.manifest.contributes.icon_themes[0].mappings.get("rs").map(String::as_str), Some("RS"));
         assert_eq!(loaded.manifest.contributes.snippets[0].prefix, "clog");
         assert_eq!(loaded.manifest.contributes.snippets[0].body.text(), "console.log($1);\n$0");
+        assert!(loaded.manifest.validate().is_empty(), "{:?}", loaded.manifest.validate());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn imports_v2_debug_adapters_task_providers_categories_and_dependencies() {
+        let dir = temp_dir("v2");
+        let package = json!({
+            "name": "v2-sample",
+            "publisher": "acme",
+            "version": "2.0.0",
+            "categories": ["Programming Languages", "Debuggers"],
+            "extensionDependencies": ["acme.Base"],
+            "contributes": {
+                "commands": [{"command":"acme.v2.run","title":"Run","when":"editorTextFocus && resourceLanguage == sample"}],
+                "debuggers": [{
+                    "type": "native",
+                    "label": "Native Debug",
+                    "languages": ["sample"],
+                    "program": "native-dap",
+                    "configurationAttributes": {
+                        "launch": {
+                            "properties": {
+                                "program": {"default": "${workspaceFolder}/main.sample"},
+                                "cwd": {"default": "${workspaceFolder}"}
+                            }
+                        }
+                    }
+                }, {
+                    "type": "js-debug",
+                    "label": "JS Debug",
+                    "program": "./out/debug.js"
+                }]
+            },
+            "nova": {
+                "dependencies": { "acme.base": "1.2.0" },
+                "debugAdapters": [{
+                    "id": "nova-dap",
+                    "label": "Nova DAP",
+                    "languages": ["sample"],
+                    "command": "nova-dap",
+                    "args": ["--stdio"],
+                    "launchConfigurations": [{ "name": "Nova: attach", "request": "attach" }]
+                }],
+                "taskProviders": [{
+                    "id": "sample-tasks",
+                    "label": "Sample Tasks",
+                    "languages": ["sample"],
+                    "tasks": [{ "name": "Sample: check", "command": "samplec", "args": ["--check"], "group": "build" }]
+                }]
+            }
+        });
+        let loaded = convert_package(&dir, &package).unwrap();
+        assert_eq!(loaded.format, PackageFormat::VsCode);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Debugger 'js-debug' uses a JavaScript entry point")),
+            "{:?}",
+            loaded.warnings
+        );
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Process capability was inferred")),
+            "{:?}",
+            loaded.warnings
+        );
+        assert_eq!(
+            loaded.manifest.categories,
+            vec!["Programming Languages".to_string(), "Debuggers".to_string()]
+        );
+        assert_eq!(loaded.manifest.dependencies.get("acme.base").map(String::as_str), Some("1.2.0"));
+        assert!(loaded.manifest.capabilities.contains(&Capability::Process));
+        let adapters = &loaded.manifest.contributes.debug_adapters;
+        assert_eq!(adapters.len(), 2);
+        assert_eq!(adapters[0].id, "nova-dap");
+        assert_eq!(adapters[0].launch_configurations[0].request, "attach");
+        let native = adapters.iter().find(|adapter| adapter.id == "native").unwrap();
+        assert_eq!(native.command, "native-dap");
+        assert_eq!(native.launch_configurations[0].name, "Native Debug: launch");
+        assert_eq!(native.launch_configurations[0].cwd, "${workspaceFolder}");
+        let tasks = &loaded.manifest.contributes.task_providers[0].tasks;
+        assert_eq!(tasks[0].name, "Sample: check");
+        assert_eq!(tasks[0].args, vec!["--check"]);
         assert!(loaded.manifest.validate().is_empty(), "{:?}", loaded.manifest.validate());
         fs::remove_dir_all(&dir).unwrap();
     }
