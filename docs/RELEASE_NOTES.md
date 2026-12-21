@@ -8,14 +8,16 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
-## Unreleased — post-rc.5 local candidate (not published)
+## 1.0.0-rc.6 (unsigned prerelease)
 
-Local working-tree changes on top of `v1.0.0-rc.5` (`a51d760`), verified by the
-locked local suite (`641 passed, 0 failed, 13 ignored`; `cargo check --locked
---all-targets` clean). No tag, release assets, or signed artifacts were produced
-for these changes; `v1.0.0-rc.5` remains the latest published prerelease.
+Unsigned prerelease published 2026-12-21 from commit
+`8ed504539416ae1d391ef9e7030e4c9601db1a53` (`v1.0.0-rc.6`) on `main`. Assets
+are checksum-verified only; no Authenticode signatures, MSI packages, or signed
+update manifests are included until release signing secrets are configured.
 
-### Navigation and workspace intelligence (1.1.0 scope)
+### Changes since 1.0.0-rc.5
+
+#### Navigation and workspace intelligence (1.1.0 scope)
 
 - Workspace index cache persisted on disk as content-stamped JSON (atomic
   write/rename) with invalidation, explicit reindex/clear-cache controls, and
@@ -28,7 +30,7 @@ for these changes; `v1.0.0-rc.5` remains the latest published prerelease.
   approval/revocation, multi-root index behavior, and 100k-file
   navigation/cache-invalidation tests and latency budgets.
 
-### Language intelligence completion (1.2.0 scope)
+#### Language intelligence completion (1.2.0 scope)
 
 - Managed LSP install/update flow with explicit per-language approval, PATH
   detection, terminal execution, offline fallback messaging, server lifecycle
@@ -43,7 +45,7 @@ for these changes; `v1.0.0-rc.5` remains the latest published prerelease.
   TypeScript/JavaScript, Go, C/C++, C#, Java, JSON, YAML, TOML, Markdown,
   HTML/CSS, SQL, Bash, and PowerShell.
 
-### Extension ecosystem and customization (1.3.0 scope)
+#### Extension ecosystem and customization (1.3.0 scope)
 
 - Extension API v2 with API v1 compatibility, `when` expression parsing and
   evaluation for menus/keybindings, categories/dependencies, and
@@ -58,7 +60,7 @@ for these changes; `v1.0.0-rc.5` remains the latest published prerelease.
 - Live icon editor with preview and `nova-icons/v1` JSON import/export
   alongside the live theme editor (`nova-theme/v1`).
 
-### Installer and remaining scope
+#### Installer and remaining scope
 
 - Refined `NovaSetup.exe` with a modern card-based UI and a staged install
   progress bar (validation, executable copy, folders, shell integration,
@@ -73,6 +75,15 @@ for these changes; `v1.0.0-rc.5` remains the latest published prerelease.
 - All external 1.0 release gates (signing secrets, tagged signed workflow, clean
   VM matrix, long soak, community soak/triage, final sign-offs) remain pending
   in [RC_CHECKLIST.md](RC_CHECKLIST.md).
+
+Local verification: `cargo check --locked --all-targets` clean; full locked
+suite 654 tests: 641 passed, 0 failed, 13 ignored (113.99 s on the rc.6 version
+bump); `cargo build --locked --release` succeeds and the binary reports
+`Nova 1.0.0-rc.6`; 7 release assets uploaded and verified against
+`SHA256SUMS.txt` and GitHub digests. Push CI and signed release workflow
+results for the version-bump commit are tracked in
+[RC_CHECKLIST.md](RC_CHECKLIST.md); the signed workflow fails closed while
+signing secrets remain unset.
 
 ## 1.0.0-rc.5 (unsigned prerelease)
 
@@ -279,7 +290,7 @@ and final sign-off.
   newer extension/index-status/language-status/installer surfaces fall back to
   English or user locale overlays. RTL mirroring remains partial (main shell
   and Settings navigation) with no bidi shaping in egui 0.38.
-- Unsigned prerelease builds (such as `v1.0.0-rc.5`) ship with
+- Unsigned prerelease builds (such as `v1.0.0-rc.6`) ship with
   `SHA256SUMS.txt` checksums but without Authenticode signatures, MSI packages,
   or signed update manifests until release signing secrets are configured.
 

@@ -9,10 +9,12 @@ post-1.0 feature milestones.
 - [x] 0.1–0.10 feature lines implemented with automated coverage.
 - [x] 1.0 migrations, documentation, security/release tooling, and local
   quality gates completed.
-- [x] Unsigned prerelease `v1.0.0-rc.5` published from `a51d760` with the
-  development-mode polish (`a85342c`); 7 assets and SHA-256 digests verified.
-- [x] Local post-rc.5 working tree implements the 1.1.0–1.3.0 upgrades below
-  (unreleased): `641 passed, 0 failed, 13 ignored` on the full locked suite.
+- [x] Unsigned prerelease `v1.0.0-rc.6` published from `8ed5045` with the
+  post-rc.5 1.1.0–1.3.0 upgrades (`3bebbc1`) and installer UI polish; 7 assets
+  and SHA-256 digests verified. Earlier `v1.0.0-rc.5` was published from
+  `a51d760` with development-mode polish (`a85342c`).
+- [x] Full locked suite passed on the rc.6 tree: `641 passed, 0 failed, 13
+  ignored` (654 tests; 113.99 s).
 - [ ] Continued localization/RTL breadth beyond the documented partial scope,
   and signed 1.0.0 release plus remaining external/manual sign-off gates.
 
@@ -50,17 +52,17 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 - [x] **0.8.0 — AI development partner** — core platform done.
 - [x] **0.9.0 — Extensibility and customization** — core platform done.
 - [x] **0.10.0 — Platform polish and hardening** — local work done.
-- [x] **1.0.0-rc** — unsigned rc.1–rc.5 prereleases published.
+- [x] **1.0.0-rc** — unsigned rc.1–rc.6 prereleases published.
 - [ ] **1.0.0 — Stable release** — external release gates pending.
 - [ ] **1.0.x — Stabilization and development polish** — development-mode
   polish done; stabilization and end-to-end verification remaining.
-- [x] **1.1.0 — Navigation and workspace intelligence** — local implementation
-  complete (unreleased, not tagged).
-- [x] **1.2.0 — Language intelligence completion** — local implementation
-  complete (unreleased, not tagged).
-- [ ] **1.3.0 — Extension ecosystem and customization depth** — local
-  implementation complete except continued localization/RTL breadth
-  (unreleased, not tagged).
+- [x] **1.1.0 — Navigation and workspace intelligence** — implemented and
+  included in unsigned prerelease `v1.0.0-rc.6`.
+- [x] **1.2.0 — Language intelligence completion** — implemented and included
+  in unsigned prerelease `v1.0.0-rc.6`.
+- [ ] **1.3.0 — Extension ecosystem and customization depth** — 1.3.0 scope
+  implemented and included in unsigned prerelease `v1.0.0-rc.6`, except
+  continued localization/RTL breadth.
 - [ ] **1.4.0+ — Remote development, cross-platform ports, and team workflows**
   — planned.
 
@@ -212,7 +214,7 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 
 ### Done locally
 
-- [x] `Cargo.toml`/`Cargo.lock` versioned `1.0.0-rc.5`.
+- [x] `Cargo.toml`/`Cargo.lock` versioned `1.0.0-rc.6`.
 - [x] Settings v5, keybinding, `.nova-workspace` v1, and extension API v1
   migrations documented and tested.
 - [x] User guide, tutorials, troubleshooting, FAQ, architecture, migrations,
@@ -220,9 +222,10 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
   checklist documentation refreshed.
 - [x] Local check, full test suite, formatting hygiene, locked release build,
   benchmark coverage, and `git diff --check` green.
-- [x] Unsigned prereleases `v1.0.0-rc.1` through `v1.0.0-rc.5` published with
-  checksum-verified artifacts; rc.5 release:
-  [v1.0.0-rc.5](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.5).
+- [x] Unsigned prereleases `v1.0.0-rc.1` through `v1.0.0-rc.6` published with
+  checksum-verified artifacts; rc.6 release (including 1.1.0–1.3.0 upgrades and
+  installer UI polish):
+  [v1.0.0-rc.6](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.6).
 
 ### Remaining release gates
 
@@ -322,7 +325,7 @@ Already in 1.0 baseline:
   folding ranges, and document links.
 - [x] Fixture-driven LSP tests and clickable terminal diagnostics.
 
-Completed locally (unreleased):
+Included in unsigned prerelease `v1.0.0-rc.6`:
 
 - [x] Managed LSP installation/update with approval, offline fallback, server
   lifecycle UI, logs, restart, crash recovery, and workspace-folder negotiation.
@@ -348,7 +351,7 @@ Already in 1.0 baseline:
 - [x] Base theme/UI customization, keybinding editor, settings search/import/
   export, and partial localization/RTL.
 
-Completed locally (unreleased):
+Included in unsigned prerelease `v1.0.0-rc.6`:
 
 - [x] Extension API v2: LSP server/formatter/linter registration hooks, debug
   adapter and task-provider contributions, richer menu/keybinding contexts
