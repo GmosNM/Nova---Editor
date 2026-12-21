@@ -275,8 +275,9 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 
 ### Remaining 1.0.x work
 
-- [ ] Verify the full development-mode workflow end to end on Windows using the
+- [x] Verify the full development-mode workflow end to end on Windows using the
   rc.5 release build (branch/commit build, cancel, check/test gates, restore).
+  Recorded 2026-12-21 in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md#post-rc6-windows-development-mode-end-to-end-verification).
 - [ ] Fix crashes, data-loss reports, update failures, and accessibility issues
   found during the 1.0 soak; keep diagnostics and crash reports actionable.
 - [ ] Tighten startup, typing, memory, Git, and search budgets with regression

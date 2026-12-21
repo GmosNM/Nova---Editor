@@ -38,7 +38,8 @@ journeys, including:
 - Settings deserialization, migration, validation, import/export, themes,
   keybindings, and command chords.
 - Terminal profiles, shell integration markers, environment diagnostics,
-  command completion, and task detection/matchers.
+  command completion, task detection/matchers, and pinned-ConPTY pseudo
+  console handle-leak regression coverage.
 - Debug adapter lifecycle, breakpoints, stepping, variables, console, source
   maps, adapter crashes, and test explorer/run/coverage/JUnit parsing.
 - AI chat persistence, provider CLI/HTTPS handling, cancellation/timeouts,
@@ -70,8 +71,8 @@ are in [ACCESSIBILITY.md](ACCESSIBILITY.md). The release checklist is in
 
 ## Performance and memory budgets
 
-- **Startup:** warm start budget is under 1000 ms; cold startup target is
-  3000 ms. `scripts/benchmark-startup.ps1` launches isolated instances with
+- **Startup:** warm start budget is under 750 ms; cold startup target is
+  2000 ms. `scripts/benchmark-startup.ps1` launches isolated instances with
   fresh or warm data directories, measures process-to-window,
   process-to-first-frame, and application `first frame ready` elapsed time,
   writes JSON/Markdown reports, and exits non-zero when the warm budget is
@@ -83,9 +84,11 @@ are in [ACCESSIBILITY.md](ACCESSIBILITY.md). The release checklist is in
   release artifacts are unaffected. If Nova exits early, the script reports
   the exit code, startup log tail, and stderr.
 - **Typing:** ten-thousand-line, split-pane, 50,000-line large-file, and
-  100 MiB large-file-mode typing benchmarks assert a median of at most 16.7 ms
-  (60 fps) before passing. Benchmarks are `ten_thousand_line_typing_budget`,
-  `split_file_typing_benchmark`, `large_file_typing_and_project_search`, and
+  100 MiB large-file-mode typing benchmarks assert a median of at most 8.0 ms
+  before passing. The large-file benchmark also asserts project listing ≤ 250 ms
+  and cross-project search ≤ 500 ms. Benchmarks are
+  `ten_thousand_line_typing_budget`, `split_file_typing_benchmark`,
+  `large_file_typing_and_project_search`, and
   `hundred_mb_large_file_typing_budget`; CI runs all four in release mode and
   writes `dist/typing-benchmark.txt`. See [BENCHMARKS.md](../BENCHMARKS.md).
 - **Git:** `git_operations_latency_benchmark` (ignored; run in CI's release
@@ -95,13 +98,17 @@ are in [ACCESSIBILITY.md](ACCESSIBILITY.md). The release checklist is in
   graph ≤ 400 ms, and a full edit → status → diff → stage → commit → history
   cycle ≤ 1500 ms. Results are written to `dist/git-benchmark.txt`.
 - **Memory/leaks:** `ui_memory_profile_benchmark` asserts workspace RSS and
-  private-byte growth stay within 512 MB over the base process; both growth
-  checks use the same 512 MB budget. `idle_cpu_and_memory_leak_benchmark`
-  asserts idle process CPU and frame work each stay at or below 5%, idle handle
-  growth ≤ 16, and the final tab-lifecycle batch's private-byte growth ≤ 64 MB
-  and handle growth ≤ 16. CI runs both in release mode and writes
+  private-byte growth stay within 128 MB over the base process; both growth
+  checks use the same 128 MB budget. `idle_cpu_and_memory_leak_benchmark`
+  asserts idle process CPU stays at or below 3% and frame work at or below 5%,
+  idle handle growth ≤ 16, and the final tab-lifecycle batch's private-byte
+  growth ≤ 16 MB and handle growth ≤ 16. CI runs both in release mode and writes
   `dist/memory-benchmark.txt`. Soak tests sample memory after warmup and fail
-  on excessive private-byte growth (>512 MB).
+  on excessive private-byte growth (>256 MB). The terminal soak also asserts
+  post-warmup handle growth stays at or below 16; Nova embeds the pinned
+  Microsoft Windows Console ConPTY runtime (`packaging/conpty/`) instead of the
+  Windows 10 inbox API, whose teardown leaks one Event handle per pseudo
+  console.
 
 Run the startup benchmark:
 

@@ -1,5 +1,6 @@
 mod ansi;
 mod completion;
+mod conpty_runtime;
 mod diagnostics;
 mod emulator;
 mod input;

@@ -22,9 +22,7 @@ use windows_sys::Win32::{
     Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
     Security::SECURITY_ATTRIBUTES,
     System::{
-        Console::{
-            COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
-        },
+        Console::{COORD, HPCON},
         Pipes::CreatePipe,
         Threading::{
             CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList,
@@ -91,7 +89,9 @@ struct PseudoConsole(HPCON);
 
 impl Drop for PseudoConsole {
     fn drop(&mut self) {
-        unsafe { ClosePseudoConsole(self.0) };
+        if let Ok(api) = super::conpty_runtime::api() {
+            unsafe { (api.close)(self.0) };
+        }
     }
 }
 
@@ -131,6 +131,7 @@ impl PtyProcess {
         env: &BTreeMap<String, String>,
         events: &WakingSender,
     ) -> Result<Self, String> {
+        let api = super::conpty_runtime::api()?;
         let (input_read, input_write) = create_pipe()?;
         let (output_read, output_write) = create_pipe()?;
         for handle in [input_write.as_raw_handle(), output_read.as_raw_handle()] {
@@ -148,7 +149,7 @@ impl PtyProcess {
         };
         let mut raw_console = 0;
         let result = unsafe {
-            CreatePseudoConsole(
+            (api.create)(
                 size,
                 input_read.as_raw_handle(),
                 output_write.as_raw_handle(),
@@ -158,7 +159,7 @@ impl PtyProcess {
         };
         if result < 0 {
             return Err(format!(
-                "Could not create ConPTY (HRESULT 0x{:08X})",
+                "Could not create terminal pseudo console with the bundled ConPTY runtime (HRESULT 0x{:08X})",
                 result as u32
             ));
         }
@@ -326,7 +327,9 @@ impl PtyProcess {
             X: cols.clamp(2, 1000) as i16,
             Y: rows.clamp(1, 500) as i16,
         };
-        unsafe { ResizePseudoConsole(self.pseudo.0, size) };
+        if let Ok(api) = super::conpty_runtime::api() {
+            unsafe { (api.resize)(self.pseudo.0, size) };
+        }
     }
 
     fn has_exited(&self) -> bool {
@@ -564,6 +567,66 @@ mod tests {
             "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
             script.display()
         )
+    }
+
+    fn process_handle_count() -> u32 {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        let mut handles = 0;
+        let ok = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles) };
+        assert!(
+            ok != 0,
+            "GetProcessHandleCount failed: {}",
+            io::Error::last_os_error()
+        );
+        handles
+    }
+
+    fn cycle_pseudo_console() {
+        let (input_read, input_write) = create_pipe().unwrap();
+        let (output_read, output_write) = create_pipe().unwrap();
+        for handle in [input_write.as_raw_handle(), output_read.as_raw_handle()] {
+            assert_ne!(
+                unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) },
+                0
+            );
+        }
+        let api = crate::terminal::conpty_runtime::api().unwrap();
+        let mut raw_console = 0;
+        let result = unsafe {
+            (api.create)(
+                COORD { X: 80, Y: 24 },
+                input_read.as_raw_handle(),
+                output_write.as_raw_handle(),
+                0,
+                &mut raw_console,
+            )
+        };
+        assert!(
+            result >= 0,
+            "ConPTY create failed with HRESULT 0x{:08X}",
+            result as u32
+        );
+        drop(PseudoConsole(raw_console));
+        drop(input_read);
+        drop(output_write);
+        drop(output_read);
+        drop(input_write);
+    }
+
+    #[test]
+    fn conpty_pseudo_console_cycles_do_not_leak_handles() {
+        for _ in 0..4 {
+            cycle_pseudo_console();
+        }
+        let before = process_handle_count();
+        for _ in 0..24 {
+            cycle_pseudo_console();
+        }
+        let after = process_handle_count();
+        assert!(
+            after <= before + 4,
+            "handle count grew across ConPTY cycles: before={before} after={after}"
+        );
     }
 
     #[test]

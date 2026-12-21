@@ -285,7 +285,7 @@ Before tagging (record completion and commit/run evidence in
 - [ ] `cargo test --locked -- --test-threads=1` passes locally.
 - [ ] Short soak smoke passes (`scripts/run-soak.ps1 -Seconds 8` or cargo
       equivalent).
-- [ ] Startup benchmark is within warm (<1000 ms) and cold target (3000 ms)
+- [ ] Startup benchmark is within warm (<750 ms) and cold target (2000 ms)
       budgets on the reference machine; CI artifact is reviewed.
 - [ ] `SECURITY.md`, `docs/THREAT_MODEL.md`, and dependency audit notes are
       current.

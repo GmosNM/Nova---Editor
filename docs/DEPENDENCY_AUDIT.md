@@ -36,7 +36,11 @@ cargo audit
 `scripts/export-sbom.ps1` runs `cargo metadata --locked --format-version 1`
 from the repository root. Components are source-bearing packages with purls,
 licenses, VCS references, and checksums; the root crate metadata is included
-without inventing a license that is not declared in `Cargo.toml`.
+without inventing a license that is not declared in `Cargo.toml`. The embedded
+native ConPTY runtime (`Microsoft.Windows.Console.ConPTY` 1.25.261218001, MIT)
+is also included as a NuGet component with the package and extracted-file
+SHA-256 hashes; provenance and the license copy live in
+`packaging/conpty/`.
 
 ## Lockfile and dependency policy
 
@@ -48,6 +52,10 @@ without inventing a license that is not declared in `Cargo.toml`.
   checksums are preferred.
 - Keep build scripts, proc macros, and native dependencies under extra
   scrutiny because they execute or link into the build.
+- Pin native binaries to an exact upstream package version with recorded
+  SHA-256 hashes, verify them at runtime before loading, and include their
+  license in `packaging/`. The pinned ConPTY runtime is verified by the
+  handle-leak regression test and terminal soak handle-growth budget.
 - `cargo audit` findings must be triaged before a release is published.
 
 ## Advisory triage

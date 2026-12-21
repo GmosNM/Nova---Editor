@@ -3,6 +3,8 @@ use crate::settings::{AiProvider, TerminalShell};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+const SOAK_MEMORY_BUDGET_MB: f64 = 256.0;
+
 fn soak_budget() -> Duration {
     let seconds = env::var("NOVA_SOAK_SECONDS")
         .ok()
@@ -206,7 +208,7 @@ fn soak_multi_tab_editing_and_full_ui_frames() {
     );
     assert_eq!(editor.tabs.len(), tab_count);
     assert!(
-        growth_mb < 512.0,
+        growth_mb < SOAK_MEMORY_BUDGET_MB,
         "editing soak leaked memory: {growth_mb:.1} MB growth after warmup"
     );
     cleanup(&base);
@@ -232,6 +234,7 @@ fn soak_terminal_session_spawn_output_resize_and_close() {
     let clock = SoakClock::new();
     let mut iteration = 0usize;
     let mut warmup_memory = None;
+    let mut warmup_handles = None;
     let mut sessions_created = 0usize;
     let mut peak_sessions = 0usize;
     while clock.continue_after(iteration) {
@@ -278,15 +281,19 @@ fn soak_terminal_session_spawn_output_resize_and_close() {
         peak_sessions = peak_sessions.max(editor.terminal.session_infos().len());
         if iteration == 15 {
             warmup_memory = Some(process_memory_kb());
+            warmup_handles = Some(process_handle_count());
         }
         iteration += 1;
     }
     assert!(editor.terminal.session_infos().is_empty());
+    std::thread::sleep(Duration::from_millis(150));
     let final_memory = process_memory_kb();
     let baseline = warmup_memory.unwrap_or(final_memory);
     let growth_mb = final_memory.1.saturating_sub(baseline.1) as f64 / 1024.0;
+    let final_handles = process_handle_count();
+    let handle_growth = final_handles.saturating_sub(warmup_handles.unwrap_or(final_handles));
     println!(
-        "SOAK terminal iterations={} seconds={:.1} sessions_created={} peak_sessions={} rss_mb={} private_mb={} growth_mb={:.1} handles={}",
+        "SOAK terminal iterations={} seconds={:.1} sessions_created={} peak_sessions={} rss_mb={} private_mb={} growth_mb={:.1} handles={} growth_handles={}",
         iteration,
         clock.started.elapsed().as_secs_f64(),
         sessions_created,
@@ -294,12 +301,17 @@ fn soak_terminal_session_spawn_output_resize_and_close() {
         final_memory.0 / 1024,
         final_memory.1 / 1024,
         growth_mb,
-        process_handle_count()
+        final_handles,
+        handle_growth
     );
     assert!(peak_sessions <= 1);
     assert!(
-        growth_mb < 512.0,
+        growth_mb < SOAK_MEMORY_BUDGET_MB,
         "terminal soak leaked memory: {growth_mb:.1} MB growth after warmup"
+    );
+    assert!(
+        handle_growth <= 16,
+        "terminal soak leaked handles: {handle_growth} handles grew after warmup"
     );
     cleanup(&base);
 }
@@ -395,7 +407,7 @@ fn soak_git_status_diff_and_commit_cycles() {
         process_handle_count()
     );
     assert!(
-        growth_mb < 512.0,
+        growth_mb < SOAK_MEMORY_BUDGET_MB,
         "git soak leaked memory: {growth_mb:.1} MB growth after warmup"
     );
     cleanup(&base);
@@ -516,7 +528,7 @@ fn soak_lsp_document_sync_and_restart_cycles() {
     );
     assert!(initializes >= restarts + 1);
     assert!(
-        growth_mb < 512.0,
+        growth_mb < SOAK_MEMORY_BUDGET_MB,
         "LSP soak leaked memory: {growth_mb:.1} MB growth after warmup"
     );
     editor.lsp.deactivate_document();
@@ -616,7 +628,7 @@ fn soak_ai_session_repeated_provider_turns() {
         process_handle_count()
     );
     assert!(
-        growth_mb < 512.0,
+        growth_mb < SOAK_MEMORY_BUDGET_MB,
         "AI soak leaked memory: {growth_mb:.1} MB growth after warmup"
     );
     cleanup(&base);

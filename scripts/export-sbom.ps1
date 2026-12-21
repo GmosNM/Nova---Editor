@@ -149,6 +149,39 @@ if ($metadata.resolve -and $metadata.resolve.nodes) {
     }
 }
 
+$nativeConptyVersion = "1.25.261218001"
+$nativeConptyRef = "pkg:nuget/Microsoft.Windows.Console.ConPTY@$nativeConptyVersion"
+$components += [ordered]@{
+    type = "library"
+    "bom-ref" = $nativeConptyRef
+    name = "Microsoft.Windows.Console.ConPTY"
+    version = $nativeConptyVersion
+    purl = $nativeConptyRef
+    scope = "required"
+    licenses = @([ordered]@{ license = [ordered]@{ id = "MIT" } })
+    externalReferences = @([ordered]@{ type = "vcs"; url = "https://github.com/microsoft/terminal" })
+    hashes = @([ordered]@{ alg = "SHA-256"; content = "86e2d70f26646b6d717471d31d3c66651de9c2d96fd3e893a798e1682c9054ed" })
+    properties = @(
+        [ordered]@{ name = "nova:native:conpty.dll:sha256"; value = "0942fb3251d93a0da10fdb14a67addd841ed884fa2e3198edebcf11a226d6a12" },
+        [ordered]@{ name = "nova:native:OpenConsole.exe:sha256"; value = "df8593637a0609b291633c5652bdf887b3d7375c2e68194f56a6593525744980" }
+    )
+}
+$inventoryPackages += [ordered]@{
+    name = "Microsoft.Windows.Console.ConPTY"
+    version = $nativeConptyVersion
+    license = "MIT"
+    repository = "https://github.com/microsoft/terminal"
+    source = "nuget:Microsoft.Windows.Console.ConPTY@$nativeConptyVersion"
+    checksum_sha256 = "86e2d70f26646b6d717471d31d3c66651de9c2d96fd3e893a798e1682c9054ed"
+}
+$rootDependency = $dependencyEntries | Where-Object { $_.ref -eq $rootRef } | Select-Object -First 1
+if ($rootDependency) {
+    $rootDependency.dependsOn = @($rootDependency.dependsOn) + $nativeConptyRef
+} else {
+    $dependencyEntries += [ordered]@{ ref = $rootRef; dependsOn = @($nativeConptyRef) }
+}
+$dependencyEntries += [ordered]@{ ref = $nativeConptyRef; dependsOn = @() }
+
 $timestamp = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
 $rootRefResolved = if ($rootRef) { $rootRef } else { "pkg:cargo/Nova@$rootVersion" }
 $bom = [ordered]@{

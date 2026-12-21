@@ -1,10 +1,12 @@
 use super::*;
 
-const TYPING_MEDIAN_BUDGET_MS: f64 = 16.7;
-const IDLE_CPU_BUDGET_PERCENT: f64 = 5.0;
+const TYPING_MEDIAN_BUDGET_MS: f64 = 8.0;
+const PROJECT_LISTING_BUDGET_MS: f64 = 250.0;
+const PROJECT_SEARCH_BUDGET_MS: f64 = 500.0;
+const IDLE_CPU_BUDGET_PERCENT: f64 = 3.0;
 const IDLE_FRAME_WORK_BUDGET_PERCENT: f64 = 5.0;
-const MEMORY_GROWTH_BUDGET_KB: usize = 512 * 1024;
-const LEAK_GROWTH_BUDGET_KB: usize = 64 * 1024;
+const MEMORY_GROWTH_BUDGET_KB: usize = 128 * 1024;
+const LEAK_GROWTH_BUDGET_KB: usize = 16 * 1024;
 const HANDLE_GROWTH_BUDGET: u32 = 16;
 
 #[test]
@@ -96,6 +98,16 @@ fn large_file_typing_and_project_search() {
         .unwrap();
     let search_time = search_started.elapsed();
     assert!(results.is_empty());
+    assert!(
+        listing_time.as_secs_f64() * 1000.0 <= PROJECT_LISTING_BUDGET_MS,
+        "project listing {:.2} ms exceeds {PROJECT_LISTING_BUDGET_MS} ms",
+        listing_time.as_secs_f64() * 1000.0
+    );
+    assert!(
+        search_time.as_secs_f64() * 1000.0 <= PROJECT_SEARCH_BUDGET_MS,
+        "project search {:.2} ms exceeds {PROJECT_SEARCH_BUDGET_MS} ms",
+        search_time.as_secs_f64() * 1000.0
+    );
 
     let mut editor = EditorApp::new(Some(root.join("large.rs")), content, String::new());
     editor.mode = Mode::Insert;

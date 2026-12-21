@@ -6,8 +6,8 @@ graphics configuration; the startup budgets below are enforced by tooling.
 
 ## Startup budgets and CI tracking
 
-- **Warm start budget:** under 1000 ms (process launch to first frame ready).
-- **Cold start target:** 3000 ms on the reference machine, tracked in CI.
+- **Warm start budget:** under 750 ms (process launch to first frame ready).
+- **Cold start target:** 2000 ms on the reference machine, tracked in CI.
 
 `scripts/benchmark-startup.ps1` launches isolated Nova instances with
 `--new-instance --data-dir <temp>` and measures process-to-window,
@@ -62,8 +62,10 @@ cargo test --release --offline idle_cpu_and_memory_leak_benchmark -- --ignored -
 cargo test --release --offline git_operations_latency_benchmark -- --ignored --nocapture
 ```
 
-All four typing/large-file benchmarks assert a median of at most 16.7 ms
-(`TYPING_MEDIAN_BUDGET_MS`, 60 fps) and print `BENCH` timing lines; CI's
+All four typing/large-file benchmarks assert a median of at most 8.0 ms
+(`TYPING_MEDIAN_BUDGET_MS`) and print `BENCH` timing lines; the large-file
+benchmark also asserts project listing ≤ 250 ms and project search ≤ 500 ms.
+CI's
 performance job runs them in release mode and uploads
 `dist/typing-benchmark.txt`. The Git benchmark is enforced by assertions against
 the published targets above and prints `BENCH git_*_median_ms` /
@@ -77,19 +79,20 @@ Results vary with disk cache, CPU load, and graphics configuration.
 
 - `ui_memory_profile_benchmark`: prints base/app/UI/workspace RSS and private
   memory plus glyph-atlas and galley counts, and asserts workspace growth stays
-  within 512 MB RSS and private memory over the base process.
+  within 128 MB RSS and private memory over the base process.
 - `idle_cpu_and_memory_leak_benchmark`: measures idle CPU/frame work and runs
   repeated tab-lifecycle batches checking RSS, private bytes, and handle
-  counts; it asserts idle CPU and frame work stay at or below 5%, idle handle
-  growth is at most 16, and the final batch's private-byte growth is at most
-  64 MB with handle growth at most 16. CI runs both memory/idle benchmarks in
-  release mode and uploads `dist/memory-benchmark.txt`.
+  counts; it asserts idle CPU stays at or below 3%, frame work at or below 5%,
+  idle handle growth is at most 16, and the final batch's private-byte growth is
+  at most 16 MB with handle growth at most 16. CI runs both memory/idle
+  benchmarks in release mode and uploads `dist/memory-benchmark.txt`.
 - `soak_` tests (ignored; run with `scripts/run-soak.ps1 -Seconds 7200`):
   multi-tab editing/full UI frames, terminal spawn/output/close, Git
   diff/stage/commit cycles, LSP edit/restart cycles, and AI provider turns.
   Each samples private-byte growth after warmup and fails on excessive growth
-  (>512 MB default) while printing peak frame time, sessions, commits,
-  restarts, messages, and handles.
+  (>256 MB default) while printing peak frame time, sessions, commits,
+  restarts, messages, and handles. The terminal soak also asserts post-warmup
+  handle growth at most 16 using the embedded pinned ConPTY runtime.
 
 Run the soak smoke with:
 
