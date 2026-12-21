@@ -8,6 +8,40 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
+## 1.0.0-rc.4 (unsigned prerelease)
+
+Unsigned prerelease published 2026-12-21 from commit
+`625a90088c8c8215574ec8c38163ce771af36777` (`v1.0.0-rc.4`). Assets are
+checksum-verified only; no Authenticode signatures, MSI packages, or signed
+update manifests are included until release signing secrets are configured.
+
+### Changes since 1.0.0-rc.3
+
+- Added the `development` update channel under Settings > Diagnostics & updates
+  with **Check commits** and **Add commits & build** controls. Development mode
+  reads a local Nova source checkout, lists upstream commits, fast-forwards a
+  clean tracked worktree, builds `Nova.exe` with `cargo build --locked
+  --release`, and stages it through the existing restart, health-check, and
+  rollback update flow without downloading a release artifact.
+- Added LSP document-feature UI: semantic tokens, code lenses, folding ranges,
+  and document links with settings, commands, rendering, actions, language
+  status counts, and fixture tests.
+- Expanded localization coverage for Settings/LSP document-feature strings and
+  added catalog parity/duplicate/empty-value/fallback tests.
+- Enforced typing/large-file benchmark budgets, added memory/idle benchmark
+  assertions and CI steps, and fixed idle repaint and language-status viewport
+  clipping issues found in CI.
+- Expanded the post-1.0 roadmap in [ROADMAP.md](ROADMAP.md) through 1.0.x
+  development-mode polish, workspace navigation, language intelligence,
+  extensions, remote development, cross-platform ports, and team workflows.
+
+Local verification: release binary reports `Nova 1.0.0-rc.4`; full suite passed
+(`622 passed, 0 failed, 13 ignored`); 7 release assets uploaded and verified
+against `SHA256SUMS.txt` and GitHub digests. Push CI and signed release workflow
+results for the version-bump commit are tracked in
+[RC_CHECKLIST.md](RC_CHECKLIST.md); the signed workflow fails closed while
+signing secrets remain unset.
+
 ## 1.0.0-rc / 1.0.0 (draft)
 
 Nova 1.0 is the stable Windows x64 release line. This candidate is in feature
@@ -89,7 +123,8 @@ and final sign-off.
   crash upload, diagnostics ZIP bundles, automatic GitHub Releases updates
   (stable/beta channels, `SHA256SUMS.txt`/GitHub digest verification, staged
   health check/automatic rollback) plus optional custom Ed25519-signed update
-  manifests.
+  manifests and a local `development` channel that checks commits, builds, and
+  stages from a Nova source checkout.
 - Accessibility and localization: keyboard navigation/focus rings, AccessKit
   roles/labels, polite live announcements, high-contrast theme, color-blind
   diagnostic palettes, 75–200% UI scaling, reduced-motion controls, built-in
@@ -139,7 +174,7 @@ and final sign-off.
   titles/subtitles, language-server document-feature controls, accessibility/
   release controls, and selected command labels; untranslated UI strings fall
   back to English or user locale overlays.
-- Unsigned prerelease builds (such as `v1.0.0-rc.3`) ship with
+- Unsigned prerelease builds (such as `v1.0.0-rc.4`) ship with
   `SHA256SUMS.txt` checksums but without Authenticode signatures, MSI packages,
   or signed update manifests until release signing secrets are configured.
 

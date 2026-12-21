@@ -437,10 +437,17 @@ bidirectional text shaping (see [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md)).
 
 ## 1.0.0-rc and 1.0.0 — Stable release
 
-**Status:** `Cargo.toml` is set to `1.0.0-rc.3`; unsigned prerelease
-`v1.0.0-rc.3` was published from `1bd5deb` (including `d5179cb` multi-server LSP
-and Git benchmark work plus `416443c` GitHub Releases API rate-limit feed
-fallback). Push CI run [`50752303894`](https://github.com/GmosNM/Nova---Editor/actions/runs/50752303894)
+**Status:** `Cargo.toml` is set to `1.0.0-rc.4`; unsigned prerelease
+`v1.0.0-rc.4` was published from `625a900` (including `e0eb55a` Development
+update channel, `5a25707` LSP document-feature UI/localization/enforced
+benchmark budgets, `1e046ca` idle repaint/language-status CI fixes, and
+`dc5663d` expanded post-1.0 roadmap). The rc.4 release build reports
+`Nova 1.0.0-rc.4`, the full local suite passed (622 passed, 0 failed, 13
+ignored), and all 7 uploaded assets matched `SHA256SUMS.txt`/GitHub digests.
+The earlier unsigned prerelease `v1.0.0-rc.3` was published from `1bd5deb`
+(including `d5179cb` multi-server LSP and Git benchmark work plus `416443c`
+GitHub Releases API rate-limit feed fallback). Push CI run
+[`50752303894`](https://github.com/GmosNM/Nova---Editor/actions/runs/50752303894)
 on `1e046ca` passed all three jobs (Tests and soak smoke, Dependency audit, and
 Startup/typing/memory/Git/SBOM validation). Earlier run `50685262554` on
 `467b39c` exposed a CI temp-path alias mismatch in the multi-server
@@ -449,8 +456,9 @@ root matching plus aliased-path regression assertions), and run `50688373086`
 on `5a25707` exposed language-status viewport clipping and an idle benchmark
 clock reset that restarted egui animations (fixed by enlarging the panel and
 keeping the benchmark clock monotonic/isolating update checks). Signed Release
-workflow run `50684873541` failed at `Prepare signing material` because signing
-secrets are unset. Release workflows and local release tooling are ready;
+workflow run `50780675897` for rc.4 failed at `Prepare signing material`
+because signing secrets are unset (earlier rc.3 run `50684873541` failed
+identically). Release workflows and local release tooling are ready;
 migrations and documentation are complete locally (see
 [docs/MIGRATIONS.md](docs/MIGRATIONS.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
 [docs/TUTORIALS.md](docs/TUTORIALS.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md),
