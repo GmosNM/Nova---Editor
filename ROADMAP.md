@@ -493,13 +493,172 @@ Nova 1.0 ships when all of the following are true:
 - **Documented and supported:** user documentation, release notes, migration guides, security policy, and issue-reporting workflow are in place.
 - **Quality signal:** automated tests, enforced benchmark tracking, soak testing, catalog parity checks, and release checklists are consistently green once external gates are recorded.
 
-## Post-1.0 direction
+## Post-1.0 roadmap
 
-Future releases can build on the 1.0 platform with:
+The 1.0 platform is the base; the next releases deepen daily-driver quality,
+local development workflows, language intelligence, extensibility, remote
+work, platform coverage, and team features. Release order is priority order,
+but workstreams may overlap.
 
-- Remote development (SSH, containers, WSL workspaces, remote tunnels).
-- macOS and Linux ports with platform-native packaging and integration.
-- Real-time collaboration and shared workspaces.
-- Plugin marketplace ecosystem and richer extension APIs.
-- Advanced refactoring engines and codebase intelligence beyond LSP.
-- Team features: settings sync, shared snippets, review workflows, and PR integration.
+### Immediate: finish the 1.0 release gates
+
+Do not start new feature scope until the external items in
+[docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md) are recorded:
+
+- Configure release signing secrets and complete the signed release workflow
+  (Authenticode, update manifests, MSIs, portable ZIP, SBOM, checksums).
+- Run the clean Windows 10/11 VM install/upgrade/uninstall matrix and the
+  controlled updater rollback reproducer.
+- Run the 7200 s soak suite and record performance/accessibility/security
+  sign-off evidence.
+- Deploy the uninstall-feedback endpoint and finish the remaining release
+  notes/issue-triage checks.
+- Tag and publish **1.0.0 stable**; only release blockers go into this window.
+
+### 1.0.x — Stabilization and development-mode polish
+
+**Goal:** make the released editor dependable and make local iteration fast.
+
+- Development channel upgrades: choose a branch or specific commits, cancel a
+  running Cargo build, show build progress/logs, and optionally run
+  `cargo check`/tests before staging.
+- Keep the previous development executable available for one-click rollback
+  alongside the normal update health-check/rollback path.
+- Fix crashes, data-loss reports, update failures, and accessibility issues
+  found during the 1.0 soak; keep diagnostics and crash reports actionable.
+- Tighten startup, typing, memory, and Git budgets with regression tests for
+  every fixed performance issue.
+
+**Exit criteria:** no open severity-1 data-loss/security/crash issues; all
+automated suites, short soak smoke, and release checks green; development-mode
+workflow verified end to end on Windows.
+
+### 1.1.0 — Navigation and workspace intelligence
+
+**Goal:** make large, multi-root repositories feel instantly navigable.
+
+- Incremental workspace index for file names, symbols, references, and
+  diagnostics, stored in a cache and refreshed on worker threads with
+  cancellation.
+- Quick Open upgrades: recent files, fuzzy ranking, preview tabs, and `@`
+  symbol / `#` workspace / `:` line modes.
+- Follow-cursor outline and breadcrumbs, bookmarks, call/type hierarchy panel,
+  and symbol search across workspace folders.
+- Multi-root workspace polish: per-root settings, include/exclude filters, file
+  nesting, trust state per root, and index health/reindex controls.
+- Search editor with persistent queries, include/exclude globs, regex capture
+  replacements, preview-before-apply, and cross-file undo.
+
+**Exit criteria:** navigation remains responsive on 100k-file fixtures;
+index-cache invalidation and multi-root behavior are covered by tests.
+
+### 1.2.0 — Language intelligence completion
+
+**Goal:** close the remaining distance between Nova's LSP client and mature
+editors across first-class languages.
+
+- Managed LSP installation/update with explicit approval, offline fallback,
+  server lifecycle UI, logs, restart, crash recovery, and workspace-folder
+  negotiation.
+- Full semantic tokens, inlay hints, code lens, folding ranges, document links,
+  selection ranges, call hierarchy, and type hierarchy with settings and
+  fixture coverage.
+- Advanced code actions and refactors: organize imports, fix-all, source
+  actions, extract/rename refactors, format range/selection, and
+  preview-before-apply for every edit.
+- Diagnostics triage: filter by severity/source, ignore by rule/source, related
+  information, multiline spans, quick-fix menu, and problem navigation.
+- First-class language profiles and tests for Rust, Python, TypeScript/
+  JavaScript, Go, C/C++, C#, Java, JSON, YAML, TOML, Markdown, HTML/CSS, SQL,
+  Bash, and PowerShell.
+
+**Exit criteria:** fixture servers validate every new request/apply path;
+rename/refactor edits are atomic with stale-document protection; diagnostics
+stay deduplicated across restarts and multiple servers.
+
+### 1.3.0 — Extension ecosystem and customization depth
+
+**Goal:** let users and teams tailor Nova safely without forking it.
+
+- Extension API v2: LSP server/formatter/linter registration hooks, debug
+  adapter and task-provider contributions, richer menu/keybinding contexts,
+  and a compatibility contract with fixture extensions.
+- Marketplace polish: search, categories, updates, dependency/capability
+  review, signature verification, offline install from package files, and
+  rollback of broken updates.
+- Extension developer workflow: scaffolding CLI, hot reload, extension test
+  harness, performance limits, and clear logs; keep the WASM sandbox and
+  malicious-extension test suite enforced.
+- Theme/icon editor with live preview, import/export, per-language editor
+  overrides, layout presets, and customizable status/title-bar items.
+- Continue localization coverage and RTL layout work for remaining chrome and
+  dialogs; document any egui shaping limitations.
+
+**Exit criteria:** API compatibility tests pass; a crashing or malicious
+extension cannot crash the editor or escape its granted capabilities.
+
+### 1.4.0 — Remote development
+
+**Goal:** edit and run projects on remote machines and containers from Nova.
+
+- SSH remote workspaces and WSL/container targets with a small remote agent;
+  open folders, browse files, search, edit/save, and resolve paths across the
+  boundary.
+- Remote terminal, LSP, debug adapter, task, and test execution routed through
+  the remote agent with reconnect/resume and visible connection status.
+- Port forwarding, remote environment management, connection diagnostics, and
+  clear filesystem-boundary warnings.
+- Workspace trust and capability confirmations extended to remote targets;
+  redact credentials and remote paths from logs.
+
+**Exit criteria:** disconnect/reconnect recovery tests pass; remote edits use
+atomic saves and stale-file protection; no secrets appear in diagnostics.
+
+### 1.5.0 — Cross-platform ports
+
+**Goal:** bring Nova's core editing experience to macOS and Linux.
+
+- Platform abstraction for paths, shells, terminals, file watchers, process
+  cleanup, accessibility, and native menus/shortcuts.
+- Linux and macOS packaging, installers/portable builds, update channels, and
+  signing/notarization paths.
+- CI matrix running `cargo check`, tests, and enforced startup/typing/memory
+  benchmarks on Windows, Linux, and macOS.
+- Platform-native shell integration and file associations where supported.
+
+**Exit criteria:** daily editing, Git, terminal, LSP, debugging, tests, AI, and
+extensions work on all three platforms; packaging is installable from clean
+machines and updates verify correctly.
+
+### 1.6.0 — Team workflows and sync
+
+**Goal:** support collaborative teams without compromising local-first data.
+
+- Optional end-to-end encrypted settings/snippets/templates/workspace sync with
+  explicit opt-in, conflict resolution, and export/import fallback.
+- PR/review integration: open pull requests, compare branches, review diffs,
+  leave comments, and check CI status from Nova with provider authentication
+  kept outside logs and settings files.
+- Shared workspace conventions and team extension catalogs with signed
+  packages and policy controls.
+- Experimental live collaboration session with explicit sharing controls;
+  never enabled by default.
+
+**Exit criteria:** sync/conflict and auth-expiry tests pass; local-only mode
+remains the default; no repository content leaves the machine without an
+explicit user action.
+
+### Continuous quality tracks
+
+Every post-1.0 milestone must keep the 1.0 quality bar:
+
+- Automated tests for new behavior, plus fixtures for external protocol and
+  tool adapters.
+- Enforced startup, typing, large-file, memory/idle, search, and Git benchmark
+  budgets; investigate regressions before merge.
+- Accessibility verification (keyboard-only, Narrator/NVDA, high contrast,
+  reduced motion) and localization key parity.
+- Security review for new process, network, extension, sync, or remote
+  boundaries; keep dependency audits and SBOM generation current.
+- Soak and crash-report monitoring after each release; no severity-1 known
+  data-loss, security, or startup/editing crash issues.
