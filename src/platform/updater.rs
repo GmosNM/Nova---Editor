@@ -1,8 +1,15 @@
 use std::{
     fs,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -1351,6 +1358,45 @@ pub(crate) struct DevelopmentCommit {
     pub date: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DevelopmentOptions {
+    pub branch: String,
+    pub commit: String,
+    pub check: bool,
+    pub test: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DevelopmentCheck {
+    pub commits: Vec<DevelopmentCommit>,
+    pub branches: Vec<String>,
+    pub current_branch: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DevelopmentBuildEvent {
+    Stage {
+        step: u8,
+        total: u8,
+        label: String,
+    },
+    Log(String),
+    Finished(Result<DevelopmentBuildResult, String>),
+    Cancelled,
+}
+
+enum DevelopmentUpdateError {
+    Cancelled,
+    Failed(String),
+}
+
+impl DevelopmentUpdateError {
+    fn failed(message: impl Into<String>) -> Self {
+        Self::Failed(message.into())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DevelopmentBuildResult {
     pub commit: String,
@@ -1472,6 +1518,74 @@ fn resolve_development_upstream(repo: &Path) -> Result<String, String> {
     Err("Nova source repository has no upstream branch (expected origin/main)".to_owned())
 }
 
+fn default_development_remote(repo: &Path) -> String {
+    resolve_development_upstream(repo)
+        .ok()
+        .and_then(|upstream| upstream.split_once('/').map(|(remote, _)| remote.to_owned()))
+        .filter(|remote| !remote.trim().is_empty())
+        .unwrap_or_else(|| "origin".to_owned())
+}
+
+fn branch_upstream(repo: &Path, branch: &str) -> Option<String> {
+    let spec = format!("{branch}@{{u}}");
+    let bytes = run_git(
+        repo,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &spec],
+    )
+    .ok()?;
+    let upstream = String::from_utf8_lossy(&bytes).trim().to_owned();
+    (upstream.contains('/') && !upstream.contains("@{u}")).then_some(upstream)
+}
+
+fn development_fetch_remote(repo: &Path, branch: &str) -> String {
+    let branch = branch.trim();
+    if !branch.is_empty()
+        && let Some(upstream) = branch_upstream(repo, branch)
+        && let Some((remote, _)) = upstream.split_once('/')
+        && !remote.trim().is_empty()
+    {
+        return remote.to_owned();
+    }
+    default_development_remote(repo)
+}
+
+fn current_development_branch(repo: &Path) -> String {
+    run_git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+        .unwrap_or_default()
+}
+
+fn list_development_branches(repo: &Path) -> Vec<String> {
+    run_git(
+        repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .map(|bytes| {
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn git_ref_exists(repo: &Path, full_ref: &str) -> bool {
+    run_git(repo, &["show-ref", "--verify", "--quiet", full_ref]).is_ok()
+}
+
+fn validate_development_ref(value: &str, kind: &str) -> Result<(), String> {
+    if value.starts_with('-')
+        || value.contains('\0')
+        || value.contains('\n')
+        || value.contains('\r')
+    {
+        return Err(format!("invalid development {kind} `{value}`"));
+    }
+    Ok(())
+}
+
 fn parse_development_commits(bytes: &[u8]) -> Vec<DevelopmentCommit> {
     let text = String::from_utf8_lossy(bytes);
     let mut commits = Vec::new();
@@ -1507,15 +1621,11 @@ fn parse_development_commits(bytes: &[u8]) -> Vec<DevelopmentCommit> {
     commits
 }
 
-pub(crate) fn check_development_commits(repo: &Path) -> Result<Vec<DevelopmentCommit>, String> {
-    validate_development_repository(repo)?;
-    let remote = resolve_development_upstream(repo)
-        .ok()
-        .and_then(|upstream| upstream.split_once('/').map(|(remote, _)| remote.to_owned()))
-        .unwrap_or_else(|| "origin".to_owned());
-    run_git(repo, &["fetch", "--quiet", &remote])?;
-    let upstream = resolve_development_upstream(repo)?;
-    let range = format!("HEAD..{upstream}");
+fn development_commits_since_head(
+    repo: &Path,
+    target_ref: &str,
+) -> Result<Vec<DevelopmentCommit>, String> {
+    let range = format!("HEAD..{target_ref}");
     let log = run_git(
         repo,
         &[
@@ -1526,6 +1636,54 @@ pub(crate) fn check_development_commits(repo: &Path) -> Result<Vec<DevelopmentCo
         ],
     )?;
     Ok(parse_development_commits(&log))
+}
+
+fn development_check_target(
+    repo: &Path,
+    branch: &str,
+    remote: &str,
+) -> Result<(String, String), String> {
+    if branch.is_empty() {
+        let upstream = resolve_development_upstream(repo)?;
+        return Ok((upstream.clone(), upstream));
+    }
+    validate_development_ref(branch, "branch")?;
+    if git_ref_exists(repo, &format!("refs/heads/{branch}")) {
+        let upstream = branch_upstream(repo, branch).unwrap_or_else(|| branch.to_owned());
+        let label = if upstream == branch {
+            branch.to_owned()
+        } else {
+            format!("{branch} ({upstream})")
+        };
+        return Ok((upstream, label));
+    }
+    let remote_ref = format!("{remote}/{branch}");
+    if git_ref_exists(repo, &format!("refs/remotes/{remote_ref}")) {
+        return Ok((remote_ref.clone(), remote_ref));
+    }
+    Err(format!(
+        "Development branch `{branch}` was not found locally or on {remote}"
+    ))
+}
+
+pub(crate) fn check_development_commits_with_options(
+    repo: &Path,
+    options: &DevelopmentOptions,
+) -> Result<DevelopmentCheck, String> {
+    validate_development_repository(repo)?;
+    let branch = options.branch.trim();
+    let remote = development_fetch_remote(repo, branch);
+    run_git(repo, &["fetch", "--quiet", &remote])?;
+    let current_branch = current_development_branch(repo);
+    let branches = list_development_branches(repo);
+    let (target_ref, target) = development_check_target(repo, branch, &remote)?;
+    let commits = development_commits_since_head(repo, &target_ref)?;
+    Ok(DevelopmentCheck {
+        commits,
+        branches,
+        current_branch,
+        target,
+    })
 }
 
 fn validate_clean_development_repository(repo: &Path) -> Result<(), String> {
@@ -1544,6 +1702,85 @@ fn merge_development_upstream(repo: &Path) -> Result<(), String> {
     let upstream = resolve_development_upstream(repo)?;
     run_git(repo, &["merge", "--ff-only", &upstream])?;
     Ok(())
+}
+
+fn lookup_development_commit(repo: &Path, spec: &str) -> Option<String> {
+    let expanded = format!("{spec}^{{commit}}");
+    let bytes = run_git(repo, &["rev-parse", "--verify", "--quiet", &expanded]).ok()?;
+    let hash = String::from_utf8_lossy(&bytes).trim().to_owned();
+    (!hash.is_empty()).then_some(hash)
+}
+
+fn resolve_development_commit(repo: &Path, remote: &str, spec: &str) -> Result<String, String> {
+    let fetch_error = run_git(repo, &["fetch", "--quiet", remote]).err();
+    if let Some(hash) = lookup_development_commit(repo, spec) {
+        return Ok(hash);
+    }
+    match fetch_error {
+        Some(error) => Err(format!(
+            "Could not resolve development commit `{spec}`: {error}"
+        )),
+        None => Err(format!("Could not resolve development commit `{spec}`")),
+    }
+}
+
+fn checkout_development_commit(repo: &Path, full_hash: &str) -> Result<(), String> {
+    let current = String::from_utf8_lossy(&run_git(repo, &["rev-parse", "HEAD"])?)
+        .trim()
+        .to_owned();
+    if current.eq_ignore_ascii_case(full_hash) {
+        return Ok(());
+    }
+    run_git(repo, &["switch", "--quiet", "--detach", full_hash])?;
+    Ok(())
+}
+
+fn sync_development_target(
+    repo: &Path,
+    options: &DevelopmentOptions,
+) -> Result<Vec<DevelopmentCommit>, String> {
+    let branch = options.branch.trim();
+    let commit = options.commit.trim();
+    if !commit.is_empty() {
+        validate_development_ref(commit, "commit or ref")?;
+        let remote = default_development_remote(repo);
+        let full_hash = resolve_development_commit(repo, &remote, commit)?;
+        checkout_development_commit(repo, &full_hash)?;
+        return Ok(Vec::new());
+    }
+    if branch.is_empty() {
+        let remote = development_fetch_remote(repo, "");
+        run_git(repo, &["fetch", "--quiet", &remote])?;
+        let upstream = resolve_development_upstream(repo)?;
+        let commits = development_commits_since_head(repo, &upstream)?;
+        merge_development_upstream(repo)?;
+        return Ok(commits);
+    }
+    validate_development_ref(branch, "branch")?;
+    let local_exists = git_ref_exists(repo, &format!("refs/heads/{branch}"));
+    let remote = development_fetch_remote(repo, branch);
+    run_git(repo, &["fetch", "--quiet", &remote])?;
+    if local_exists && git_ref_exists(repo, &format!("refs/heads/{branch}")) {
+        run_git(repo, &["switch", "--quiet", branch])?;
+        let upstream = branch_upstream(repo, branch).unwrap_or_else(|| branch.to_owned());
+        let commits = development_commits_since_head(repo, &upstream)?;
+        if upstream != branch {
+            run_git(repo, &["merge", "--ff-only", &upstream])?;
+        }
+        return Ok(commits);
+    }
+    let remote_ref = format!("{remote}/{branch}");
+    if !git_ref_exists(repo, &format!("refs/remotes/{remote_ref}")) {
+        return Err(format!(
+            "Development branch `{branch}` was not found locally or on {remote}; fetch or push it first"
+        ));
+    }
+    let commits = development_commits_since_head(repo, &remote_ref)?;
+    run_git(
+        repo,
+        &["switch", "--quiet", "-c", branch, "--track", &remote_ref],
+    )?;
+    Ok(commits)
 }
 
 fn development_head(repo: &Path) -> Result<(String, String, String), String> {
@@ -1636,48 +1873,191 @@ fn truncate_command_output(text: &str) -> String {
     }
 }
 
-fn build_development_executable(
-    repo: &Path,
-    data_dir: &Path,
-    target_exe: &Path,
-) -> Result<PathBuf, String> {
+fn development_target_directory(repo: &Path, data_dir: &Path, target_exe: &Path) -> PathBuf {
     let exe_name = format!("Nova{}", std::env::consts::EXE_SUFFIX);
-    let mut target_dir = cargo_target_directory(repo);
-    let mut built = target_dir.join("release").join(&exe_name);
+    let target_dir = cargo_target_directory(repo);
+    let built = target_dir.join("release").join(&exe_name);
     if same_file_location(&built, target_exe) {
-        target_dir = updates_dir(data_dir).join("development-target");
-        built = target_dir.join("release").join(&exe_name);
+        updates_dir(data_dir).join("development-target")
+    } else {
+        target_dir
     }
-    fs::create_dir_all(&target_dir)
-        .map_err(|error| format!("could not create Cargo target directory: {error}"))?;
+}
+
+fn emit_development(
+    sender: Option<&Sender<DevelopmentBuildEvent>>,
+    event: DevelopmentBuildEvent,
+) {
+    if let Some(sender) = sender {
+        let _ = sender.send(event);
+    }
+}
+
+fn append_captured_output(capture: &Mutex<String>, line: &str) {
+    const MAX_CAPTURE_BYTES: usize = 64 * 1024;
+    let mut buffer = capture
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !buffer.is_empty() {
+        buffer.push('\n');
+    }
+    buffer.push_str(line);
+    if buffer.len() > MAX_CAPTURE_BYTES {
+        let overflow = buffer.len() - MAX_CAPTURE_BYTES;
+        let mut cut = overflow;
+        while cut < buffer.len() && !buffer.is_char_boundary(cut) {
+            cut += 1;
+        }
+        buffer.drain(..cut);
+    }
+}
+
+fn spawn_development_reader<R: Read + Send + 'static>(
+    reader: R,
+    sender: Option<Sender<DevelopmentBuildEvent>>,
+    capture: Arc<Mutex<String>>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut buffer = Vec::new();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let line = String::from_utf8_lossy(&buffer);
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                continue;
+            }
+            let redacted = logging::redact_text(line);
+            append_captured_output(&capture, &redacted);
+            if let Some(sender) = &sender {
+                let mut display = redacted;
+                if display.chars().count() > 2000 {
+                    display = display.chars().take(2000).collect();
+                    display.push_str("...");
+                }
+                let _ = sender.send(DevelopmentBuildEvent::Log(display));
+            }
+        }
+    })
+}
+
+fn terminate_development_child(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let _ = hidden_command("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn run_cargo_step(
+    repo: &Path,
+    target_dir: &Path,
+    args: &[&str],
+    label: &str,
+    cancel: &AtomicBool,
+    sender: Option<&Sender<DevelopmentBuildEvent>>,
+) -> Result<(), DevelopmentUpdateError> {
     let cargo = cargo_executable();
-    let output = hidden_command(&cargo)
+    fs::create_dir_all(target_dir).map_err(|error| {
+        DevelopmentUpdateError::failed(format!(
+            "could not create Cargo target directory: {error}"
+        ))
+    })?;
+    emit_development(
+        sender,
+        DevelopmentBuildEvent::Log(format!("$ cargo {}", args.join(" "))),
+    );
+    let mut command = hidden_command(&cargo);
+    command
         .current_dir(repo)
-        .args(["build", "--locked", "--release"])
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .output()
-        .map_err(|error| format!("could not start Cargo ({cargo}): {error}"))?;
-    if !output.status.success() {
-        let combined = format!(
-            "{}{}{}",
-            String::from_utf8_lossy(&output.stderr),
-            if output.stderr.is_empty() || output.stdout.is_empty() {
-                ""
-            } else {
-                "\n"
-            },
-            String::from_utf8_lossy(&output.stdout)
-        );
-        return Err(format!(
-            "cargo build failed: {}",
-            truncate_command_output(&combined)
-        ));
+        .args(args)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
+        DevelopmentUpdateError::failed(format!("could not start Cargo ({cargo}): {error}"))
+    })?;
+    let capture = Arc::new(Mutex::new(String::new()));
+    let stdout_reader = child
+        .stdout
+        .take()
+        .map(|reader| spawn_development_reader(reader, sender.cloned(), Arc::clone(&capture)));
+    let stderr_reader = child
+        .stderr
+        .take()
+        .map(|reader| spawn_development_reader(reader, sender.cloned(), Arc::clone(&capture)));
+    let outcome: Option<std::io::Result<ExitStatus>> = loop {
+        if cancel.load(Ordering::SeqCst) {
+            terminate_development_child(&mut child);
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(Ok(status)),
+            Ok(None) => thread::sleep(Duration::from_millis(75)),
+            Err(error) => {
+                terminate_development_child(&mut child);
+                break Some(Err(error));
+            }
+        }
+    };
+    if outcome.is_none() {
+        return Err(DevelopmentUpdateError::Cancelled);
     }
+    if let Some(reader) = stdout_reader {
+        let _ = reader.join();
+    }
+    if let Some(reader) = stderr_reader {
+        let _ = reader.join();
+    }
+    let status = outcome
+        .expect("checked above")
+        .map_err(|error| DevelopmentUpdateError::failed(format!("could not monitor {label}: {error}")))?;
+    if status.success() {
+        return Ok(());
+    }
+    let captured = capture
+        .lock()
+        .map(|buffer| buffer.clone())
+        .unwrap_or_default();
+    Err(DevelopmentUpdateError::failed(format!(
+        "{label} failed: {}",
+        truncate_command_output(&captured)
+    )))
+}
+
+fn build_development_executable_streaming(
+    repo: &Path,
+    target_dir: &Path,
+    cancel: &AtomicBool,
+    sender: Option<&Sender<DevelopmentBuildEvent>>,
+) -> Result<PathBuf, DevelopmentUpdateError> {
+    let exe_name = format!("Nova{}", std::env::consts::EXE_SUFFIX);
+    let built = target_dir.join("release").join(&exe_name);
+    run_cargo_step(
+        repo,
+        target_dir,
+        &["build", "--locked", "--release"],
+        "cargo build",
+        cancel,
+        sender,
+    )?;
     if !built.is_file() {
-        return Err(format!(
+        return Err(DevelopmentUpdateError::failed(format!(
             "cargo build did not produce {}",
             built.display()
-        ));
+        )));
     }
     Ok(built)
 }
@@ -1732,23 +2112,110 @@ pub(crate) fn stage_development_build(
     Ok(state)
 }
 
-pub(crate) fn apply_development_update(
+pub(crate) fn stage_development_rollback(
+    data_dir: &Path,
+    target_exe: &Path,
+) -> Result<UpdateState, String> {
+    let backup = backup_path(data_dir, target_exe);
+    if !backup.is_file() {
+        return Err("No previous Nova executable is available to restore".to_owned());
+    }
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let version = format!("{}-rollback.{timestamp}", current_version());
+    let state = stage_development_build(data_dir, &backup, target_exe, &version)?;
+    logging::info("updater", "staged previous Nova executable for rollback");
+    Ok(state)
+}
+
+fn apply_development_update_streaming(
     data_dir: &Path,
     repo: &Path,
     target_exe: &Path,
-) -> Result<DevelopmentBuildResult, String> {
-    validate_development_repository(repo)?;
-    validate_clean_development_repository(repo)?;
-    let commits = check_development_commits(repo)?;
-    merge_development_upstream(repo)?;
-    let (full_hash, short_hash, timestamp) = development_head(repo)?;
+    options: &DevelopmentOptions,
+    sender: Option<&Sender<DevelopmentBuildEvent>>,
+    cancel: &AtomicBool,
+) -> Result<DevelopmentBuildResult, DevelopmentUpdateError> {
+    let total = 4u8 + u8::from(options.check) + u8::from(options.test);
+    let mut step = 0u8;
+    let mut stage = |label: String| {
+        step = step.saturating_add(1);
+        emit_development(
+            sender,
+            DevelopmentBuildEvent::Stage { step, total, label },
+        );
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return Err(DevelopmentUpdateError::Cancelled);
+    }
+    stage("Preparing Nova source repository".to_owned());
+    validate_development_repository(repo).map_err(DevelopmentUpdateError::Failed)?;
+    validate_clean_development_repository(repo).map_err(DevelopmentUpdateError::Failed)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(DevelopmentUpdateError::Cancelled);
+    }
+    let branch = options.branch.trim();
+    let commit = options.commit.trim();
+    if !commit.is_empty() {
+        stage(format!("Checking out commit or ref {commit}"));
+    } else if !branch.is_empty() {
+        stage(format!("Checking out and fast-forwarding branch {branch}"));
+    } else {
+        stage("Fast-forwarding current branch from upstream".to_owned());
+    }
+    let commits = sync_development_target(repo, options).map_err(DevelopmentUpdateError::Failed)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(DevelopmentUpdateError::Cancelled);
+    }
+    let (full_hash, short_hash, timestamp) =
+        development_head(repo).map_err(DevelopmentUpdateError::Failed)?;
     let manifest = fs::read_to_string(repo.join("Cargo.toml"))
-        .map_err(|error| format!("could not read Nova Cargo.toml: {error}"))?;
+        .map_err(|error| DevelopmentUpdateError::failed(format!("could not read Nova Cargo.toml: {error}")))?;
     let base_version = cargo_package_field(&manifest, "version")
         .unwrap_or_else(|| current_version().to_owned());
     let version = format!("{base_version}-dev.{timestamp}.{short_hash}");
-    let built = build_development_executable(repo, data_dir, target_exe)?;
-    stage_development_build(data_dir, &built, target_exe, &version)?;
+    let target_dir = development_target_directory(repo, data_dir, target_exe);
+    if options.check {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DevelopmentUpdateError::Cancelled);
+        }
+        stage("Running cargo check --locked".to_owned());
+        run_cargo_step(
+            repo,
+            &target_dir,
+            &["check", "--locked"],
+            "cargo check",
+            cancel,
+            sender,
+        )?;
+    }
+    if options.test {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DevelopmentUpdateError::Cancelled);
+        }
+        stage("Running cargo test --locked".to_owned());
+        run_cargo_step(
+            repo,
+            &target_dir,
+            &["test", "--locked"],
+            "cargo test",
+            cancel,
+            sender,
+        )?;
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err(DevelopmentUpdateError::Cancelled);
+    }
+    stage("Building release executable (cargo build --locked --release)".to_owned());
+    let built = build_development_executable_streaming(repo, &target_dir, cancel, sender)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(DevelopmentUpdateError::Cancelled);
+    }
+    stage("Staging development executable".to_owned());
+    stage_development_build(data_dir, &built, target_exe, &version)
+        .map_err(DevelopmentUpdateError::Failed)?;
     logging::info(
         "updater",
         &format!("staged development build {version} from commit {full_hash}"),
@@ -1758,6 +2225,34 @@ pub(crate) fn apply_development_update(
         version,
         commits,
     })
+}
+
+pub(crate) fn run_development_update(
+    data_dir: &Path,
+    repo: &Path,
+    target_exe: &Path,
+    options: &DevelopmentOptions,
+    cancel: Arc<AtomicBool>,
+    sender: Sender<DevelopmentBuildEvent>,
+) {
+    match apply_development_update_streaming(
+        data_dir,
+        repo,
+        target_exe,
+        options,
+        Some(&sender),
+        cancel.as_ref(),
+    ) {
+        Ok(build) => {
+            let _ = sender.send(DevelopmentBuildEvent::Finished(Ok(build)));
+        }
+        Err(DevelopmentUpdateError::Cancelled) => {
+            let _ = sender.send(DevelopmentBuildEvent::Cancelled);
+        }
+        Err(DevelopmentUpdateError::Failed(error)) => {
+            let _ = sender.send(DevelopmentBuildEvent::Finished(Err(error)));
+        }
+    }
 }
 
 pub(crate) fn parse_trusted_keys_file(path: &Path) -> Result<Vec<String>, String> {
@@ -2400,7 +2895,10 @@ mod tests {
         test_git(&seed, &["commit", "-m", "second change"]);
         test_git(&seed, &["push", "origin", "main"]);
 
-        let commits = check_development_commits(&clone).unwrap();
+        let check =
+            check_development_commits_with_options(&clone, &DevelopmentOptions::default())
+                .unwrap();
+        let commits = check.commits;
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].subject, "second change");
 
@@ -2410,8 +2908,164 @@ mod tests {
         validate_clean_development_repository(&clone).unwrap();
 
         merge_development_upstream(&clone).unwrap();
-        assert!(check_development_commits(&clone).unwrap().is_empty());
+        assert!(
+            check_development_commits_with_options(&clone, &DevelopmentOptions::default())
+                .unwrap()
+                .commits
+                .is_empty()
+        );
         assert_eq!(fs::read_to_string(clone.join("tracked.txt")).unwrap().trim(), "two");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn development_branch_and_commit_selection() {
+        let dir = temp_dir("dev-targets");
+        let origin = dir.join("origin.git");
+        let seed = dir.join("seed");
+        fs::create_dir_all(&origin).unwrap();
+        fs::create_dir_all(&seed).unwrap();
+        test_git(
+            &dir,
+            &["init", "--bare", "--initial-branch=main", origin.to_str().unwrap()],
+        );
+        test_git(&seed, &["init", "--initial-branch=main"]);
+        test_git(&seed, &["config", "user.name", "Nova Test"]);
+        test_git(&seed, &["config", "user.email", "nova-test@example.com"]);
+        fs::write(
+            seed.join("Cargo.toml"),
+            "[package]\nname = \"Nova\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        fs::write(seed.join("tracked.txt"), "one\n").unwrap();
+        test_git(&seed, &["add", "."]);
+        test_git(&seed, &["commit", "-m", "initial"]);
+        test_git(
+            &seed,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        test_git(&seed, &["push", "-u", "origin", "main"]);
+        let clone = dir.join("clone");
+        test_git(
+            &dir,
+            &["clone", origin.to_str().unwrap(), clone.to_str().unwrap()],
+        );
+        test_git(&clone, &["config", "user.name", "Nova Test"]);
+        test_git(&clone, &["config", "user.email", "nova-test@example.com"]);
+
+        test_git(&seed, &["switch", "-c", "feature"]);
+        fs::write(seed.join("tracked.txt"), "feature-one\n").unwrap();
+        test_git(&seed, &["add", "."]);
+        test_git(&seed, &["commit", "-m", "feature work"]);
+        test_git(&seed, &["push", "-u", "origin", "feature"]);
+        test_git(&seed, &["switch", "main"]);
+        fs::write(seed.join("tracked.txt"), "two\n").unwrap();
+        test_git(&seed, &["add", "."]);
+        test_git(&seed, &["commit", "-m", "second change"]);
+        test_git(&seed, &["push", "origin", "main"]);
+        let main_hash = String::from_utf8_lossy(&run_git(&seed, &["rev-parse", "main"]).unwrap())
+            .trim()
+            .to_owned();
+
+        let main_check =
+            check_development_commits_with_options(&clone, &DevelopmentOptions::default())
+                .unwrap();
+        assert_eq!(main_check.current_branch, "main");
+        assert!(main_check.branches.iter().any(|branch| branch == "main"));
+        assert_eq!(main_check.commits.len(), 1);
+        assert_eq!(main_check.commits[0].subject, "second change");
+
+        let feature_options = DevelopmentOptions {
+            branch: "feature".to_owned(),
+            ..Default::default()
+        };
+        let feature_check =
+            check_development_commits_with_options(&clone, &feature_options).unwrap();
+        assert_eq!(feature_check.target, "origin/feature");
+        assert_eq!(feature_check.commits.len(), 1);
+        assert_eq!(feature_check.commits[0].subject, "feature work");
+
+        let commits = sync_development_target(&clone, &feature_options).unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(current_development_branch(&clone), "feature");
+        assert_eq!(
+            fs::read_to_string(clone.join("tracked.txt")).unwrap().trim(),
+            "feature-one"
+        );
+
+        let commit_options = DevelopmentOptions {
+            commit: main_hash[..8].to_owned(),
+            ..Default::default()
+        };
+        let commits = sync_development_target(&clone, &commit_options).unwrap();
+        assert!(commits.is_empty());
+        let (full, _, _) = development_head(&clone).unwrap();
+        assert_eq!(full, main_hash);
+        assert!(current_development_branch(&clone).is_empty());
+        assert_eq!(
+            fs::read_to_string(clone.join("tracked.txt")).unwrap().trim(),
+            "two"
+        );
+
+        let invalid = DevelopmentOptions {
+            branch: "-unsafe".to_owned(),
+            ..Default::default()
+        };
+        assert!(check_development_commits_with_options(&clone, &invalid).is_err());
+        assert!(sync_development_target(&clone, &invalid).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn development_update_reports_cancellation() {
+        let dir = temp_dir("dev-cancel");
+        let repo = dir.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let data = dir.join("data");
+        let target = dir.join("Nova.exe");
+        fs::write(&target, b"binary").unwrap();
+        let cancel = Arc::new(AtomicBool::new(true));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        run_development_update(
+            &data,
+            &repo,
+            &target,
+            &DevelopmentOptions::default(),
+            cancel,
+            sender,
+        );
+        match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
+            DevelopmentBuildEvent::Cancelled => {}
+            other => panic!("expected cancellation event, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staged_development_rollback_restores_backup_executable() {
+        let dir = temp_dir("dev-rollback");
+        let install = dir.join("install");
+        fs::create_dir_all(&install).unwrap();
+        let target = install.join("Nova.exe");
+        fs::write(&target, b"current-binary").unwrap();
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        assert!(stage_development_rollback(&data, &target).is_err());
+        let backup = backup_path(&data, &target);
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::write(&backup, b"previous-binary").unwrap();
+        let state = stage_development_rollback(&data, &target).unwrap();
+        assert_eq!(state.phase, "staged");
+        assert_eq!(state.channel, UpdateChannel::Development);
+        assert!(parse_version(&state.version).is_some());
+        assert_eq!(fs::read(staged_path(&data)).unwrap(), b"previous-binary");
+        let plan = plan_startup(read_state(&data).as_ref(), &data, &target, &[]);
+        let RecoveryPlan::Apply(command) = plan else {
+            panic!("expected rollback staging apply, got {plan:?}");
+        };
+        apply_files(&data, &command).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"previous-binary");
+        assert_eq!(fs::read(&backup).unwrap(), b"current-binary");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -167,13 +167,23 @@ impl EditorApp {
         }
         let repository_path = PathBuf::from(repository.trim());
         let repository_label = repository_path.display().to_string();
+        let options = development_options(updates);
+        let branch_label = options.branch.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(updater::check_development_commits(&repository_path));
+            let _ = sender.send(updater::check_development_commits_with_options(
+                &repository_path,
+                &options,
+            ));
         });
         self.dev_commit_check_rx = Some(receiver);
-        self.release_status =
-            format!("Checking development commits in {repository_label}...");
+        self.release_status = if branch_label.is_empty() {
+            format!("Checking development commits in {repository_label}...")
+        } else {
+            format!(
+                "Checking development commits for branch {branch_label} in {repository_label}..."
+            )
+        };
         self.status = self.release_status.clone();
         self.announce("Checking development commits");
     }
@@ -214,20 +224,85 @@ impl EditorApp {
             }
         };
         let repository_path = PathBuf::from(repository.trim());
+        let options = development_options(updates);
+        let target_label = if !options.commit.trim().is_empty() {
+            format!("commit {}", options.commit.trim())
+        } else if !options.branch.trim().is_empty() {
+            format!("branch {}", options.branch.trim())
+        } else {
+            "current branch".to_owned()
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(updater::apply_development_update(
+            updater::run_development_update(
                 &data_dir,
                 &repository_path,
                 &target_exe,
-            ));
+                &options,
+                worker_cancel,
+                sender,
+            );
         });
+        self.dev_build_cancel = Some(cancel);
         self.dev_build_rx = Some(receiver);
-        self.release_status =
-            "Adding development commits and building Nova with cargo build --locked --release (this can take a few minutes)..."
-                .to_owned();
+        self.development_build_progress = None;
+        self.development_build_log.clear();
+        self.release_status = format!(
+            "Building development update from {target_label} (cargo build --locked --release)..."
+        );
         self.status = self.release_status.clone();
-        self.announce("Adding development commits and building Nova");
+        self.announce("Building development update");
+    }
+
+    pub(super) fn cancel_development_build(&mut self) {
+        let Some(cancel) = self.dev_build_cancel.as_ref() else {
+            return;
+        };
+        cancel.store(true, Ordering::SeqCst);
+        self.release_status = "Cancelling development build...".to_owned();
+        self.status = self.release_status.clone();
+        self.announce("Cancelling development build");
+    }
+
+    pub(super) fn has_previous_development_build(&self) -> bool {
+        let Ok(directory) = self.release_data_dir() else {
+            return false;
+        };
+        let Ok(target_exe) = env::current_exe() else {
+            return false;
+        };
+        updater::backup_path(&directory, &target_exe).is_file()
+    }
+
+    pub(super) fn restore_previous_development_build(&mut self) {
+        if self.update_task_running() {
+            self.release_status = "An update task is already running".to_owned();
+            self.status = self.release_status.clone();
+            return;
+        }
+        let result = (|| -> Result<updater::UpdateState, String> {
+            let data_dir = self.release_data_dir()?;
+            let target_exe = env::current_exe()
+                .map_err(|error| format!("Could not locate the Nova executable: {error}"))?;
+            updater::stage_development_rollback(&data_dir, &target_exe)
+        })();
+        match result {
+            Ok(_) => {
+                self.release_status =
+                    "Previous Nova executable is staged; use Restart to install update".to_owned();
+                self.status = self.release_status.clone();
+                self.announce(self.status.clone());
+                logging::info("updater", &self.release_status);
+            }
+            Err(error) => {
+                self.release_status = format!("Could not stage previous build: {error}");
+                self.status = self.release_status.clone();
+                self.announce(self.release_status.clone());
+                logging::warn("updater", &self.release_status);
+            }
+        }
     }
 
     pub(super) fn maybe_auto_check_updates(&mut self) {
@@ -316,16 +391,21 @@ impl EditorApp {
             if let Some(result) = result {
                 self.dev_commit_check_rx = None;
                 match result {
-                    Ok(commits) => {
-                        let count = commits.len();
-                        self.development_commits = commits;
+                    Ok(check) => {
+                        let count = check.commits.len();
+                        self.development_commits = check.commits;
+                        self.development_branches = check.branches;
+                        self.development_current_branch = check.current_branch;
                         self.release_status = if count == 0 {
-                            "Development mode: Nova source is up to date with remote commits"
-                                .to_owned()
+                            format!(
+                                "Development mode: no new commits relative to {}",
+                                check.target
+                            )
                         } else {
                             format!(
-                                "Development mode: {count} new commit{} available; click Add commits & build",
-                                if count == 1 { "" } else { "s" }
+                                "Development mode: {count} new commit{} from {}; click Add commits & build or select a commit",
+                                if count == 1 { "" } else { "s" },
+                                check.target
                             )
                         };
                         self.status = self.release_status.clone();
@@ -342,37 +422,81 @@ impl EditorApp {
                 }
             }
         }
+        let mut events = Vec::new();
         if let Some(receiver) = self.dev_build_rx.as_ref() {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Development build stopped unexpectedly".to_owned()))
+            loop {
+                match receiver.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        events.push(updater::DevelopmentBuildEvent::Finished(Err(
+                            "Development build stopped unexpectedly".to_owned(),
+                        )));
+                        break;
+                    }
                 }
-            };
-            if let Some(result) = result {
-                self.dev_build_rx = None;
-                match result {
-                    Ok(build) => {
-                        let added = build.commits.len();
-                        self.development_commits.clear();
-                        self.release_status = format!(
-                            "Development build {} from commit {} is staged ({} commit{} added); use Restart to install update",
-                            build.version,
-                            build.commit,
-                            added,
-                            if added == 1 { "" } else { "s" }
-                        );
-                        self.status = self.release_status.clone();
-                        self.announce(self.status.clone());
-                        logging::info("updater", &self.release_status);
+            }
+        }
+        for event in events {
+            if self.dev_build_rx.is_none() {
+                continue;
+            }
+            match event {
+                updater::DevelopmentBuildEvent::Stage { step, total, label } => {
+                    self.development_build_progress = Some((step, total, label.clone()));
+                    self.release_status =
+                        format!("Development build ({step}/{total}): {label}");
+                    self.status = self.release_status.clone();
+                }
+                updater::DevelopmentBuildEvent::Log(line) => {
+                    const MAX_DEVELOPMENT_LOG_LINES: usize = 500;
+                    if self.development_build_log.len() >= MAX_DEVELOPMENT_LOG_LINES {
+                        self.development_build_log.remove(0);
                     }
-                    Err(error) => {
-                        self.release_status = format!("Development update failed: {error}");
-                        self.status = self.release_status.clone();
-                        self.announce(self.release_status.clone());
-                        logging::warn("updater", &self.release_status);
+                    self.development_build_log.push(line);
+                }
+                updater::DevelopmentBuildEvent::Finished(result) => {
+                    self.dev_build_rx = None;
+                    self.dev_build_cancel = None;
+                    self.development_build_progress = None;
+                    match result {
+                        Ok(build) => {
+                            let added = build.commits.len();
+                            self.development_commits.clear();
+                            self.release_status = if added > 0 {
+                                format!(
+                                    "Development build {} from commit {} is staged ({} commit{} added); use Restart to install update",
+                                    build.version,
+                                    build.commit,
+                                    added,
+                                    if added == 1 { "" } else { "s" }
+                                )
+                            } else {
+                                format!(
+                                    "Development build {} from commit {} is staged; use Restart to install update",
+                                    build.version, build.commit
+                                )
+                            };
+                            self.status = self.release_status.clone();
+                            self.announce(self.status.clone());
+                            logging::info("updater", &self.release_status);
+                        }
+                        Err(error) => {
+                            self.release_status = format!("Development update failed: {error}");
+                            self.status = self.release_status.clone();
+                            self.announce(self.release_status.clone());
+                            logging::warn("updater", &self.release_status);
+                        }
                     }
+                }
+                updater::DevelopmentBuildEvent::Cancelled => {
+                    self.dev_build_rx = None;
+                    self.dev_build_cancel = None;
+                    self.development_build_progress = None;
+                    self.release_status = "Development build cancelled".to_owned();
+                    self.status = self.release_status.clone();
+                    self.announce(self.status.clone());
+                    logging::info("updater", "development build cancelled");
                 }
             }
         }
@@ -479,5 +603,14 @@ impl EditorApp {
                 logging::warn("shell", &format!("unregistration failed: {error}"));
             }
         }
+    }
+}
+
+fn development_options(updates: &settings::UpdateConfig) -> updater::DevelopmentOptions {
+    updater::DevelopmentOptions {
+        branch: updates.development_branch.trim().to_owned(),
+        commit: updates.development_commit.trim().to_owned(),
+        check: updates.development_check,
+        test: updates.development_test,
     }
 }

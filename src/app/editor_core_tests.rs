@@ -1616,18 +1616,63 @@ fn settings_development_mode_shows_commit_controls() {
         author: "Nova Dev".to_owned(),
         date: "2026-12-21T00:00:00Z".to_owned(),
     }];
+    editor.development_branches = vec!["main".to_owned(), "feature".to_owned()];
+    editor.development_current_branch = "main".to_owned();
+    editor.development_build_progress =
+        Some((2, 4, "Building release executable".to_owned()));
+    editor.development_build_log = vec![
+        "$ cargo build --locked --release".to_owned(),
+        "Compiling nova v1.0.0-rc.4".to_owned(),
+    ];
     let ctx = egui::Context::default();
     let raw = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1100.0))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 2200.0))),
         ..Default::default()
     };
     let mut output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
     output.textures_delta.clear();
-    output = ctx.run_ui(raw, |ui| editor.show_settings(ui.ctx()));
+    output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
     output.textures_delta.clear();
     let texts = painted_texts(&output);
     assert!(texts.iter().any(|text| text == "Check commits"));
     assert!(texts.iter().any(|text| text == "Add commits & build"));
+    assert!(texts.iter().any(|text| text == "Cancel build"));
+    assert!(texts.iter().any(|text| text == "Restore previous build"));
+    assert!(texts.iter().any(|text| text == "Specific commit"));
+    assert!(texts.iter().any(|text| text == "Branch"));
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "Run cargo check before building")
+    );
+    assert!(texts.iter().any(|text| text == "Run cargo test before staging"));
+    let scroll_input = egui::RawInput {
+        events: vec![
+            egui::Event::PointerMoved(Pos2::new(500.0, 400.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -1500.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        ..raw.clone()
+    };
+    let mut output = ctx.run_ui(scroll_input, |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    let mut output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    let mut output = ctx.run_ui(raw, |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    let texts = painted_texts(&output);
+    assert!(texts.iter().any(|text| text == "Build log"));
+    assert!(texts.iter().any(|text| text.contains("Building release executable")));
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "$ cargo build --locked --release")
+    );
     assert!(texts.iter().any(|text| text.contains("Add development mode")));
     fs::remove_dir_all(&directory).unwrap();
 }

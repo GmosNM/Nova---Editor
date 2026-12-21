@@ -2619,7 +2619,7 @@ impl EditorApp {
                     if section(11, &section_labels[11], "accessibility focus keyboard motion animation scale zoom language locale rtl high contrast color blind diagnostics palette reduced motion") {
                         self.show_settings_accessibility(ui);
                     }
-                    if section(12, &section_labels[12], "diagnostics logs logging rotation crash dump upload bundle export update channel stable beta development dev commits source repository build cargo git manifest signature rollback restart shell association open with") {
+                    if section(12, &section_labels[12], "diagnostics logs logging rotation crash dump upload bundle export update channel stable beta development dev commits source repository build cargo git branch commit cancel progress log check test restore rollback manifest signature restart shell association open with") {
                         self.show_settings_release(ui);
                     }
                                 });
@@ -2926,7 +2926,7 @@ impl EditorApp {
         if development_channel {
             ui.label(
                 RichText::new(
-                    "Development mode checks commits in your local Nova source checkout, adds them with a fast-forward merge, builds the x64 executable with Cargo, and stages it for installation on restart. Requires Git and Cargo; no release artifact is downloaded.",
+                    "Development mode checks commits in your local Nova source checkout, optionally checks out a branch or specific commit, builds the x64 executable with Cargo, and stages it for installation on restart. Requires Git and Cargo; no release artifact is downloaded.",
                 )
                 .small()
                 .color(self.palette.muted),
@@ -2947,9 +2947,81 @@ impl EditorApp {
                     .desired_width(420.0),
                 );
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Branch");
+                let branch_hint = if self.development_current_branch.is_empty() {
+                    "Blank = current branch".to_owned()
+                } else {
+                    format!("Blank = current branch ({})", self.development_current_branch)
+                };
+                ui.add(
+                    egui::TextEdit::singleline(
+                        &mut self.settings_draft.updates.development_branch,
+                    )
+                    .hint_text(branch_hint)
+                    .desired_width(200.0),
+                );
+                if !self.development_branches.is_empty() {
+                    let selected_branch = self
+                        .settings_draft
+                        .updates
+                        .development_branch
+                        .trim()
+                        .to_owned();
+                    egui::ComboBox::from_id_salt("development-branch-picker")
+                        .selected_text(if selected_branch.is_empty() {
+                            "Current branch".to_owned()
+                        } else {
+                            selected_branch
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.settings_draft.updates.development_branch,
+                                String::new(),
+                                "Current branch",
+                            );
+                            for branch in &self.development_branches {
+                                ui.selectable_value(
+                                    &mut self.settings_draft.updates.development_branch,
+                                    branch.clone(),
+                                    branch,
+                                );
+                            }
+                        });
+                }
+                if !self.development_current_branch.is_empty() {
+                    ui.label(
+                        RichText::new(format!(
+                            "Current: {}",
+                            self.development_current_branch
+                        ))
+                        .small()
+                        .color(self.palette.muted),
+                    );
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Specific commit");
+                ui.add(
+                    egui::TextEdit::singleline(
+                        &mut self.settings_draft.updates.development_commit,
+                    )
+                    .hint_text("Blank = branch head; click a commit below or type a hash/ref")
+                    .desired_width(360.0),
+                );
+                if !self.settings_draft.updates.development_commit.trim().is_empty()
+                    && topbar_action_button(ui, "Clear commit", false, &self.palette).clicked()
+                {
+                    self.settings_draft.updates.development_commit.clear();
+                }
+            });
+            let running = self.dev_build_rx.is_some();
             let busy = self.update_task_running();
+            let previous_available = self.has_previous_development_build();
             let mut check_commits = false;
             let mut add_commits = false;
+            let mut cancel_build = false;
+            let mut restore_previous = false;
             let mut restart = false;
             ui.horizontal_wrapped(|ui| {
                 if topbar_action_button(ui, "Check commits", false, &self.palette).clicked()
@@ -2968,6 +3040,11 @@ impl EditorApp {
                 {
                     add_commits = true;
                 }
+                if topbar_action_button(ui, "Cancel build", running, &self.palette).clicked()
+                    && running
+                {
+                    cancel_build = true;
+                }
                 if topbar_action_button(
                     ui,
                     &crate::i18n::t("settings.restart_update"),
@@ -2978,6 +3055,28 @@ impl EditorApp {
                 {
                     restart = true;
                 }
+                if topbar_action_button(
+                    ui,
+                    "Restore previous build",
+                    previous_available && !busy,
+                    &self.palette,
+                )
+                .clicked()
+                    && previous_available
+                    && !busy
+                {
+                    restore_previous = true;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(
+                    &mut self.settings_draft.updates.development_check,
+                    "Run cargo check before building",
+                );
+                ui.checkbox(
+                    &mut self.settings_draft.updates.development_test,
+                    "Run cargo test before staging",
+                );
             });
             if check_commits {
                 let updates = self.settings_draft.updates.clone();
@@ -2987,6 +3086,12 @@ impl EditorApp {
                 let updates = self.settings_draft.updates.clone();
                 self.start_development_update_with(&updates);
             }
+            if cancel_build {
+                self.cancel_development_build();
+            }
+            if restore_previous {
+                self.restore_previous_development_build();
+            }
             if restart {
                 self.restart_to_install_update(ui.ctx());
             }
@@ -2994,7 +3099,49 @@ impl EditorApp {
                 &mut self.settings_draft.updates.auto_check,
                 "Check for commits automatically (startup and periodically)",
             );
+            if let Some((step, total, label)) = self.development_build_progress.as_ref() {
+                ui.label(RichText::new(format!("{label} ({step}/{total})")).strong());
+                let progress = if *total == 0 {
+                    0.0
+                } else {
+                    (*step as f32 / *total as f32).clamp(0.0, 1.0)
+                };
+                ui.add(egui::ProgressBar::new(progress).desired_width(420.0));
+            } else if running {
+                ui.label(
+                    RichText::new("Starting development build...")
+                        .small()
+                        .color(self.palette.muted),
+                );
+            }
+            if !self.development_build_log.is_empty() {
+                let mut clear_log = false;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Build log").strong());
+                    if topbar_action_button(ui, "Clear log", false, &self.palette).clicked() {
+                        clear_log = true;
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("development-build-log")
+                    .max_height(220.0)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &self.development_build_log {
+                            ui.label(
+                                RichText::new(line)
+                                    .monospace()
+                                    .small()
+                                    .color(self.palette.text),
+                            );
+                        }
+                    });
+                if clear_log {
+                    self.development_build_log.clear();
+                }
+            }
             if !self.development_commits.is_empty() {
+                let mut selected_commit: Option<String> = None;
                 ui.label(
                     RichText::new(format!(
                         "New commits ({}):",
@@ -3002,22 +3149,43 @@ impl EditorApp {
                     ))
                     .strong(),
                 );
+                ui.label(
+                    RichText::new("Click a commit to target it, or leave Specific commit blank to build the branch head.")
+                        .small()
+                        .color(self.palette.muted),
+                );
                 egui::ScrollArea::vertical()
                     .id_salt("development-commits")
                     .max_height(150.0)
                     .show(ui, |ui| {
+                        let selected = self
+                            .settings_draft
+                            .updates
+                            .development_commit
+                            .trim()
+                            .to_owned();
                         for commit in &self.development_commits {
-                            ui.label(
+                            let is_selected = !selected.is_empty()
+                                && (selected.eq_ignore_ascii_case(&commit.hash)
+                                    || selected.eq_ignore_ascii_case(&commit.short_hash));
+                            let response = ui.selectable_label(
+                                is_selected,
                                 RichText::new(format!(
                                     "{} {} - {}",
                                     commit.short_hash, commit.subject, commit.author
                                 ))
                                 .small()
                                 .color(self.palette.text),
-                            )
-                            .on_hover_text(format!("{}\n{}", commit.hash, commit.date));
+                            );
+                            if response.clicked() {
+                                selected_commit = Some(commit.hash.clone());
+                            }
+                            response.on_hover_text(format!("{}\n{}", commit.hash, commit.date));
                         }
                     });
+                if let Some(hash) = selected_commit {
+                    self.settings_draft.updates.development_commit = hash;
+                }
             }
         } else {
             ui.label(

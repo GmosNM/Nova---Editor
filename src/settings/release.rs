@@ -31,6 +31,10 @@ pub struct UpdateConfig {
     pub auto_check: bool,
     pub last_checked_unix: u64,
     pub development_repository: String,
+    pub development_branch: String,
+    pub development_commit: String,
+    pub development_check: bool,
+    pub development_test: bool,
 }
 
 impl Default for UpdateConfig {
@@ -42,6 +46,10 @@ impl Default for UpdateConfig {
             auto_check: true,
             last_checked_unix: 0,
             development_repository: String::new(),
+            development_branch: String::new(),
+            development_commit: String::new(),
+            development_check: false,
+            development_test: false,
         }
     }
 }

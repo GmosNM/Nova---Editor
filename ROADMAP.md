@@ -527,6 +527,12 @@ Do not start new feature scope until the external items in
 
 **Goal:** make the released editor dependable and make local iteration fast.
 
+**Status:** the development-mode polish items below are implemented on `main`
+with automated coverage: branch/commit target selection, streaming build
+progress/logs with cancellation, optional `cargo check`/`cargo test`, and
+one-click previous-executable restore through the existing health-check/
+rollback backup. Remaining 1.0.x work is stabilization fixes and soak triage.
+
 - Development channel upgrades: choose a branch or specific commits, cancel a
   running Cargo build, show build progress/logs, and optionally run
   `cargo check`/tests before staging.

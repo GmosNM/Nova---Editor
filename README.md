@@ -59,8 +59,9 @@ The release workflow builds signed Windows artifacts:
   Settings > Updates for operators who prefer a private update endpoint.
 - Development mode: select the `development` channel under Settings >
   Diagnostics & updates to check commits from a local Nova source checkout,
-  fast-forward them, build the executable with Cargo, and stage it for
-  installation on restart.
+  target a branch or specific commit, stream Cargo build progress/logs, cancel
+  a running build, optionally run `cargo check`/tests, and restore the previous
+  executable for one-click rollback alongside staged restart/health checks.
 
 Build the artifacts locally with `scripts/build-setup.ps1`,
 `scripts/build-portable.ps1`, `scripts/build-installer.ps1` (requires WiX
