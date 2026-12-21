@@ -707,6 +707,7 @@ fn idle_cpu_and_memory_leak_benchmark() {
     config.onboarding_complete = true;
     config.format_on_save = false;
     config.backup_history = false;
+    config.updates.auto_check = false;
     let mut editor = EditorApp::new_with_config(
         None,
         String::new(),
@@ -758,7 +759,7 @@ fn idle_cpu_and_memory_leak_benchmark() {
     while wall_started.elapsed() < idle_window && frames < 2_000 {
         let elapsed = wall_started.elapsed();
         let started = Instant::now();
-        let output = run_frame(&mut editor, elapsed.as_secs_f64(), Vec::new());
+        let output = run_frame(&mut editor, clock + elapsed.as_secs_f64(), Vec::new());
         frame_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         frames += 1;
         let delay = output
@@ -782,6 +783,7 @@ fn idle_cpu_and_memory_leak_benchmark() {
         }
     }
     let idle_wall = wall_started.elapsed();
+    clock += idle_wall.as_secs_f64();
     let idle_cpu = process_cpu_seconds() - cpu_before;
     let cpu_percent = if idle_wall.as_secs_f64() > 0.0 {
         idle_cpu / idle_wall.as_secs_f64() * 100.0

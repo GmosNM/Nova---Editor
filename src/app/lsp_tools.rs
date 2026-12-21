@@ -865,9 +865,9 @@ impl EditorApp {
         egui::Window::new("Language status")
             .open(&mut visible)
             .collapsible(false)
-            .default_size([640.0, 520.0])
+            .default_size([680.0, 620.0])
             .show(ctx, |ui| {
-                ui.set_width(600.0);
+                ui.set_width(640.0);
                 ui.horizontal(|ui| {
                     ui.heading("Language status");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -894,7 +894,7 @@ impl EditorApp {
                 ui.label(RichText::new(profile_line).color(palette.muted));
                 egui::ScrollArea::vertical()
                     .id_salt("language-status-body")
-                    .max_height(430.0)
+                    .max_height(530.0)
                     .show(ui, |ui| {
                         ui.separator();
                         ui.strong("Status");
