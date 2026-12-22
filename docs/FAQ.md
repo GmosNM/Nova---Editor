@@ -117,6 +117,14 @@ For local development, use `Nova extension keygen` and `Nova extension sign`
 and trust the key, or install from the Developer flow with the unsigned policy
 explicitly enabled. See [EXTENSION_API.md](EXTENSION_API.md).
 
+## Do I need to install Node.js?
+
+Not for release builds. Portable ZIPs and MSI installers include
+`node\node.exe`; standalone packages and `NovaSetup.exe` embed a compressed
+Node.js runtime and extract it on first use under the Nova data folder. Source
+builds need Node.js on `PATH`, set via `NOVA_NODE`, or a locally built package
+with `-NodePath <node.exe>`.
+
 ## Why do theme or icon-theme ids have a prefix?
 
 Extension themes and icon themes are qualified as

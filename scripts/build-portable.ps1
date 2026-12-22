@@ -8,6 +8,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "node-bundle.ps1")
 
 function Read-CargoVersion {
     param([string]$ManifestPath)
@@ -45,17 +46,7 @@ if (-not (Test-Path -LiteralPath $readme -PathType Leaf)) {
     throw "Portable README not found: $readme"
 }
 
-$nodeExe = $null
-if (-not [string]::IsNullOrWhiteSpace($NodePath)) {
-    $resolvedNode = (Resolve-Path -LiteralPath $NodePath).Path
-    if (Test-Path -LiteralPath $resolvedNode -PathType Container) {
-        $resolvedNode = Join-Path $resolvedNode "node.exe"
-    }
-    if (-not (Test-Path -LiteralPath $resolvedNode -PathType Leaf)) {
-        throw "Node executable not found: $resolvedNode"
-    }
-    $nodeExe = $resolvedNode
-}
+$nodeExe = Resolve-NovaNodeExecutable -NodePath $NodePath
 
 $stageName = "Nova-$Version-x64-portable"
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("nova-portable-" + [guid]::NewGuid().ToString("N"))
@@ -67,11 +58,9 @@ try {
     New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stageRoot "Nova.exe")
     Copy-Item -LiteralPath $readme -Destination (Join-Path $stageRoot "README.txt")
-    if ($nodeExe) {
-        $nodeDir = Join-Path $stageRoot "node"
-        New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
-        Copy-Item -LiteralPath $nodeExe -Destination (Join-Path $nodeDir "node.exe")
-    }
+    $nodeDir = Join-Path $stageRoot "node"
+    New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
+    Copy-Item -LiteralPath $nodeExe -Destination (Join-Path $nodeDir "node.exe")
     $marker = "Nova portable build $Version`r`nRemove this file to use the standard per-user data directory.`r`n"
     [System.IO.File]::WriteAllText(
         (Join-Path $stageRoot "Nova.portable"),
@@ -91,12 +80,10 @@ try {
         Remove-Item -LiteralPath $standalonePath -Force
     }
     Copy-Item -LiteralPath $exe -Destination $standalonePath
+    $payload = Add-NovaNodePayload -ExePath $standalonePath -NodeExePath $nodeExe
 
-    Write-Host "Built $zipPath"
-    Write-Host "Built $standalonePath"
-    if (-not $nodeExe) {
-        Write-Host "No Node.js runtime bundled; pass -NodePath <node.exe> to include node\node.exe (standalone exe always uses system Node.js or NOVA_NODE)."
-    }
+    Write-Host "Built $zipPath (bundled Node.js: $nodeExe)"
+    Write-Host "Built $standalonePath (embedded Node.js: $($payload.OriginalBytes) bytes, $($payload.CompressedBytes) compressed)"
 } finally {
     if (Test-Path -LiteralPath $stage) {
         Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue

@@ -11,6 +11,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "node-bundle.ps1")
 
 function Read-CargoVersion {
     param([string]$ManifestPath)
@@ -60,18 +61,8 @@ if (-not (Test-Path -LiteralPath $WixPath -PathType Leaf)) {
     throw "WiX CLI not found: $WixPath"
 }
 
-$nodeExe = $null
-if (-not [string]::IsNullOrWhiteSpace($NodePath)) {
-    $resolvedNode = (Resolve-Path -LiteralPath $NodePath).Path
-    if (Test-Path -LiteralPath $resolvedNode -PathType Container) {
-        $resolvedNode = Join-Path $resolvedNode "node.exe"
-    }
-    if (-not (Test-Path -LiteralPath $resolvedNode -PathType Leaf)) {
-        throw "Node executable not found: $resolvedNode"
-    }
-    $nodeExe = $resolvedNode
-}
-$bundledNode = if ($nodeExe) { "1" } else { "0" }
+$nodeExe = Resolve-NovaNodeExecutable -NodePath $NodePath
+$bundledNode = "1"
 
 $scopes = switch ($Scope) {
     "perUser" { @("perUser") }
@@ -96,9 +87,7 @@ foreach ($currentScope in $scopes) {
         "-d", "RegRoot=$regRoot",
         "-d", "BundledNode=$bundledNode"
     )
-    if ($nodeExe) {
-        $wixArgs += @("-d", "NodeExe=$nodeExe")
-    }
+    $wixArgs += @("-d", "NodeExe=$nodeExe")
     $wixArgs += @("-o", $output)
     & $WixPath @wixArgs
     if ($LASTEXITCODE -ne 0) {
@@ -111,6 +100,4 @@ foreach ($currentScope in $scopes) {
 }
 
 $artifacts | ForEach-Object { Write-Host "Built $_" }
-if (-not $nodeExe) {
-    Write-Host "No Node.js runtime bundled; pass -NodePath <node.exe> to install node\node.exe with Nova."
-}
+Write-Host "Bundled Node.js runtime: $nodeExe"

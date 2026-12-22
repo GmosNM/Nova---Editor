@@ -19,13 +19,18 @@ per-user location.
 
 Node.js extension runtime
 -------------------------
-JavaScript extensions need Node.js. Nova checks, in order: `NOVA_NODE`,
-bundled Node.js next to `Nova.exe` (`node\node.exe`,
-`resources\node\node.exe`, or `runtime\node\node.exe`), `node` on `PATH`, and
-standard Windows Node.js install locations. Portable ZIP builds pass
-`-NodePath <node.exe>` to `scripts\build-portable.ps1` to bundle
-`node\node.exe`. Native modules load from the extension's `node_modules`
-folder when built against the bundled Node.js ABI.
+JavaScript extensions and first-party tools need Node.js. Nova checks, in
+order: `NOVA_NODE`, bundled Node.js next to `Nova.exe` (`node\node.exe`,
+`resources\node\node.exe`, or `runtime\node\node.exe`), an embedded Node.js
+runtime in release executables (extracted on first use under
+`<data folder>\runtime\node\<digest>\`), `node` on `PATH`, and standard
+Windows Node.js install locations. Portable ZIP builds include
+`node\node.exe`; the standalone package and `NovaSetup.exe` carry a compressed
+Node.js payload, and the installed `Nova.exe` keeps that payload so updates use
+the matching runtime without a stale adjacent copy. Native modules load from
+the extension's `node_modules` folder when built against the bundled Node.js
+ABI. Release packaging scripts resolve Node.js automatically and accept
+`-NodePath <node.exe>` to select a specific runtime.
 
 Command line
 ------------

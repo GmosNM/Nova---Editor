@@ -342,8 +342,8 @@ entry points run in a separate Node.js extension host through `@nova/api`.
 Signatures use Ed25519; untrusted signers, unsigned packages (unless explicitly
 allowed), and tampered packages are rejected by policy. Privileged
 capabilities require a trusted workspace. JavaScript extensions require
-Node.js (bundled `node\node.exe`, `NOVA_NODE`, `PATH`, or standard Windows
-installs) and can contribute commands, language features, webviews, tree views,
+Node.js (bundled `node\node.exe`, embedded in standalone/installer builds and
+extracted on first use, `NOVA_NODE`, `PATH`, or standard Windows installs) and can contribute commands, language features, webviews, tree views,
 output channels, status bar items, terminals, dynamic tasks, and debug
 configuration providers. API v2 adds categories/dependencies, debug
 adapter/task-provider contributions, and validated/evaluated menu/keybinding

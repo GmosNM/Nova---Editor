@@ -56,6 +56,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - name: Resolve release metadata
         id: meta
         shell: pwsh
@@ -177,18 +181,22 @@ jobs:
       - name: Build portable ZIP and standalone update package
         shell: pwsh
         run: |
+          $nodePath = (Get-Command node).Source
           ./scripts/build-portable.ps1 `
             -ExePath target/release/Nova.exe `
             -Version "${{ steps.meta.outputs.version }}" `
-            -OutputDir dist
+            -OutputDir dist `
+            -NodePath $nodePath
 
       - name: Build custom installer/uninstaller
         shell: pwsh
         run: |
+          $nodePath = (Get-Command node).Source
           ./scripts/build-setup.ps1 `
             -ExePath target/release/Nova.exe `
             -Version "${{ steps.meta.outputs.version }}" `
-            -OutputDir dist
+            -OutputDir dist `
+            -NodePath $nodePath
 
       - name: Install WiX Toolset
         shell: pwsh
@@ -201,15 +209,20 @@ jobs:
       - name: Build MSI installers
         shell: pwsh
         run: |
+          $nodePath = (Get-Command node).Source
           ./scripts/build-installer.ps1 `
             -ExePath target/release/Nova.exe `
             -Version "${{ steps.meta.outputs.version }}" `
             -OutputDir dist `
-            -Scope both
+            -Scope both `
+            -NodePath $nodePath
 
-      - name: Sign MSI installers
+      - name: Sign packaged executables and MSI installers
         shell: pwsh
-        run: ./scripts/sign-release.ps1 -Path "dist\Nova-*.msi" -Require
+        run: |
+          ./scripts/sign-release.ps1 `
+            -Path "dist\Nova-${{ steps.meta.outputs.version }}-x64.exe", "dist\NovaSetup.exe", "dist\Nova-*.msi" `
+            -Require
 
       - name: Verify executable signatures
         shell: pwsh

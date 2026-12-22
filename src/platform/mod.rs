@@ -6,6 +6,7 @@ pub(crate) mod feedback;
 pub(crate) mod fs;
 pub(crate) mod instance;
 pub(crate) mod logging;
+pub(crate) mod node_bundle;
 pub(crate) mod paths;
 pub(crate) mod setup;
 pub(crate) mod shell;

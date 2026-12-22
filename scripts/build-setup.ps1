@@ -2,11 +2,13 @@
 param(
     [string]$Version = "",
     [string]$ExePath = "",
-    [string]$OutputDir = ""
+    [string]$OutputDir = "",
+    [string]$NodePath = ""
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "node-bundle.ps1")
 
 function Read-CargoVersion {
     param([string]$ManifestPath)
@@ -44,11 +46,10 @@ if (Test-Path -LiteralPath $setupPath) {
     Remove-Item -LiteralPath $setupPath -Force
 }
 Copy-Item -LiteralPath $exe -Destination $setupPath
-
-$sourceHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
-$setupHash = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash
-if ($sourceHash -ne $setupHash) {
-    throw "NovaSetup.exe does not match the source executable"
+$nodeExe = Resolve-NovaNodeExecutable -NodePath $NodePath
+$payload = Add-NovaNodePayload -ExePath $setupPath -NodeExePath $nodeExe
+if ((Get-Item -LiteralPath $setupPath).Length -le (Get-Item -LiteralPath $exe).Length) {
+    throw "NovaSetup.exe does not contain the bundled Node.js payload"
 }
 
-Write-Host "Built $setupPath ($Version)"
+Write-Host "Built $setupPath ($Version; embedded Node.js: $($payload.OriginalBytes) bytes, $($payload.CompressedBytes) compressed)"

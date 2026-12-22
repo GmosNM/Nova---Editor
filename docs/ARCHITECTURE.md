@@ -183,7 +183,9 @@ See [MIGRATIONS.md](MIGRATIONS.md). Current versions:
   dialogs, workspace/editor APIs, decorations, file watchers, diagnostics,
   language providers, webview panels/view providers, tree providers, output
   channels, terminals, dynamic task providers, and debug configuration
-  providers). Bundled Node.js (`node\node.exe`), `NODE_PATH`, and
+  providers). Bundled Node.js (`node\node.exe`), an embedded compressed payload
+  in standalone/installer executables extracted under the data directory,
+  `NODE_PATH`, and
   `--allow-addons` support native extension modules; WSL/SSH metadata and
   `nova-remote://` URI mapping run over the local host rather than a remote
   agent. Extension manifests and `when` clauses are evaluated against live

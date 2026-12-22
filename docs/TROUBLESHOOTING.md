@@ -183,15 +183,16 @@ For tasks after trust:
   trusted workspace.
 - **JavaScript extension does not start:** install Node.js LTS and make sure
   `node` is on `PATH`, set `NOVA_NODE` to the Node executable, or use a
-  portable/MSI build with bundled `node\node.exe` (Nova also checks
-  `resources\node\node.exe`, `runtime\node\node.exe`, and standard Windows
-  install locations). Check the extension log for "Node.js was not found" or
-  activation errors. Entry points must exist inside the package; ES module
-  entry points need Node.js 22.15+. Import the API with `require('@nova/api')`
-  or `import '@nova/api'`. Native modules (`*.node`) load from the extension's
-  `node_modules` via `NODE_PATH`/`--allow-addons` when built for the active
-  Node.js ABI. The Node.js host is separate from the WASM sandbox and is
-  intended for trusted extensions; see
+  release build (portable ZIP includes `node\node.exe`; standalone and
+  `NovaSetup.exe` contain an embedded Node.js runtime extracted on first use;
+  Nova also checks `resources\node\node.exe`, `runtime\node\node.exe`, and
+  standard Windows install locations). Check the extension log for "Node.js
+  was not found" or extraction errors. Entry points must exist inside the
+  package; ES module entry points need Node.js 22.15+. Import the API with
+  `require('@nova/api')` or `import '@nova/api'`. Native modules (`*.node`)
+  load from the extension's `node_modules` via `NODE_PATH`/`--allow-addons`
+  when built for the active Node.js ABI. The Node.js host is separate from the
+  WASM sandbox and is intended for trusted extensions; see
   [EXTENSION_API.md](EXTENSION_API.md#javascript-extension-host-novaapi).
 - **Webview, tree, task, or debug extension UI missing:** confirm the
   extension activated, the workspace is trusted for `process`-backed actions,

@@ -1572,6 +1572,52 @@ mod tests {
     }
 
     #[test]
+    fn fresh_profile_enables_bundled_language_extensions_offline() {
+        let root = temp_root("fresh_bundled_languages");
+        let manager = ExtensionManager::new_with_bundled(root.join("registry"));
+        let expected = [
+            "nova.markdown-preview",
+            "nova.rust",
+            "nova.python",
+            "nova.web",
+            "nova.systems",
+            "nova.scripting",
+        ];
+        for id in expected {
+            let installed = manager
+                .registry()
+                .get(id)
+                .unwrap_or_else(|| panic!("bundled extension {id} was not seeded"));
+            assert!(installed.enabled, "bundled extension {id} should start enabled");
+        }
+        assert_eq!(manager.registry().installed().count(), expected.len());
+
+        let manifests = manager.enabled_manifests();
+        let languages = language_contributions(&manifests);
+        for language in [
+            "rust", "python", "javascript", "typescript", "markdown", "c", "go", "bash", "yaml",
+        ] {
+            assert!(
+                languages.iter().any(|(_, contribution)| contribution.id == language),
+                "missing bundled language contribution `{language}`"
+            );
+        }
+        let grammars = manager.loaded_grammars(true);
+        for path in ["src/main.rs", "app.py", "web/index.ts", "cmd/main.go", "notes.md"] {
+            assert!(
+                extension_grammar_for_path(&grammars, Path::new(path)).is_some(),
+                "missing bundled grammar for {path}"
+            );
+        }
+
+        drop(manager);
+        let restarted = ExtensionManager::new_with_bundled(root.join("registry"));
+        assert_eq!(restarted.registry().installed().count(), expected.len());
+        assert!(restarted.enabled_manifests().len() >= expected.len());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn extension_theme_and_icon_ids_are_qualified_but_legacy_ids_resolve() {
         let manifest: ExtensionManifest = serde_json::from_value(serde_json::json!({
             "name": "themed",

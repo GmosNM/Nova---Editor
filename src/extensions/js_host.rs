@@ -347,6 +347,16 @@ pub fn find_node_executable() -> Result<PathBuf, String> {
             return Ok(candidate);
         }
     }
+    let mut embedded_error = None;
+    if let Ok(exe) = std::env::current_exe()
+        && let Ok(data_dir) = crate::platform::paths::data_dir()
+    {
+        match crate::platform::node_bundle::extract_embedded_node(&exe, &data_dir) {
+            Ok(Some(path)) => return Ok(path),
+            Ok(None) => {}
+            Err(error) => embedded_error = Some(error),
+        }
+    }
     for name in node_command_names() {
         if let Some(found) = find_node_on_path(name) {
             return Ok(found);
@@ -359,6 +369,11 @@ pub fn find_node_executable() -> Result<PathBuf, String> {
                 return Ok(candidate);
             }
         }
+    }
+    if let Some(error) = embedded_error {
+        return Err(format!(
+            "Node.js was not found and the bundled Node.js runtime could not be extracted: {error}"
+        ));
     }
     Err("Node.js was not found. Bundle Node.js next to Nova (`node/node.exe` or `resources/node/node.exe`), install Node.js LTS and make sure `node` is on PATH, or set NOVA_NODE to the Node executable.".to_string())
 }

@@ -8,6 +8,31 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
+## Unreleased
+
+### Zero-setup Node.js runtime packaging
+
+- Release packaging scripts (`build-portable.ps1`, `build-setup.ps1`,
+  `build-installer.ps1`) now resolve Node.js automatically (`NOVA_NODE` or
+  `node` on `PATH`), with `-NodePath <node.exe>` for explicit overrides.
+- Portable ZIPs and MSI installers include `node\node.exe`; the standalone
+  update package and `NovaSetup.exe` carry a compressed, SHA-256-verified
+  Node.js payload. Standalone/installed executables extract it on first use to
+  `<data dir>\runtime\node\<digest>\node.exe`, replacing stale per-version
+  runtime directories.
+- Installed custom-setup `Nova.exe` keeps the embedded payload so later
+  standalone updates carry the matching Node.js runtime without a stale
+  adjacent copy.
+- A fresh-profile regression test verifies all bundled first-party extensions
+  seed enabled offline with language metadata and grammars for Rust, Python,
+  Web, systems, and scripting languages.
+
+Local verification: `cargo check --locked --all-targets` clean; full locked
+suite 678 passed, 0 failed, 13 ignored (201.45 s); the packaged standalone
+executable with Node removed from `PATH` extracted the exact bundled Node.js
+binary to the data runtime directory and passed the Markdown Preview extension
+CLI test.
+
 ## 1.0.0-rc.8 (unsigned prerelease)
 
 Unsigned prerelease published 2026-12-22 from commit
