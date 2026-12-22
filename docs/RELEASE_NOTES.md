@@ -8,7 +8,14 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
-## Unreleased — Nova-native extension API
+## 1.0.0-rc.8 (unsigned prerelease)
+
+Unsigned prerelease published 2026-12-22 from commit
+`065d94c40c37db7d7afa61f53d279bd9080b61c6` (`v1.0.0-rc.8`) on `main`. Assets
+are checksum-verified only; no Authenticode signatures, MSI packages, or signed
+update manifests are included until release signing secrets are configured.
+
+### Changes since 1.0.0-rc.7
 
 - Nova now uses its own extension API end to end: packages declare native
   `extension.json` manifests (API v2), JavaScript entry points import
@@ -17,20 +24,42 @@ recorded as complete.
 - Third-party marketplace sources, manifest import, examples, and docs were
   removed; the Marketplace tab now uses only the Nova catalog hosted on GitHub
   Pages and GitHub Releases.
-- First-party Rust Tools, Python Tools, Markdown Preview, and Nova Samples
-  packages were migrated to the native API and publishable catalog assets.
-- Language support is now fully extension-driven: Nova's built-in language
-  profiles, built-in parser integration, and built-in LSP server maps were
+- Language support is now fully extension-driven: built-in language profiles,
+  built-in Tree-sitter parser integration, and built-in LSP server maps were
   removed. Bundled `nova-rust`, `nova-python`, `nova-web`, `nova-systems`, and
   `nova-scripting` packages contribute language metadata, TextMate grammars,
   and LSP launch/install declarations through the native API.
-- Webviews gained an interactive HTML contract (`data-nova-message`, tabs and
-  panels, named inputs/checkboxes, toolbars, jump-to-tab/scroll actions, and
-  disabled states) with host-to-extension `webview/receiveMessage` and
-  `webviewView/receiveMessage` delivery through `@nova/api` event emitters.
 - Markdown Preview was refined with Preview/Outline/Source tabs, heading
   filtering and outline navigation, task-list checkboxes that edit the source,
-  aligned tables, fenced-code language labels, refresh, and document stats.
+  aligned tables, fenced-code language labels, refresh, and document stats;
+  webviews gained an interactive HTML contract (`data-nova-message`, tabs and
+  panels, named inputs/checkboxes, toolbars, jump-to-tab/scroll actions, and
+  disabled states) with `webview/receiveMessage` and
+  `webviewView/receiveMessage` delivery through `@nova/api` event emitters.
+- Imported VS Code theme JSON supports JSONC comments and `include`
+  inheritance; installed color/icon themes are searchable in Settings, and
+  downloaded extension review windows stay visible independently of the
+  Extensions window.
+- Official catalog packages are Ed25519-signed and verified with the official
+  trusted signer key; signed packages show the trusted signer and tampered or
+  malformed signatures are rejected. When an active file's language has no
+  enabled extension, Nova checks disabled installed extensions first, then the
+  catalog, and offers Enable/Download/Search marketplace suggestions.
+- Third-party developers can publish signed extensions through GitHub pull
+  requests under `community-extensions/`; CI preserves developer signatures,
+  labels entries **Community**, never signs them with the official key, and
+  requires users to trust the developer signer key explicitly. The catalog
+  site and submission guide are live at
+  <https://gmosnm.github.io/Nova---Editor/>.
+
+Local verification: `cargo check --locked --all-targets` succeeded; full locked
+suite 674 passed, 0 failed, 13 ignored (203.12 s on the rc.8 version bump);
+`cargo build --locked --release` succeeds and the binary reports
+`Nova 1.0.0-rc.8`; 7 release assets uploaded and verified against
+`SHA256SUMS.txt` and GitHub digests. Push CI and signed release workflow
+results for the version-bump commit are tracked in
+[RC_CHECKLIST.md](RC_CHECKLIST.md); the signed workflow fails closed while
+signing secrets remain unset.
 
 ## 1.0.0-rc.7 (unsigned prerelease)
 
