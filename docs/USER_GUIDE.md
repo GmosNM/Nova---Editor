@@ -116,8 +116,13 @@ command palette, and `Esc` to dismiss overlays or clear extra cursors.
   markers, ruler columns, indent guides, current-scope highlight, font
   family fallbacks, ligatures, line height, per-language font sizes, and
   reduced-motion controls.
-- Markdown preview (`Ctrl+Shift+V`) supports tables, task lists, fenced code,
-  footnotes, and reference links.
+- Markdown preview is provided by the bundled `nova.markdown-preview`
+  extension through Nova's JavaScript host and webview panels (`Markdown:
+  Open Preview`, `Markdown: Open Preview to the Side`, `Markdown: Toggle
+  Preview` with `Ctrl+Shift+V`, and `Markdown: Refresh Preview`). It renders a
+  safe HTML subset with headings, lists (including task lists), tables, fenced
+  and indented code, blockquotes, links, images, and autolinks; footnotes,
+  reference-style links, scripts, and remote resources are not supported.
 - Encodings: UTF-8, UTF-8 with BOM, UTF-16 LE/BE, and Latin-1 fallback with
   explicit decoding/re-encoding and status indication.
 - Large files: files above the large-file threshold (default 64 MB, Settings)
@@ -295,23 +300,29 @@ configuration option.
 Open the Extensions view from the command palette/top bar. Tabs cover:
 
 - **Installed / Marketplace** — bundled examples, local marketplace sources,
-  remote VS Marketplace search, category filters, offline folder install,
-  update actions, and dependency/capability review. Review capabilities,
-  signature status, warnings, configuration schema, and theme colors before
-  install.
+  the Nova catalog (GitHub Pages + GitHub Releases, configurable catalog URL),
+  category/tag filters, extension icons and screenshots, download counts,
+  offline folder install, update actions, and dependency/capability review.
+  Review capabilities, signature status, images, warnings, configuration
+  schema, and theme colors before install.
 - **Developer** — scaffold extensions, link a folder for hot reload, view
   logs, manage signing/trust, and see CLI usage.
 - **Security** — trusted keys and unsigned-package policy.
 
-Extensions are declarative packages plus optional sandboxed WebAssembly
-modules (`wasmi`). Signatures use Ed25519; untrusted signers, unsigned
-packages (unless explicitly allowed), and tampered packages are rejected by
-policy. Privileged capabilities require a trusted workspace. VS Code packages
-are imported declaratively where possible; JavaScript entry points are never
-executed. API v2 adds categories/dependencies, debug adapter/task-provider
-contributions, and validated/evaluated menu/keybinding `when` clauses while
-continuing to accept API v1 packages. See [EXTENSION_API.md](EXTENSION_API.md)
-for the contract and developer CLI:
+Extensions are native `extension.json` packages (API v2) that may contribute
+declarative features, sandboxed WebAssembly modules (`wasmi`), or JavaScript
+entry points run in a separate Node.js extension host through `@nova/api`.
+Signatures use Ed25519; untrusted signers, unsigned packages (unless explicitly
+allowed), and tampered packages are rejected by policy. Privileged
+capabilities require a trusted workspace. JavaScript extensions require
+Node.js (bundled `node\node.exe`, `NOVA_NODE`, `PATH`, or standard Windows
+installs) and can contribute commands, language features, webviews, tree views,
+output channels, status bar items, terminals, dynamic tasks, and debug
+configuration providers. API v2 adds categories/dependencies, debug
+adapter/task-provider contributions, and validated/evaluated menu/keybinding
+`when` clauses while continuing to accept API v1 manifests. See
+[EXTENSION_API.md](EXTENSION_API.md) for the package contract, `@nova/api`
+reference, security model, and developer CLI:
 
 ```text
 Nova extension scaffold <name> [--dir <parent>]
@@ -356,7 +367,7 @@ detection, reset-to-default, and per-command reset.
   and release controls, document-feature controls, and selected command labels;
   remaining strings fall back to English or your locale overlay.
 - RTL locales mirror the main shell and Settings navigation; the code editor,
-  terminal output, Markdown preview, Explorer rows, and most dialogs remain
+  terminal output, extension webviews/preview, Explorer rows, and most dialogs remain
   LTR in 1.0 because egui does not shape bidirectional text. See
   [ACCESSIBILITY.md](ACCESSIBILITY.md) for the audit and manual checklist.
 

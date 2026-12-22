@@ -295,11 +295,15 @@ pub struct AdapterDiscovery {
     pub install_hint: Option<String>,
     pub managed_install: Option<String>,
     pub error: Option<String>,
+    pub env: BTreeMap<String, String>,
+    pub server: Option<(String, u16)>,
+    pub named_pipe: Option<String>,
+    pub inline: Option<String>,
 }
 
 impl AdapterDiscovery {
     pub fn is_available(&self) -> bool {
-        self.program.is_some()
+        self.program.is_some() || self.server.is_some() || self.named_pipe.is_some() || self.inline.is_some()
     }
 
 }

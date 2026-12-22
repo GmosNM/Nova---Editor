@@ -6,6 +6,38 @@ pub struct Position {
     pub character: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavigationKind {
+    Declaration,
+    Implementation,
+    TypeDefinition,
+}
+
+impl NavigationKind {
+    pub fn feature(self) -> &'static str {
+        match self {
+            Self::Declaration => "declaration",
+            Self::Implementation => "implementation",
+            Self::TypeDefinition => "type_definition",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Declaration => "Declaration",
+            Self::Implementation => "Implementation",
+            Self::TypeDefinition => "Type definition",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentHighlight {
+    pub start: Position,
+    pub end: Position,
+    pub kind: u8,
+}
+
 #[derive(Clone, Debug)]
 pub struct Diagnostic {
     pub line: u32,
@@ -93,6 +125,10 @@ pub struct ServerCapabilities {
     pub completion: bool,
     pub hover: bool,
     pub definition: bool,
+    pub declaration: bool,
+    pub implementation: bool,
+    pub type_definition: bool,
+    pub document_highlights: bool,
     pub references: bool,
     pub rename: bool,
     pub document_symbols: bool,
@@ -125,6 +161,10 @@ impl ServerCapabilities {
             "completion" => self.completion,
             "hover" => self.hover,
             "definition" => self.definition,
+            "declaration" => self.declaration,
+            "implementation" => self.implementation,
+            "type_definition" => self.type_definition,
+            "document_highlights" => self.document_highlights,
             "references" => self.references,
             "rename" => self.rename,
             "document_symbols" => self.document_symbols,
@@ -156,6 +196,10 @@ impl ServerCapabilities {
             self.completion,
             self.hover,
             self.definition,
+            self.declaration,
+            self.implementation,
+            self.type_definition,
+            self.document_highlights,
             self.references,
             self.rename,
             self.document_symbols,

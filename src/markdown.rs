@@ -53,78 +53,13 @@ struct MarkdownDocument {
     links: HashMap<String, String>,
 }
 
-#[derive(Clone, Copy)]
-enum RenderMode {
-    Documentation,
-    Preview,
-}
-
 pub fn render(
     ui: &mut egui::Ui,
     markdown: &str,
     highlighter: &mut SyntaxHighlighter,
     palette: &Palette,
 ) {
-    render_blocks(
-        ui,
-        markdown,
-        highlighter,
-        palette,
-        RenderMode::Documentation,
-    );
-}
-
-pub fn render_preview(
-    ui: &mut egui::Ui,
-    markdown: &str,
-    highlighter: &mut SyntaxHighlighter,
-    palette: &Palette,
-) {
-    let available_width = ui.available_width();
-    let page_width = available_width.min(960.0).max(0.0);
-    let page_margin = if page_width < 360.0 {
-        6
-    } else if page_width < 620.0 {
-        18
-    } else {
-        42
-    };
-    let content_width = (page_width - f32::from(page_margin * 2) - 2.0).max(1.0);
-
-    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-        egui::Frame::group(ui.style())
-            .fill(palette.surface)
-            .stroke(egui::Stroke::new(1.0, palette.border))
-            .inner_margin(egui::Margin::same(page_margin))
-            .show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_min_width(content_width);
-                    ui.set_max_width(content_width);
-                    ui.spacing_mut().item_spacing.y = 12.0;
-                    render_blocks(ui, markdown, highlighter, palette, RenderMode::Preview);
-                });
-            });
-    });
-}
-
-pub fn undo_paste_autoindent(markdown: &str, indent_size: usize) -> String {
-    // The old paste path copied each resulting line's indentation into the next line.
-    let mut generated_indent = String::new();
-    let mut restored = String::with_capacity(markdown.len());
-    for (index, line) in markdown.split('\n').enumerate() {
-        if index > 0 {
-            restored.push('\n');
-        }
-        restored.push_str(line.strip_prefix(&generated_indent).unwrap_or(line));
-
-        let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
-        generated_indent.clear();
-        generated_indent.push_str(&line[..indent_len]);
-        if line.ends_with('{') {
-            generated_indent.push_str(&" ".repeat(indent_size.clamp(1, 8)));
-        }
-    }
-    restored
+    render_blocks(ui, markdown, highlighter, palette);
 }
 
 fn render_blocks(
@@ -132,63 +67,42 @@ fn render_blocks(
     markdown: &str,
     highlighter: &mut SyntaxHighlighter,
     palette: &Palette,
-    mode: RenderMode,
 ) {
-    let preview = matches!(mode, RenderMode::Preview);
     let document = parse_document(markdown);
     for (block_index, block) in document.blocks.into_iter().enumerate() {
         match block {
             MarkdownBlock::Heading { level, text } => {
-                let size = heading_size(level, mode);
-                if preview {
-                    ui.add_space(if level == 1 { 18.0 } else { 10.0 });
-                }
+                let size = heading_size(level);
                 render_inline(ui, &text, Some(size), true, palette, &document.links);
-                ui.add_space(if preview { 8.0 } else { 3.0 });
+                ui.add_space(3.0);
             }
             MarkdownBlock::Paragraph(text) => {
-                let size = preview.then_some(16.0);
-                render_inline(ui, &text, size, false, palette, &document.links);
-                ui.add_space(if preview { 10.0 } else { 5.0 });
+                render_inline(ui, &text, None, false, palette, &document.links);
+                ui.add_space(5.0);
             }
             MarkdownBlock::Code { language, text } => {
                 render_code_block(ui, block_index, &language, &text, highlighter, palette);
-                ui.add_space(if preview { 12.0 } else { 5.0 });
+                ui.add_space(5.0);
             }
             MarkdownBlock::ListItem {
                 marker,
                 text,
-                indent,
+                indent: _,
                 checked,
             } => {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    if preview {
-                        ui.add_space(18.0 + indent.min(12) as f32 * 8.0);
-                    }
                     if let Some(mut checked) = checked {
                         ui.add_enabled(false, egui::Checkbox::new(&mut checked, ""));
                     } else {
                         ui.label(RichText::new(marker).color(palette.accent));
                     }
-                    let size = preview.then_some(16.0);
-                    render_inline_contents(ui, &text, size, false, palette, &document.links);
+                    render_inline_contents(ui, &text, None, false, palette, &document.links);
                 });
             }
             MarkdownBlock::Quote(text) => {
-                let size = preview.then_some(16.0);
-                if preview {
-                    egui::Frame::group(ui.style())
-                        .fill(palette.bg)
-                        .inner_margin(egui::Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            render_quote(ui, &text, size, palette, &document.links);
-                        });
-                    ui.add_space(8.0);
-                } else {
-                    render_quote(ui, &text, size, palette, &document.links);
-                    ui.add_space(3.0);
-                }
+                render_quote(ui, &text, None, palette, &document.links);
+                ui.add_space(3.0);
             }
             MarkdownBlock::Rule => {
                 ui.separator();
@@ -214,23 +128,19 @@ fn render_blocks(
             }
             MarkdownBlock::Details { summary, content } => {
                 egui::CollapsingHeader::new(summary).show(ui, |ui| {
-                    render_blocks(ui, &content, highlighter, palette, mode);
+                    render_blocks(ui, &content, highlighter, palette);
                 });
             }
         }
     }
 }
 
-fn heading_size(level: usize, mode: RenderMode) -> f32 {
-    match (mode, level) {
-        (RenderMode::Preview, 1) => 32.0,
-        (RenderMode::Preview, 2) => 26.0,
-        (RenderMode::Preview, 3) => 21.0,
-        (RenderMode::Preview, _) => 18.0,
-        (RenderMode::Documentation, 1) => 20.0,
-        (RenderMode::Documentation, 2) => 18.0,
-        (RenderMode::Documentation, 3) => 16.0,
-        (RenderMode::Documentation, _) => 14.0,
+fn heading_size(level: usize) -> f32 {
+    match level {
+        1 => 20.0,
+        2 => 18.0,
+        3 => 16.0,
+        _ => 14.0,
     }
 }
 
@@ -1063,89 +973,6 @@ mod tests {
     }
 
     #[test]
-    fn preview_renderer_builds_a_page_for_mixed_markdown_blocks() {
-        let context = egui::Context::default();
-        let mut highlighter = SyntaxHighlighter::default();
-        let palette = crate::app::palette_for(crate::settings::ThemeChoice::Dark);
-        let mut output = context.run_ui(Default::default(), |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                render_preview(
-                    ui,
-                    "# First heading\n\n## Second heading\n\n```rust\nfn main() {\n    run();\n}\n```\n\n| Left | Right |\n| --- | ---: |\n| one | two |\n\n![cat](image.png)",
-                    &mut highlighter,
-                    &palette,
-                );
-            });
-        });
-
-        let texts: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some((text.galley.job.text.clone(), text.pos)),
-                _ => None,
-            })
-            .collect();
-        output.textures_delta.clear();
-        let position = |value: &str| {
-            texts
-                .iter()
-                .find(|(text, _)| text == value)
-                .unwrap_or_else(|| panic!("missing {value:?} in {texts:?}"))
-                .1
-        };
-        let first = position("First heading");
-        let second = position("Second heading");
-        let code = position("fn main() {");
-        let indented = position("    run();");
-        assert!(first.y < second.y && second.y < code.y && code.y < indented.y);
-        assert!((code.x - indented.x).abs() < 1.0);
-        let left = position("Left");
-        let right = position("Right");
-        let one = position("one");
-        let two = position("two");
-        assert!(left.x < right.x && one.x < two.x && left.y < one.y);
-        assert!(texts.iter().any(|(text, _)| text.contains("Image: cat")));
-    }
-
-    #[test]
-    fn inline_code_renders_in_code_boxes_and_preserves_backticks() {
-        let context = egui::Context::default();
-        let mut highlighter = SyntaxHighlighter::default();
-        let palette = crate::app::palette_for(crate::settings::ThemeChoice::Dark);
-        let mut output = context.run_ui(Default::default(), |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                render_preview(
-                    ui,
-                    "Use `x < y` and `` `tick` `` with `**literal**`.",
-                    &mut highlighter,
-                    &palette,
-                );
-            });
-        });
-        let texts: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.job.text.clone(),
-                    text.galley.job.sections[0].format.clone(),
-                )),
-                _ => None,
-            })
-            .collect();
-        output.textures_delta.clear();
-        for expected in ["x < y", "`tick`", "**literal**"] {
-            let (_, format) = texts
-                .iter()
-                .find(|(text, _)| text == expected)
-                .unwrap_or_else(|| panic!("missing {expected:?} in {texts:?}"));
-            assert_eq!(format.font_id.family, egui::FontFamily::Monospace);
-            assert_eq!(format.background, palette.bg);
-        }
-    }
-
-    #[test]
     fn inline_code_requires_matching_delimiters_and_preserves_space_only_content() {
         assert_eq!(
             parse_inline_code("`` `literal` `` end"),
@@ -1204,12 +1031,37 @@ mod tests {
     }
 
     #[test]
-    fn code_examples_and_following_markdown_render_as_separate_blocks() {
-        let source = "### Indented Code Block\n\n    fn main() {\n        println!(\"hello\");\n    }\n\n### Fenced Code Block (Rust)\n\n```rust\nfn next() {\n    run();\n}\n```\n\n### Fenced Code Block with Tildes\n\n~~~markdown\n```json\n{\"nested\": true}\n```\n~~~\n\n## Tables\n";
+    fn code_examples_and_following_markdown_parse_as_separate_blocks() {
+        let source = "### Indented Code Block
+
+    fn main() {
+        println!(\"hello\");
+    }
+
+### Fenced Code Block (Rust)
+
+```rust
+fn next() {
+    run();
+}
+```
+
+### Fenced Code Block with Tildes
+
+~~~markdown
+```json
+{\"nested\": true}
+```
+~~~
+
+## Tables
+";
         let document = parse_document(source);
         assert!(
             matches!(&document.blocks[1], MarkdownBlock::Code { language, text }
-            if language.is_empty() && text == "fn main() {\n    println!(\"hello\");\n}")
+            if language.is_empty() && text == "fn main() {
+    println!(\"hello\");
+}")
         );
         assert!(
             matches!(&document.blocks[2], MarkdownBlock::Heading { text, .. }
@@ -1217,49 +1069,20 @@ mod tests {
         );
         assert!(
             matches!(&document.blocks[3], MarkdownBlock::Code { language, text }
-            if language == "rust" && text == "fn next() {\n    run();\n}")
+            if language == "rust" && text == "fn next() {
+    run();
+}")
         );
         assert!(
             matches!(&document.blocks[5], MarkdownBlock::Code { language, text }
-            if language == "markdown" && text == "```json\n{\"nested\": true}\n```")
+            if language == "markdown" && text == "```json
+{\"nested\": true}
+```")
         );
         assert!(
             matches!(&document.blocks[6], MarkdownBlock::Heading { text, .. }
             if text == "Tables")
         );
-
-        let context = egui::Context::default();
-        let mut highlighter = SyntaxHighlighter::default();
-        let palette = crate::app::palette_for(crate::settings::ThemeChoice::Dark);
-        let mut output = context.run_ui(Default::default(), |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                render_preview(ui, source, &mut highlighter, &palette);
-            });
-        });
-        let code_boxes = output
-            .shapes
-            .iter()
-            .filter(
-                |shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == palette.bg),
-            )
-            .count();
-        let rendered: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
-                _ => None,
-            })
-            .collect();
-        output.textures_delta.clear();
-        assert!(code_boxes >= 3, "expected separate code boxes");
-        assert!(
-            rendered
-                .iter()
-                .any(|text| text == "Fenced Code Block (Rust)")
-        );
-        assert!(rendered.iter().any(|text| text == "Tables"));
-        assert!(rendered.iter().any(|text| text == "    run();"));
     }
 
     #[test]
@@ -1292,33 +1115,6 @@ mod tests {
                 text: "first\n\n  second".into(),
             }]
         );
-    }
-
-    #[test]
-    fn long_code_lines_remain_single_unwrapped_lines() {
-        let context = egui::Context::default();
-        let mut highlighter = SyntaxHighlighter::default();
-        let palette = crate::app::palette_for(crate::settings::ThemeChoice::Dark);
-        let line = format!("    {}", "long_identifier_".repeat(100));
-        let source = format!("```\n{line}\n```");
-        let mut output = context.run_ui(Default::default(), |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                ui.set_max_width(360.0);
-                render_preview(ui, &source, &mut highlighter, &palette);
-            });
-        });
-        let layout = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.job.text == line => Some((
-                text.galley.rows.len(),
-                text.galley.rect.width(),
-                shape.clip_rect.width(),
-            )),
-            _ => None,
-        });
-        output.textures_delta.clear();
-        let (rows, line_width, viewport_width) = layout.expect("long code line is rendered");
-        assert_eq!(rows, 1);
-        assert!(line_width > viewport_width);
     }
 
     #[test]
@@ -1417,47 +1213,6 @@ mod tests {
         );
         assert!(matches!(&document.blocks[5], MarkdownBlock::Paragraph(text)
             if text == "| Outside |"));
-    }
-
-    #[test]
-    fn nested_list_continuation_and_later_heading_render_as_text() {
-        let context = egui::Context::default();
-        let mut highlighter = SyntaxHighlighter::default();
-        let palette = crate::app::palette_for(crate::settings::ThemeChoice::Dark);
-        let mut output = context.run_ui(Default::default(), |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                render_preview(
-                    ui,
-                    "- Outer\n  - Inner\n    Continued paragraph.\n\n    ### Nested heading\n\n## Next section",
-                    &mut highlighter,
-                    &palette,
-                );
-            });
-        });
-        let texts: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.job.text.clone(),
-                    text.galley.job.sections[0].format.font_id.size,
-                    text.pos.y,
-                )),
-                _ => None,
-            })
-            .collect();
-        output.textures_delta.clear();
-        let find = |value: &str| {
-            texts
-                .iter()
-                .find(|(text, _, _)| text == value)
-                .unwrap_or_else(|| panic!("missing {value:?} in {texts:?}"))
-        };
-        let paragraph = find("Continued paragraph.");
-        let nested = find("Nested heading");
-        let next = find("Next section");
-        assert!(paragraph.2 < nested.2 && nested.2 < next.2);
-        assert!(nested.1 > paragraph.1 && next.1 > paragraph.1);
     }
 
     #[test]

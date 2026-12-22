@@ -39,18 +39,33 @@ impl EditorApp {
         self.completion_index = 0;
         self.completion_view_index = None;
         let prefix = completion_prefix(&self.lines[self.row], self.col);
-        self.lsp
-            .request_completion_for_prefix(self.lsp_cursor_position(), &prefix);
+        if !self.request_js_completion(&prefix) {
+            self.lsp
+                .request_completion_for_prefix(self.lsp_cursor_position(), &prefix);
+        }
     }
 
     pub(super) fn open_lsp_definition(&mut self, location: lsp::Location) {
+        self.open_lsp_navigation_location("Definition", location, "definition");
+    }
+
+    pub(super) fn open_lsp_navigation(&mut self, kind: lsp::NavigationKind, location: lsp::Location) {
+        self.open_lsp_navigation_location(kind.label(), location, kind.label());
+    }
+
+    fn open_lsp_navigation_location(
+        &mut self,
+        label: &str,
+        location: lsp::Location,
+        error_label: &str,
+    ) {
         let Some(path) = lsp::uri_to_path(&location.uri) else {
-            self.status = format!("Cannot open definition URI: {}", location.uri);
+            self.status = format!("Cannot open {error_label} URI: {}", location.uri);
             return;
         };
         let source_path = self.file.clone();
         if source_path.as_deref() != Some(path.as_path()) {
-            self.open_lsp_definition_in_split(path.clone(), location.position);
+            self.open_lsp_location_in_split(path.clone(), location.position, label, error_label);
             return;
         }
         self.store_active_syntax_state();
@@ -68,15 +83,15 @@ impl EditorApp {
                 self.cursor_follow_pending = true;
                 self.editor_focus_pending = true;
                 self.focus_initialized = false;
-                self.status = format!("Definition: {}", path.display());
+                self.status = format!("{label}: {}", path.display());
             }
-            Err(error) => self.status = format!("Could not open definition: {error}"),
+            Err(error) => self.status = format!("Could not open {error_label}: {error}"),
         }
     }
 
     pub(super) fn open_rename(&mut self) {
-        if !self.lsp.has_active_document() {
-            self.status = "Rename requires an active language server".to_owned();
+        if !self.lsp.has_active_document() && self.active_js_providers("rename").is_empty() {
+            self.status = "Rename requires an active language server or provider".to_owned();
             return;
         }
         self.rename_position = self.lsp_cursor_position();
@@ -122,11 +137,11 @@ impl EditorApp {
                 visible = false;
             } else {
                 self.rename_snapshot = Some(self.document_snapshot());
-                if self.lsp.request_rename(self.rename_position, name) {
-                    self.status = "Requesting rename from language server...".to_owned();
+                if self.request_rename_with_providers(self.rename_position, name) {
+                    self.status = "Requesting rename...".to_owned();
                 } else {
                     self.rename_snapshot = None;
-                    self.status = "Rename requires an active language server".to_owned();
+                    self.status = "Rename requires an active language server or provider".to_owned();
                 }
                 visible = false;
             }
@@ -291,8 +306,8 @@ impl EditorApp {
     }
 
     pub(super) fn open_document_symbols(&mut self) {
-        if !self.lsp.request_document_symbols() {
-            self.status = "Document symbols require an active language server".to_owned();
+        if !self.request_document_symbols_with_providers() {
+            self.status = "Document symbols require an active language server or provider".to_owned();
             return;
         }
         self.symbols_workspace = false;
@@ -307,8 +322,8 @@ impl EditorApp {
     }
 
     pub(super) fn open_workspace_symbols(&mut self) {
-        if !self.lsp.request_workspace_symbols(String::new()) {
-            self.status = "Workspace symbols require an active language server".to_owned();
+        if !self.request_workspace_symbols_with_providers(String::new()) {
+            self.status = "Workspace symbols require an active language server or provider".to_owned();
             return;
         }
         self.symbols_workspace = true;
@@ -407,7 +422,7 @@ impl EditorApp {
             let query = self.symbols_query.trim().to_owned();
             if query != self.symbols_sent_query {
                 self.symbols_sent_query = query.clone();
-                if self.lsp.request_workspace_symbols(query) {
+                if self.request_workspace_symbols_with_providers(query) {
                     self.status = "Searching workspace symbols...".to_owned();
                 }
             }

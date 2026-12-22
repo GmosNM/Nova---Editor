@@ -17,8 +17,9 @@ impl EditorApp {
             }
             FormatterRoute::Lsp => {}
         }
-        if !self.lsp.has_active_document() {
-            self.status = "Format selection requires an active language server".to_owned();
+        let js_range_formatter = !self.active_js_providers("rangeFormatting").is_empty();
+        if !self.lsp.has_active_document() && !js_range_formatter {
+            self.status = "Format selection requires an active language server or provider".to_owned();
             return;
         }
         let (start_cursor, end_cursor) = self.selection_range().unwrap_or_else(|| {
@@ -46,62 +47,64 @@ impl EditorApp {
         self.action_snapshot = Some(self.document_snapshot());
         self.lsp_tools.format_purpose = FormatPurpose::Selection;
         let tab_size = self.active_tab_size().clamp(1, 16) as u32;
-        if self.lsp.request_format_range(start, end, tab_size) {
+        if self.request_format_range_with_providers(start, end, tab_size) {
             self.status = "Formatting selection...".to_owned();
         } else {
             self.action_snapshot = None;
             self.lsp_tools.format_purpose = FormatPurpose::Document;
-            self.status = "Format selection is not supported by the active language server"
+            self.status = "Format selection is not supported by the active language server or provider"
                 .to_owned();
         }
     }
 
     pub(super) fn maybe_format_on_type(&mut self, ch: &str) {
-        if !self.config.lsp.format_on_type || !self.lsp.has_active_document() {
+        let js_provider = !self.active_js_providers("onTypeFormatting").is_empty();
+        if !self.config.lsp.format_on_type
+            || (!self.lsp.has_active_document() && !js_provider)
+        {
             return;
         }
         if self.lsp.completion_open() || self.format_on_save_pending.is_some() {
             return;
         }
-        if self.lsp.capabilities().enabled_feature_count() > 0
+        if !js_provider
+            && self.lsp.capabilities().enabled_feature_count() > 0
             && !self.lsp.capabilities().on_type_formatting
         {
             return;
         }
-        if !matches!(ch, ";" | "}" | ")" | "\n") {
-            return;
-        }
         let last = ch.chars().last().unwrap_or(' ');
-        if !matches!(last, ';' | '}' | ')' | '\n') {
+        if !js_provider && !matches!(last, ';' | '}' | ')' | '\n') {
             return;
         }
         let position = self.lsp_cursor_position();
         let tab_size = self.active_tab_size().clamp(1, 16) as u32;
         let snapshot = self.document_snapshot();
-        if self
-            .lsp
-            .request_format_on_type(position, &last.to_string(), tab_size)
-        {
+        if self.request_format_on_type_with_providers(position, &last.to_string(), tab_size) {
             self.action_snapshot = Some(snapshot);
             self.lsp_tools.format_purpose = FormatPurpose::OnType;
         }
     }
 
     pub(super) fn maybe_format_on_paste(&mut self) {
-        if !self.config.lsp.format_on_paste || !self.lsp.has_active_document() {
+        let js_provider = !self.active_js_providers("formatting").is_empty();
+        if !self.config.lsp.format_on_paste
+            || (!self.lsp.has_active_document() && !js_provider)
+        {
             return;
         }
         if self.format_on_save_pending.is_some() {
             return;
         }
-        if self.lsp.capabilities().enabled_feature_count() > 0
+        if !js_provider
+            && self.lsp.capabilities().enabled_feature_count() > 0
             && !self.lsp.capabilities().formatting
         {
             return;
         }
         let tab_size = self.active_tab_size().clamp(1, 16) as u32;
         let snapshot = self.document_snapshot();
-        if self.lsp.request_format_with_tab_size(tab_size) {
+        if self.request_format_with_providers(tab_size) {
             self.action_snapshot = Some(snapshot);
             self.lsp_tools.format_purpose = FormatPurpose::OnPaste;
         }
@@ -143,6 +146,33 @@ impl EditorApp {
             return;
         }
         match action.edits.clone() {
+            Ok(edits) if edits.is_empty() => {
+                let command = action
+                    .raw
+                    .get("command")
+                    .and_then(|command| command.get("command"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let extension_id = action
+                    .raw
+                    .get("__jsExtension")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        command
+                            .as_deref()
+                            .and_then(|name| self.js_command_origins.get(name).cloned())
+                    });
+                if let (Some(extension_id), Some(command)) = (extension_id, command) {
+                    self.action_snapshot = None;
+                    self.lsp_tools.pending_action_title = None;
+                    let title = action.title.clone();
+                    self.dispatch_extension_command(&extension_id, &command);
+                    self.status = format!("Running code action: {title}");
+                    return;
+                }
+                let _ = self.preview_or_apply_action(action.title.clone(), edits);
+            }
             Ok(edits) => {
                 let _ = self.preview_or_apply_action(action.title.clone(), edits);
             }
@@ -157,12 +187,22 @@ impl EditorApp {
         self.action_snapshot = Some(self.document_snapshot());
         self.format_on_save_pending = None;
         self.lsp_tools.pending_action_title = Some(label.to_owned());
-        if self.lsp.request_source_action(kind) {
+        let start = lsp::Position {
+            line: 0,
+            character: 0,
+        };
+        let end = lsp::Position {
+            line: self.lines.len().max(1) as u32,
+            character: 0,
+        };
+        let sent = self.request_source_action_with_providers(kind, start, end)
+            || self.lsp.request_source_action(kind);
+        if sent {
             self.status = format!("{label}...");
         } else {
             self.action_snapshot = None;
             self.lsp_tools.pending_action_title = None;
-            self.status = format!("{label} requires an active language server");
+            self.status = format!("{label} requires an active language server or provider");
         }
     }
 
@@ -205,8 +245,10 @@ impl EditorApp {
     }
 
     pub(super) fn request_selection_range_expansion(&mut self, outward: bool) {
-        if !self.lsp.has_active_document()
-            || (self.lsp.capabilities().enabled_feature_count() > 0
+        let js_provider = !self.active_js_providers("selectionRange").is_empty();
+        if (!self.lsp.has_active_document() && !js_provider)
+            || (!js_provider
+                && self.lsp.capabilities().enabled_feature_count() > 0
                 && !self.lsp.capabilities().selection_ranges)
         {
             if outward {
@@ -216,11 +258,7 @@ impl EditorApp {
             }
             return;
         }
-        if self
-            .lsp
-            .request_selection_ranges(self.lsp_cursor_position())
-        {
-            self.lsp_tools.selection_pending = Some(outward);
+        if self.request_selection_ranges_with_providers(self.lsp_cursor_position(), outward) {
             return;
         }
         if outward {
@@ -303,17 +341,37 @@ impl EditorApp {
     }
 
     pub(super) fn sync_document_features(&mut self) {
-        let Some((uri, version)) = self.lsp.active_document_key() else {
+        let active_path = self.file.clone();
+        if self.js_features_path != active_path {
+            if self.js_features_path.is_some() {
+                self.clear_js_language_features();
+            }
+            self.js_features_path = active_path.clone();
+        }
+        let lsp_key = self.lsp.active_document_key();
+        let js_available = !self.active_js_providers("semanticTokens").is_empty()
+            || !self.active_js_providers("codeLens").is_empty()
+            || !self.active_js_providers("foldingRange").is_empty()
+            || !self.active_js_providers("documentLink").is_empty();
+        let Some((uri, version)) = lsp_key.or_else(|| {
+            active_path.as_ref().filter(|_| js_available).map(|path| {
+                (
+                    lsp::path_to_uri(path),
+                    self.js_features_revision as i32,
+                )
+            })
+        }) else {
             self.lsp_tools.document_features_key = None;
             self.lsp_tools.selection_pending = None;
             return;
         };
         let key = format!(
-            "{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}",
             uri,
             version,
             self.lsp.effective_state().label(),
-            self.lsp.capabilities().enabled_feature_count()
+            self.lsp.capabilities().enabled_feature_count(),
+            self.js_features_revision
         );
         if self.lsp_tools.document_features_key.as_deref() == Some(key.as_str()) {
             return;
@@ -321,20 +379,70 @@ impl EditorApp {
         self.lsp_tools.document_features_key = Some(key);
         self.lsp_tools.selection_pending = None;
         let enabled = self.lsp.capabilities().enabled_feature_count();
-        if enabled == 0 {
+        if enabled > 0 {
+            if self.lsp.capabilities().semantic_tokens {
+                self.lsp.request_semantic_tokens();
+            }
+            if self.lsp.capabilities().code_lens {
+                self.lsp.request_code_lenses();
+            }
+            if self.lsp.capabilities().folding_ranges {
+                self.lsp.request_folding_ranges();
+            }
+            if self.lsp.capabilities().document_links {
+                self.lsp.request_document_links();
+            }
+        }
+        if js_available {
+            self.request_js_document_features();
+        }
+    }
+
+    pub(super) fn request_document_highlights_if_due(&mut self, now: Instant) {
+        let lsp_supported =
+            self.lsp.has_active_document() && self.lsp.capabilities().document_highlights;
+        let js_supported = !self.active_js_providers("documentHighlight").is_empty();
+        let Some(path) = self.file.clone().filter(|_| lsp_supported || js_supported) else {
+            if self.lsp_tools.document_highlights_signature.take().is_some()
+                || !self.lsp.document_highlights().is_empty()
+            {
+                self.lsp.clear_document_highlights();
+            }
+            self.lsp_tools.document_highlights_sent = false;
+            self.lsp_tools.document_highlights_due = None;
             return;
+        };
+        let position = self.lsp_cursor_position();
+        let version = self
+            .lsp
+            .active_document_key()
+            .map(|(_, version)| version)
+            .unwrap_or(0);
+        let key = format!(
+            "{}:{}:{}:{}:{}:{}",
+            path.display(),
+            position.line,
+            position.character,
+            version,
+            self.js_features_revision,
+            u8::from(lsp_supported),
+        );
+        if self.lsp_tools.document_highlights_signature.as_deref() != Some(key.as_str()) {
+            self.lsp_tools.document_highlights_signature = Some(key);
+            self.lsp_tools.document_highlights_sent = false;
+            self.lsp_tools.document_highlights_due =
+                Some(now + Duration::from_millis(120));
+            self.lsp.clear_document_highlights();
         }
-        if self.lsp.capabilities().semantic_tokens {
-            self.lsp.request_semantic_tokens();
-        }
-        if self.lsp.capabilities().code_lens {
-            self.lsp.request_code_lenses();
-        }
-        if self.lsp.capabilities().folding_ranges {
-            self.lsp.request_folding_ranges();
-        }
-        if self.lsp.capabilities().document_links {
-            self.lsp.request_document_links();
+        if !self.lsp_tools.document_highlights_sent
+            && self
+                .lsp_tools
+                .document_highlights_due
+                .is_some_and(|due| now >= due)
+        {
+            self.lsp_tools.document_highlights_sent = true;
+            self.lsp_tools.document_highlights_due = None;
+            self.request_document_highlights_with_providers(position);
         }
     }
 

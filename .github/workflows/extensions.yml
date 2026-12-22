@@ -1,0 +1,154 @@
+name: Extensions Catalog
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - "examples/extensions/**"
+      - "extension-catalog/**"
+      - "scripts/build-extension-catalog.py"
+      - ".github/workflows/extensions.yml"
+  pull_request:
+    paths:
+      - "examples/extensions/**"
+      - "extension-catalog/**"
+      - "scripts/build-extension-catalog.py"
+      - ".github/workflows/extensions.yml"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub release tag for the .novaext assets"
+        required: true
+        default: "extensions-v1"
+        type: string
+      publish_release:
+        description: "Create or update the GitHub release"
+        required: true
+        default: true
+        type: boolean
+      deploy_pages:
+        description: "Deploy the catalog site to GitHub Pages"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extensions-catalog-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build extension packages and catalog site
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build .novaext packages and catalog
+        run: |
+          python3 scripts/build-extension-catalog.py \
+            --out-site dist/extension-site \
+            --out-releases dist/extension-releases
+
+      - name: Show generated catalog
+        run: |
+          python3 -m json.tool dist/extension-site/extensions/index.json > /dev/null
+          test -f dist/extension-site/.nojekyll
+          test -f dist/extension-site/index.html
+          test -f dist/extension-releases/SHA256SUMS.txt
+          cat dist/extension-releases/SHA256SUMS.txt
+
+      - name: Upload catalog site artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-site
+          path: dist/extension-site
+          if-no-files-found: error
+
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-releases
+          path: dist/extension-releases
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release assets
+    needs: build
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish_release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: extension-releases
+          path: dist/extension-releases
+
+      - name: Upload .novaext assets to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag || 'extensions-v1' }}
+        run: |
+          set -euo pipefail
+          asset_dir="dist/extension-releases"
+          test -f "$asset_dir/RELEASE_NOTES.md"
+          test -f "$asset_dir/SHA256SUMS.txt"
+          mapfile -t names < <(find "$asset_dir" -maxdepth 1 -type f -printf '%f\n' | sort)
+          asset_paths=()
+          for name in "${names[@]}"; do
+            asset_paths+=("$asset_dir/$name")
+          done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${asset_paths[@]}" --clobber
+            gh release edit "$TAG" \
+              --title "Nova Extensions Catalog" \
+              --notes-file "$asset_dir/RELEASE_NOTES.md"
+          else
+            gh release create "$TAG" "${asset_paths[@]}" \
+              --target "$GITHUB_SHA" \
+              --title "Nova Extensions Catalog" \
+              --notes-file "$asset_dir/RELEASE_NOTES.md" \
+              --latest=false
+          fi
+
+  deploy:
+    name: Deploy GitHub Pages catalog
+    needs: build
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.event_name != 'workflow_dispatch' || inputs.deploy_pages)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: extension-site
+          path: dist/extension-site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/extension-site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#142a33"/>
+      <stop offset="1" stop-color="#0a1218"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7ef0d0"/>
+      <stop offset="1" stop-color="#23a58a"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c3b2ff"/>
+      <stop offset="1" stop-color="#7a5af8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <path d="M64 18 102 40v48L64 110 26 88V40L64 18Z" fill="none" stroke="#2c4a55" stroke-width="4"/>
+  <path d="M64 30 90 45v30L64 90 38 75V45L64 30Z" fill="url(#teal)" opacity="0.22"/>
+  <path d="M46 50 64 40l18 10v20L64 80 46 70V50Z" fill="none" stroke="url(#teal)" stroke-width="6" stroke-linejoin="round"/>
+  <circle cx="64" cy="60" r="9" fill="url(#violet)"/>
+  <path d="M38 46h12M78 46h12M38 74h12M78 74h12" stroke="#e6fbf5" stroke-width="5" stroke-linecap="round" opacity="0.9"/>
+</svg>

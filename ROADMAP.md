@@ -9,8 +9,8 @@ post-1.0 feature milestones.
 - [x] 0.1–0.10 feature lines implemented with automated coverage.
 - [x] 1.0 migrations, documentation, security/release tooling, and local
   quality gates completed.
-- [x] Unsigned prerelease `v1.0.0-rc.7` published from `ad6804e` with VS Code
-  marketplace icon theme asset/font rendering; 7 assets and SHA-256 digests
+- [x] Unsigned prerelease `v1.0.0-rc.7` published from `ad6804e` with
+  packaged icon theme asset/font rendering; 7 assets and SHA-256 digests
   verified. Earlier `v1.0.0-rc.6` was published from `8ed5045` with the
   post-rc.5 1.1.0–1.3.0 upgrades (`3bebbc1`) and installer UI polish, and
   `v1.0.0-rc.5` was published from `a51d760` with development-mode polish
@@ -186,9 +186,9 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 - [x] Declarative manifests/contributions for commands, keybindings, menus,
   themes, languages, grammars, settings, snippets, templates, and status items;
   legacy manifest/API migration and extension registry defaults.
-- [x] Local/remote marketplace catalog, VS Marketplace declarative import with
-  bounded VSIX extraction, sandboxed Prettier bridge, extension CLI, scaffold/
-  hot reload/logs, bundled samples, and [EXTENSION_API.md](docs/EXTENSION_API.md).
+- [x] Native extension API/catalog, bounded `.novaext` packaging/extraction,
+  extension CLI, scaffold/hot reload/logs, bundled samples, and
+  [EXTENSION_API.md](docs/EXTENSION_API.md).
 - [x] Themes, token overrides, theme/icon styles, layout/status-bar presets,
   per-language editor overrides, keybinding editor, and settings import/export.
 
@@ -225,7 +225,7 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 - [x] Local check, full test suite, formatting hygiene, locked release build,
   benchmark coverage, and `git diff --check` green.
 - [x] Unsigned prereleases `v1.0.0-rc.1` through `v1.0.0-rc.7` published with
-  checksum-verified artifacts; rc.7 release (VS Code marketplace icon theme
+  checksum-verified artifacts; rc.7 release (packaged icon theme
   asset/font rendering):
   [v1.0.0-rc.7](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.7);
   rc.6 release (including 1.1.0–1.3.0 upgrades and installer UI polish):
@@ -351,8 +351,8 @@ Already in 1.0 baseline:
 - [x] Sandboxed WASM extension host, capabilities/limits, signed packages,
   declarative contributions, manifest/API migration, security enforcement, and
   malicious-extension tests.
-- [x] Extension CLI/scaffolding/hot reload, local/remote marketplaces, VS Code
-  declarative import, Prettier bridge, bundled examples, and API reference.
+- [x] Extension CLI/scaffolding/hot reload, Nova catalog and `.novaext`
+  packages, Node.js host with `@nova/api`, bundled examples, and API reference.
 - [x] Base theme/UI customization, keybinding editor, settings search/import/
   export, and partial localization/RTL.
 
@@ -372,7 +372,7 @@ Included in unsigned prerelease `v1.0.0-rc.6`:
 
 Included in unsigned prerelease `v1.0.0-rc.7`:
 
-- [x] VS Code marketplace icon themes (`contributes.iconThemes`) render
+- [x] Extension icon themes (`contributes.iconThemes`) render
   packaged SVG/PNG assets and ttf/otf icon fonts in the explorer, with
   qualified theme selection in Settings > UI & icons > File icons, bounded
   assets/fonts/caches, and package-root path validation.

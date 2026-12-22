@@ -97,7 +97,7 @@ Tests: `src/app/workspace_tests.rs::workspace_file_roundtrip_multi_root_and_laye
 `legacy_workspace_files_migrate_and_future_versions_are_rejected`, and settings
 round-trip tests in `src/settings/tests.rs`.
 
-## Extension API and manifests (`extension.json` / `package.json`)
+## Extension API and manifests (`extension.json`)
 
 Current API: `EXTENSION_API_VERSION = 2`;
 `SUPPORTED_EXTENSION_API_VERSIONS = [1, 2]` in `src/extensions/manifest.rs`.
@@ -127,14 +127,13 @@ Current API: `EXTENSION_API_VERSION = 2`;
 - **Snippet bodies:** string or array of lines.
 - **Theme/icon ids:** extension theme and icon-theme ids are qualified as
   `<extension_id>:<id>`; legacy bare ids still resolve when unambiguous.
-- **VS Code packages:** `package.json` is converted declaratively to API v2;
-  JavaScript/Node entry points are warned about and not executed (JS/TS debug
-  adapters are skipped unless a native `nova.debugAdapters` command is given).
-  Imported `categories`, `extensionDependencies`/`extensionPack`,
-  `nova.debugAdapters`, and `nova.taskProviders` map to v2 fields, and
-  `process` is inferred for LSP/debug/task contributions unless
-  `nova.capabilities` is explicit. Nova-specific allowlist/WASM/external
-  formatter opt-ins live under `"nova"`.
+- **Native package format only:** Nova reads `extension.json`; third-party
+  manifest formats are not imported. Extensions previously written for another
+  editor must provide a native `extension.json` with `apiVersion: 2`, a
+  relative `main` (`.js`/`.cjs`/`.mjs` for the Node.js host or `.wasm`/`.wat`
+  for the WASM sandbox), explicit `capabilities`, and native contributions.
+  JavaScript entry points import `@nova/api`; provider registrations and hooks
+  use the Nova names documented in [EXTENSION_API.md](EXTENSION_API.md).
 - **Registry state (`extensions/state.json`):** `disabled`, `configuration`,
   and `dev_links` all default when missing, so early state files containing
   only `{"disabled":[...]}` load and are rewritten with the full shape on the
@@ -160,7 +159,8 @@ Tests: `src/extensions/manifest.rs` (camelCase contract round-trip,
 `api_v1_fixtures_remain_compatible_and_v2_contract_violations_are_reported`,
 unknown API version rejection, traversal/path validation),
 `src/extensions/context.rs` (`when` expression evaluation/validation),
-`src/extensions/vscode.rs` (v2 import/capability inference),
+`src/extensions/js_host.rs` and `src/extensions/js_runtime/` (native JS host
+and `@nova/api` surface),
 `src/extensions/dev.rs` (CLI validate/test harness), and
 `src/extensions/registry.rs`
 (`legacy_state_file_defaults_missing_sections_and_preserves_disabled`,

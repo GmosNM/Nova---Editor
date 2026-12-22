@@ -39,6 +39,15 @@ pub(super) enum ClientCommand {
         position: Position,
     },
     Definition(Position),
+    Navigation {
+        kind: NavigationKind,
+        position: Position,
+    },
+    DocumentHighlights {
+        token: u64,
+        version: i32,
+        position: Position,
+    },
     References {
         token: u64,
         version: i32,
@@ -210,6 +219,17 @@ pub(super) enum ClientEvent {
     Definition {
         uri: String,
         location: Option<Location>,
+    },
+    Navigation {
+        uri: String,
+        kind: NavigationKind,
+        location: Option<Location>,
+    },
+    DocumentHighlights {
+        uri: String,
+        token: u64,
+        version: i32,
+        result: Result<Vec<DocumentHighlight>, String>,
     },
     References {
         uri: String,

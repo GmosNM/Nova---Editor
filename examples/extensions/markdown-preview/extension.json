@@ -1,0 +1,79 @@
+{
+  "name": "markdown-preview",
+  "publisher": "nova",
+  "displayName": "Markdown Preview",
+  "description": "Markdown preview powered by Nova's JavaScript extension host and webview panels.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:markdown",
+    "onCommand:nova.markdown.openPreview",
+    "onCommand:nova.markdown.openPreviewToSide",
+    "onCommand:nova.markdown.togglePreview",
+    "onCommand:nova.markdown.refreshPreview"
+  ],
+  "capabilities": [
+    "ui"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "nova.markdown.openPreview",
+        "title": "Open Preview",
+        "category": "Markdown"
+      },
+      {
+        "command": "nova.markdown.openPreviewToSide",
+        "title": "Open Preview to the Side",
+        "category": "Markdown"
+      },
+      {
+        "command": "nova.markdown.togglePreview",
+        "title": "Toggle Preview",
+        "category": "Markdown"
+      },
+      {
+        "command": "nova.markdown.refreshPreview",
+        "title": "Refresh Preview",
+        "category": "Markdown"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "nova.markdown.togglePreview",
+        "key": "ctrl+shift+v",
+        "when": "editorTextFocus && resourceLanguage == markdown"
+      },
+      {
+        "command": "nova.markdown.openPreviewToSide",
+        "key": "ctrl+k v",
+        "when": "editorTextFocus && resourceLanguage == markdown"
+      }
+    ],
+    "menus": [
+      {
+        "command": "nova.markdown.openPreviewToSide",
+        "menu": "editor/context",
+        "when": "resourceLanguage == markdown",
+        "group": "navigation"
+      },
+      {
+        "command": "nova.markdown.openPreview",
+        "menu": "commandPalette"
+      },
+      {
+        "command": "nova.markdown.openPreviewToSide",
+        "menu": "commandPalette"
+      },
+      {
+        "command": "nova.markdown.togglePreview",
+        "menu": "commandPalette"
+      },
+      {
+        "command": "nova.markdown.refreshPreview",
+        "menu": "commandPalette"
+      }
+    ]
+  }
+}

@@ -8,6 +8,18 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
+## Unreleased — Nova-native extension API
+
+- Nova now uses its own extension API end to end: packages declare native
+  `extension.json` manifests (API v2), JavaScript entry points import
+  `@nova/api` (CommonJS or ESM, version 2.0.0), and packages publish as
+  `.novaext` archives with `extension.json` at the root.
+- Third-party marketplace sources, manifest import, examples, and docs were
+  removed; the Marketplace tab now uses only the Nova catalog hosted on GitHub
+  Pages and GitHub Releases.
+- First-party Rust Tools, Python Tools, Markdown Preview, and Nova Samples
+  packages were migrated to the native API and publishable catalog assets.
+
 ## 1.0.0-rc.7 (unsigned prerelease)
 
 Unsigned prerelease published 2026-12-22 from commit
@@ -17,7 +29,7 @@ update manifests are included until release signing secrets are configured.
 
 ### Changes since 1.0.0-rc.6
 
-- Installed VS Code marketplace icon themes (`contributes.iconThemes`) now
+- Installed extension icon themes (`contributes.iconThemes`) now
   render packaged SVG/PNG icon assets and icon fonts in the explorer, with
   qualified `publisher.extension:theme` selection under Settings > UI & icons >
   File icons > Icon theme and preview before saving.
@@ -80,8 +92,8 @@ update manifests are included until release signing secrets are configured.
 
 - Extension API v2 with API v1 compatibility, `when` expression parsing and
   evaluation for menus/keybindings, categories/dependencies, and
-  debug adapter/task-provider contributions; VS Code importer maps these v2
-  fields and infers `process` unless capabilities are explicit.
+  debug adapter/task-provider contributions; native manifests declare these v2
+  fields and express capabilities explicitly.
 - Marketplace polish: category filters, update detection/actions, dependency
   and capability review, signature/trust review, offline folder install, and
   broken-update rollback with diagnostic logs.
@@ -241,15 +253,16 @@ and final sign-off.
   secret redaction/excluded paths, cancellable requests, and reviewable diffs
   with stale-file/conflict validation. Provider credentials are never stored by
   Nova.
-- Sandboxed extension platform: declarative contributions plus WASM ABI v1
-  (`wasmi`, fresh per-invocation sandbox, capabilities, fuel/memory/I/O/timeout
-  limits), Ed25519 signatures/trust policy, local marketplace sources, remote
-  VS Marketplace search/download with bounded VSIX extraction, VS Code
-  declarative importer (JavaScript entry points never executed), Extension API
-  v2 (debug adapter/task-provider contributions, categories/dependencies,
-  `when` contexts, v1 compatibility), category/offline/update/rollback
-  marketplace flows, developer scaffold/hot reload/validate/test CLI, bundled
-  samples, and a Prettier external-formatter bridge.
+- Sandboxed extension platform: native `extension.json` packages with
+  declarative contributions plus WASM ABI v1 (`wasmi`, fresh per-invocation
+  sandbox, capabilities, fuel/memory/I/O/timeout limits), Ed25519
+  signatures/trust policy, local marketplace sources, the Nova catalog
+  (GitHub Pages + GitHub Releases) with bounded `.novaext` extraction,
+  Extension API v2 (debug adapter/task-provider contributions,
+  categories/dependencies, `when` contexts, v1 compatibility),
+  category/offline/update/rollback marketplace flows, developer scaffold/hot
+  reload/validate/test CLI, bundled samples, and the Node.js JavaScript host
+  with the `@nova/api` package.
 - Customization: Dark/Light/High contrast themes, extension themes, token color
   overrides, live theme/icon editors with `nova-theme/v1` and `nova-icons/v1`
   import/export and preview, UI/layout presets, status-bar item visibility, icon
@@ -291,10 +304,10 @@ and final sign-off.
   remain accepted, explicit legacy `apiVersion: 0` migrates to 2, snake_case
   aliases normalize to canonical camelCase, and unknown/later API versions are
   rejected. v2 adds categories, dependencies, `debugAdapters`/`taskProviders`,
-  and validated/evaluated `when` clauses for menus and keybindings. VS Code
-  declarative packages continue to import with warnings for unsupported
-  contributions. Extension registry state defaults missing sections while
-  preserving disabled/configuration/dev-link data.
+  and validated/evaluated `when` clauses for menus and keybindings. Nova
+  packages use `extension.json` only; other manifest formats are not imported.
+  Extension registry state defaults missing sections while preserving
+  disabled/configuration/dev-link data.
 - See [MIGRATIONS.md](MIGRATIONS.md) for full details and test references.
 
 ### Known limitations in 1.0
@@ -303,11 +316,12 @@ and final sign-off.
 - RTL mirroring is partial (main shell and Settings navigation) with no bidi
   text shaping; editor, terminal output, Markdown preview, Explorer rows, and
   most dialogs remain LTR.
-- VS Code extension JavaScript/Node entry points are not executed (JS/TS debug
-  adapters require a native `nova.debugAdapters` command). Extension menu and
-  keybinding `when` clauses support the documented context keys/operators;
-  unsupported context keys evaluate falsy. Extension HTTP allowlist currently
-  permits plain HTTP to allowlisted hosts (prefer HTTPS hosts).
+- JavaScript extensions run through `@nova/api` in the Node.js host; newer or
+  third-party controller surfaces outside the documented API are not exposed.
+  Extension menu and keybinding `when` clauses support the documented context
+  keys/operators; unsupported context keys evaluate falsy. Extension HTTP
+  allowlist currently permits plain HTTP to allowlisted hosts (prefer HTTPS
+  hosts).
 - Terminal auto-runs are N/A in 1.0 (no project/startup auto-run hook).
 - Automatic uninstall feedback submission requires deploying
   `services/uninstall-feedback/` and setting `NOVA_UNINSTALL_FEEDBACK_URL`

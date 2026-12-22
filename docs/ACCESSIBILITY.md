@@ -18,7 +18,7 @@ tagged.
 | Font/UI scaling | Implemented (75% to 200% whole-interface UI scale) |
 | Reduced motion | Implemented (master toggle plus animation checkboxes) |
 | Localization | Partial: built-in catalogs for English, Spanish, French, German, Portuguese (Brazil), and Arabic cover the Settings shell/sections, LSP document-feature controls, accessibility/release controls, and selected command labels; user overlay support; remaining chrome/dialogs fall back to English |
-| RTL layout | Partial: RTL locale detection plus main shell chrome and Settings navigation mirroring; code, terminal output, Markdown preview, custom list rows, most standalone dialogs, the installer/uninstaller, and newer extension/index-status/language-status panels remain LTR; no bidi text shaping (audit below) |
+| RTL layout | Partial: RTL locale detection plus main shell chrome and Settings navigation mirroring; code, terminal output, extension webviews/preview, custom list rows, most standalone dialogs, the installer/uninstaller, and newer extension/index-status/language-status panels remain LTR; no bidi text shaping (audit below) |
 | Platform screen-reader verification | Manual release checklist item; verify with Windows Narrator or NVDA |
 
 ## Keyboard navigation and focus
@@ -176,7 +176,7 @@ Run on Windows with the release installer build:
    describes partial RTL mirroring, the activity bar moves to the right, the
    Explorer and side panels invert sides, top-bar tabs/toolbar and the status
    bar flow right-to-left, Settings navigation and its buttons mirror, and the
-   editor, terminal, and Markdown preview remain left-to-right. Record any
+   editor, terminal, and extension webviews/preview remain left-to-right. Record any
    bidirectional text-order issues caused by egui's lack of bidi shaping.
 10. Record the Windows version, assistive technology version, and any issues
     in the release checklist.

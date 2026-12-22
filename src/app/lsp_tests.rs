@@ -1639,13 +1639,13 @@ fn server_actions_require_an_active_language_server() {
     editor.request_editor_action(false);
     assert_eq!(editor.status, "This action requires an active language server");
     editor.request_organize_imports();
-    assert_eq!(editor.status, "Organize imports requires an active language server");
+    assert_eq!(editor.status, "Organize imports requires an active language server or provider");
     assert!(editor.action_snapshot.is_none());
     editor.request_source_action_kind("source.fixAll", "Fix all");
-    assert_eq!(editor.status, "Fix all requires an active language server");
+    assert_eq!(editor.status, "Fix all requires an active language server or provider");
     assert!(editor.lsp_tools.pending_action_title.is_none());
     editor.format_selection();
-    assert_eq!(editor.status, "Format selection requires an active language server");
+    assert_eq!(editor.status, "Format selection requires an active language server or provider");
     editor.request_hierarchy(HierarchyKind::Call);
     assert_eq!(editor.status, "Language server unavailable for hierarchy");
     editor.request_hierarchy(HierarchyKind::Type);

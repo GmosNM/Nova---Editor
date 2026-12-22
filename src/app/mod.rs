@@ -7,7 +7,11 @@ mod dialogs;
 mod editing;
 mod editing_tools;
 mod explorer;
+mod extension_media;
 mod extensions_ui;
+mod extensions_bridge;
+mod extensions_controllers_ui;
+mod extensions_providers;
 mod file_icons;
 mod files;
 mod git;
@@ -486,7 +490,6 @@ struct EditorApp {
     force_quit: bool,
     welcome_open: bool,
     close_tab_pending: Option<String>,
-    markdown_preview: bool,
     split: Option<split::SplitState>,
     search: SearchState,
     lsp: LspClient,
@@ -513,6 +516,9 @@ struct EditorApp {
     lsp_change_pending: bool,
     lsp_change_ready: Option<Instant>,
     lsp_document_sync_needed: bool,
+    js_features_revision: u64,
+    js_features_path: Option<PathBuf>,
+    js_command_origins: HashMap<String, String>,
     diagnostics_dirty: bool,
     diagnostics_ready: Option<Instant>,
     large_document_mode: bool,
@@ -621,6 +627,7 @@ struct EditorApp {
     test_ui: test_ui::TestUiState,
     extensions: crate::extensions::ExtensionManager,
     extensions_ui: extensions_ui::ExtensionsUiState,
+    extensions_bridge: extensions_bridge::JsBridgeUiState,
     extension_lint_dirty: bool,
     extension_lint_ready: Option<Instant>,
     extension_lint_key: Option<String>,
@@ -750,7 +757,6 @@ impl EditorApp {
             force_quit: false,
             welcome_open: false,
             close_tab_pending: None,
-            markdown_preview: false,
             split: None,
             search: SearchState::default(),
             lsp: LspClient::default(),
@@ -777,6 +783,9 @@ impl EditorApp {
             lsp_change_pending: false,
             lsp_change_ready: None,
             lsp_document_sync_needed: false,
+            js_features_revision: 0,
+            js_features_path: None,
+            js_command_origins: HashMap::new(),
             diagnostics_dirty: false,
             diagnostics_ready: None,
             large_document_mode: false,
@@ -884,7 +893,13 @@ impl EditorApp {
             test_manager: crate::testing::TestManager::new(),
             test_ui: test_ui::TestUiState::default(),
             extensions,
-            extensions_ui: extensions_ui::ExtensionsUiState::default(),
+            extensions_ui: {
+                let mut state = extensions_ui::ExtensionsUiState::default();
+                state.remote_catalog_url = config.extensions.catalog_url.trim().to_string();
+                state.remote_show_media = config.extensions.show_media;
+                state
+            },
+            extensions_bridge: extensions_bridge::JsBridgeUiState::default(),
             extension_lint_dirty: false,
             extension_lint_ready: None,
             extension_lint_key: None,
@@ -951,16 +966,6 @@ impl EditorApp {
         if self.mode == Mode::Insert {
             self.undo_group_active = true;
         }
-        if self.undo.len() > 200 {
-            let removed = self.undo.remove(0);
-            self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
-        }
-        if memory_bytes > MAX_UNDO_HISTORY_BYTES {
-            while self.undo.len() > 1 && self.history_bytes > MAX_UNDO_HISTORY_BYTES {
-                let removed = self.undo.remove(0);
-                self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
-            }
-        }
         self.trim_history();
     }
 
@@ -990,19 +995,21 @@ impl EditorApp {
     }
 
     fn trim_history(&mut self) {
-        let undo_extra = self.undo.len().saturating_sub(200);
-        for _ in 0..undo_extra {
-            if let Some(removed) = self.undo.first().cloned() {
-                self.undo.remove(0);
-                self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
-            }
+        while self.undo.len() > 200 {
+            let removed = self.undo.remove(0);
+            self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
         }
-        let redo_extra = self.redo.len().saturating_sub(200);
-        for _ in 0..redo_extra {
-            if let Some(removed) = self.redo.first().cloned() {
-                self.redo.remove(0);
-                self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
-            }
+        while self.redo.len() > 200 {
+            let removed = self.redo.remove(0);
+            self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
+        }
+        while self.undo.len() > 1 && self.history_bytes > MAX_UNDO_HISTORY_BYTES {
+            let removed = self.undo.remove(0);
+            self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
+        }
+        while self.redo.len() > 1 && self.history_bytes > MAX_UNDO_HISTORY_BYTES {
+            let removed = self.redo.remove(0);
+            self.history_bytes = self.history_bytes.saturating_sub(removed.memory_bytes);
         }
     }
 
@@ -1010,6 +1017,7 @@ impl EditorApp {
         self.promote_active_preview_tab();
         self.sync_active_snippet();
         self.modified = true;
+        self.js_features_revision = self.js_features_revision.wrapping_add(1);
         let active_id = self.tabs.active().recovery_name.clone();
         self.tab_syntax.remove(&active_id);
         self.syntax_dirty = true;
@@ -1080,7 +1088,7 @@ impl EditorApp {
     }
 
     fn request_inlay_hints_if_due(&mut self) {
-        if !self.config.inlay_hints || !self.lsp.has_active_document() {
+        if !self.config.inlay_hints || self.file.is_none() {
             self.inlay_hints_dirty = false;
             return;
         }
@@ -1094,7 +1102,7 @@ impl EditorApp {
         }
         self.inlay_hints_dirty = false;
         self.inlay_hints_ready = None;
-        self.lsp.request_inlay_hints();
+        self.request_inlay_hints_with_providers();
     }
 
     fn request_diagnostics_if_due(&mut self) {
@@ -1563,7 +1571,7 @@ impl EditorApp {
                 .mouse_hover_started_at
                 .is_some_and(|started_at| time - started_at >= 0.45)
         {
-            self.lsp.request_hover_details(self.lsp_position_at(target));
+            self.request_hover_with_providers(self.lsp_position_at(target), true);
             self.mouse_hover_requested = true;
         }
     }
@@ -1574,7 +1582,6 @@ impl EditorApp {
         if self.search.open
             || self.reviewing_ai_change()
             || self.close_tab_pending.is_some()
-            || (self.markdown_preview && self.is_markdown())
             || self.explorer.has_keyboard_focus(ctx)
             || self.welcome_open
             || self.explorer.operation_open()
@@ -2039,6 +2046,7 @@ pub(crate) fn run(launch: crate::platform::cli::LaunchRequest) -> eframe::Result
             app.lsp
                 .set_repaint_context(creation_context.egui_ctx.clone());
             if let Some(path) = workspace_path {
+                app.restore_trusted_workspaces();
                 open_startup_workspace(&mut app, path);
             } else if restore_on_startup {
                 app.restore_session();

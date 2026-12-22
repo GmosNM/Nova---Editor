@@ -13,7 +13,13 @@ pub(super) struct SplitState {
 }
 
 impl EditorApp {
-    pub(super) fn open_lsp_definition_in_split(&mut self, path: PathBuf, position: lsp::Position) {
+    pub(super) fn open_lsp_location_in_split(
+        &mut self,
+        path: PathBuf,
+        position: lsp::Position,
+        label: &str,
+        error_label: &str,
+    ) {
         let source_id = self.tabs.active().recovery_name.clone();
         self.store_active_syntax_state();
         match self.tabs.open_path(path.clone()) {
@@ -47,12 +53,12 @@ impl EditorApp {
                 self.cursor_follow_pending = true;
                 self.editor_focus_pending = true;
                 self.focus_initialized = false;
-                self.status = format!("Definition: {}", path.display());
+                self.status = format!("{label}: {}", path.display());
                 self.lsp_document_sync_needed = true;
             }
             Err(error) => {
                 self.load_active_syntax_state();
-                self.status = format!("Open definition failed: {error}");
+                self.status = format!("Open {error_label} failed: {error}");
             }
         }
     }
@@ -204,15 +210,6 @@ impl EditorApp {
         true
     }
 
-    pub(super) fn toggle_markdown_preview(&mut self) {
-        if self.is_markdown() {
-            self.markdown_preview = !self.markdown_preview;
-            self.focus_initialized = false;
-        } else {
-            self.status = "Open a Markdown file to preview it".into();
-        }
-    }
-
     pub(super) fn toggle_split_editor(&mut self) {
         if self.split.take().is_some() {
             self.split_picker_pending = false;
@@ -306,46 +303,7 @@ impl EditorApp {
     }
 
     pub(super) fn show_active_document(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.markdown_preview && self.is_markdown() {
-            if shortcut_pressed(ctx, &self.config.keys.save_as) {
-                self.save_as();
-            } else if shortcut_pressed(ctx, &self.config.keys.save) {
-                self.save_file();
-            }
-            let text = self.lines.join("\n");
-            let palette = self.palette;
-            let repair_id = egui::Id::unique(("markdown-paste-repair", &self.recovery_name));
-            let mut repair_paste = ctx.data_mut(|data| data.get_temp(repair_id).unwrap_or(false));
-            if ui
-                .checkbox(&mut repair_paste, "Undo old paste indentation in preview")
-                .on_hover_text(
-                    "Preview-only recovery for a buffer pasted with an older version. Uses the \
-                     current indentation width. Turn off for normal Markdown; the file is not changed.",
-                )
-                .changed()
-            {
-                ctx.data_mut(|data| data.insert_temp(repair_id, repair_paste));
-            }
-            let repaired;
-            let preview_text = if repair_paste {
-                repaired = markdown::undo_paste_autoindent(&text, self.active_tab_size());
-                repaired.as_str()
-            } else {
-                &text
-            };
-            egui::ScrollArea::vertical()
-                .id_salt(("markdown-preview", &self.recovery_name))
-                .show(ui, |ui| {
-                    markdown::render_preview(
-                        ui,
-                        preview_text,
-                        &mut self.syntax_highlighter,
-                        &palette,
-                    )
-                });
-        } else {
-            self.show_editor(ui, ctx);
-        }
+        self.show_editor(ui, ctx);
     }
 
     fn render_split_pane(

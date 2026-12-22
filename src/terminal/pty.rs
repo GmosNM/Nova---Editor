@@ -41,6 +41,7 @@ pub(super) enum PtyRequest {
 }
 
 pub(super) enum PtyEvent {
+    Started(u32),
     Output(Vec<u8>),
     Exited(Option<i32>),
     Closed,
@@ -108,6 +109,7 @@ struct PtyProcess {
     process: OwnedHandle,
     pseudo: PseudoConsole,
     input: File,
+    pid: u32,
 }
 
 impl Drop for PtyProcess {
@@ -314,6 +316,7 @@ impl PtyProcess {
             process: process_handle,
             pseudo,
             input,
+            pid: process_info.dwProcessId,
         })
     }
 
@@ -330,6 +333,10 @@ impl PtyProcess {
         if let Ok(api) = super::conpty_runtime::api() {
             unsafe { (api.resize)(self.pseudo.0, size) };
         }
+    }
+
+    fn pid(&self) -> u32 {
+        self.pid
     }
 
     fn has_exited(&self) -> bool {
@@ -419,6 +426,7 @@ pub(super) fn spawn_worker(
                 return;
             }
         };
+        let _ = events.send(PtyEvent::Started(process.pid()));
         loop {
             match requests.recv_timeout(Duration::from_millis(80)) {
                 Ok(PtyRequest::Write(bytes)) => {
@@ -537,6 +545,7 @@ mod tests {
                 break;
             }
             match events.recv_timeout(remaining.min(Duration::from_millis(80))) {
+                Ok(PtyEvent::Started(_)) => {}
                 Ok(PtyEvent::Output(bytes)) => output.bytes.extend_from_slice(&bytes),
                 Ok(PtyEvent::Exited(code)) => {
                     output.exit_code = code;
@@ -693,6 +702,7 @@ mod tests {
         let mut sent_resize = false;
         while Instant::now() < deadline {
             match events.recv_timeout(Duration::from_millis(80)) {
+                Ok(PtyEvent::Started(_)) => {}
                 Ok(PtyEvent::Output(chunk)) => {
                     bytes.extend_from_slice(&chunk);
                     if !sent_resize

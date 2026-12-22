@@ -224,7 +224,7 @@ fn collect_files(
         let file_type = entry.file_type().map_err(|e| e.to_string())?;
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str == ".git" || name_str == "target" || name_str == "node_modules" {
+        if name_str == ".git" || name_str == "target" {
             continue;
         }
         let child_relative = relative.join(&name);

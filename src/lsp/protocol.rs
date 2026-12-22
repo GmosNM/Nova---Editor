@@ -320,6 +320,10 @@ pub(super) fn parse_server_capabilities(value: &Value) -> ServerCapabilities {
         completion: has_provider("completionProvider"),
         hover: has_provider("hoverProvider"),
         definition: has_provider("definitionProvider"),
+        declaration: has_provider("declarationProvider"),
+        implementation: has_provider("implementationProvider"),
+        type_definition: has_provider("typeDefinitionProvider"),
+        document_highlights: has_provider("documentHighlightProvider"),
         references: has_provider("referencesProvider"),
         rename: has_provider("renameProvider"),
         document_symbols: has_provider("documentSymbolProvider"),
@@ -806,6 +810,21 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
                     result: Err(error),
                 });
             }
+            PendingRequest::Navigation(uri, kind) => {
+                let _ = events.send(ClientEvent::Navigation {
+                    uri,
+                    kind,
+                    location: None,
+                });
+            }
+            PendingRequest::DocumentHighlights(uri, token, version) => {
+                let _ = events.send(ClientEvent::DocumentHighlights {
+                    uri,
+                    token,
+                    version,
+                    result: Err(error),
+                });
+            }
             PendingRequest::DocumentSymbols(uri, token, version) => {
                 let _ = events.send(ClientEvent::DocumentSymbols {
                     uri,
@@ -930,6 +949,47 @@ pub(super) fn handle_response(request: PendingRequest, message: &Value, events: 
         PendingRequest::Definition(uri) => {
             let location = parse_location(&result);
             let _ = events.send(ClientEvent::Definition { uri, location });
+        }
+        PendingRequest::Navigation(uri, kind) => {
+            let location = parse_location(&result);
+            let _ = events.send(ClientEvent::Navigation {
+                uri,
+                kind,
+                location,
+            });
+        }
+        PendingRequest::DocumentHighlights(uri, token, version) => {
+            let result = if result.is_null() {
+                Ok(Vec::new())
+            } else if let Some(items) = result.as_array() {
+                items
+                    .iter()
+                    .map(|item| {
+                        let range = item
+                            .get("range")
+                            .and_then(parse_range)
+                            .ok_or_else(|| "Invalid document highlight range".to_owned())?;
+                        let kind = item
+                            .get("kind")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(1)
+                            .clamp(1, 3) as u8;
+                        Ok(DocumentHighlight {
+                            start: range.start,
+                            end: range.end,
+                            kind,
+                        })
+                    })
+                    .collect()
+            } else {
+                Err("Invalid document highlights response".to_owned())
+            };
+            let _ = events.send(ClientEvent::DocumentHighlights {
+                uri,
+                token,
+                version,
+                result,
+            });
         }
         PendingRequest::References(uri, token, version) => {
             let result = if result.is_null() {

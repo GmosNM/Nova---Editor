@@ -272,6 +272,25 @@ fn workspace_trust_prompt_gating_and_session_persistence() {
 }
 
 #[test]
+fn restore_trusted_workspaces_matches_session_for_workspace_argument() {
+    let base = temp_dir("trust-cli");
+    let root = base.join("root");
+    fs::create_dir_all(&root).unwrap();
+    let config_dir = base.join("config");
+    let mut first = editor_with_config_dir(&config_dir);
+    first.open_workspace_path(root.clone());
+    first.approve_workspace_trust();
+    first.persist_session().unwrap();
+
+    let mut second = editor_with_config_dir(&config_dir);
+    second.restore_trusted_workspaces();
+    second.open_workspace_path(root.clone());
+    assert!(second.workspace_trusted());
+    assert!(!second.workspace_state.trust_prompt_open);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
 fn workspace_tabs_cycle_pin_recent_and_switcher() {
     let base = temp_dir("workspace-tabs");
     let root_a = base.join("alpha");

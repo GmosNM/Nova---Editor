@@ -50,6 +50,11 @@ pub(super) struct PtySession {
     pub(super) task_mode: bool,
     pub(super) task_output_next_row: usize,
     pub(super) task_finished_reported: bool,
+    pub(super) pid: Option<u32>,
+    pub(super) active_shell_execution: Option<u64>,
+    pub(super) active_shell_output: String,
+    pub(super) next_shell_execution_id: u64,
+    pub(super) pending_shell_events: Vec<TerminalShellExecutionEvent>,
 }
 
 impl PtySession {
@@ -208,6 +213,11 @@ impl PtySession {
             task_mode: false,
             task_output_next_row: 0,
             task_finished_reported: false,
+            pid: None,
+            active_shell_execution: None,
+            active_shell_output: String::new(),
+            next_shell_execution_id: 1,
+            pending_shell_events: Vec::new(),
         };
         if config.shell_integration
             && !integration_via_launch
@@ -227,10 +237,17 @@ impl PtySession {
         let mut received = false;
         loop {
             match self.receiver.try_recv() {
+                Ok(pty::PtyEvent::Started(pid)) => {
+                    self.pid = Some(pid);
+                }
                 Ok(pty::PtyEvent::Output(bytes)) => {
                     let text = decode_utf8_chunk(&mut self.pending_utf8, &bytes);
                     if !text.is_empty() {
                         self.emulator.feed(&text);
+                        if self.active_shell_execution.is_some() && self.active_shell_output.len() < 64 * 1024 {
+                            let remaining = 64 * 1024 - self.active_shell_output.len();
+                            self.active_shell_output.extend(text.chars().take(remaining));
+                        }
                         self.received_output = true;
                         received = true;
                     }
@@ -249,6 +266,21 @@ impl PtySession {
                         };
                         self.emulator
                             .feed(&format!("\r\n\x1b[90m{suffix}\x1b[0m\r\n"));
+                        if let Some(execution_id) = self.active_shell_execution.take() {
+                            let command_line = self
+                                .running_command
+                                .clone()
+                                .or_else(|| self.last_command.clone())
+                                .unwrap_or_default();
+                            self.pending_shell_events.push(TerminalShellExecutionEvent {
+                                execution_id,
+                                finished: true,
+                                command_line,
+                                cwd: self.working_directory.clone(),
+                                exit_code: self.last_exit_code,
+                                output: Some(std::mem::take(&mut self.active_shell_output)),
+                            });
+                        }
                         if let Some(command) = self.running_command.take() {
                             let duration = self
                                 .command_started
@@ -318,8 +350,41 @@ impl PtySession {
                         );
                         self.command_started = Some(Instant::now());
                     }
+                    if self.active_shell_execution.is_none() {
+                        let execution_id = self.next_shell_execution_id;
+                        self.next_shell_execution_id += 1;
+                        self.active_shell_execution = Some(execution_id);
+                        self.active_shell_output.clear();
+                        self.pending_shell_events.push(TerminalShellExecutionEvent {
+                            execution_id,
+                            finished: false,
+                            command_line: self
+                                .running_command
+                                .clone()
+                                .or_else(|| self.last_command.clone())
+                                .unwrap_or_default(),
+                            cwd: self.working_directory.clone(),
+                            exit_code: None,
+                            output: None,
+                        });
+                    }
                 }
                 emulator::ShellIntegrationEvent::CommandFinished(code) => {
+                    let command_line = self
+                        .running_command
+                        .clone()
+                        .or_else(|| self.last_command.clone())
+                        .unwrap_or_default();
+                    if let Some(execution_id) = self.active_shell_execution.take() {
+                        self.pending_shell_events.push(TerminalShellExecutionEvent {
+                            execution_id,
+                            finished: true,
+                            command_line: command_line.clone(),
+                            cwd: self.working_directory.clone(),
+                            exit_code: code,
+                            output: Some(std::mem::take(&mut self.active_shell_output)),
+                        });
+                    }
                     if self.running_command.is_some() || self.last_command.is_some() {
                         let command = self
                             .running_command

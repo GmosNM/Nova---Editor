@@ -277,6 +277,7 @@ impl EditorApp {
             && !self.git_push_confirmation_open()
             && !self.extensions_ui.open
             && self.extensions_ui.review.is_none()
+            && !self.extensions_bridge.dialog_active(&self.extensions)
             && !shortcut_pressed(ctx, &self.config.keys.command_palette)
             && !shortcut_pressed(ctx, &self.config.keys.project_run)
             && !shortcut_pressed(ctx, &self.config.keys.project_test)
@@ -399,9 +400,7 @@ impl EditorApp {
             }
         });
         if let Some((extension_id, command)) = menu_extension_command {
-            if let Err(error) = self.run_extension_command(&extension_id, &command) {
-                self.status = format!("{extension_id}: {error}");
-            }
+            self.dispatch_extension_command(&extension_id, &command);
         }
         if let Some(kind) = menu_inline {
             self.ai_chat.open = true;
@@ -541,7 +540,6 @@ impl EditorApp {
         self.search.open
             || self.reviewing_ai_change()
             || self.close_tab_pending.is_some()
-            || (self.markdown_preview && self.is_markdown())
             || self.explorer.has_keyboard_focus(ctx)
             || self.welcome_open
             || self.explorer.operation_open()
@@ -1066,6 +1064,12 @@ impl EditorApp {
         } else {
             self.lsp.diagnostics()
         };
+        let pane_js_decorations = self.active_js_decorations();
+        let document_highlights = if self.split_render_inactive {
+            Vec::new()
+        } else {
+            self.lsp.document_highlights().to_vec()
+        };
         let start_visual = if wrapped.is_empty() {
             0
         } else {
@@ -1280,6 +1284,75 @@ impl EditorApp {
                     ),
                 );
             }
+            for (style, range, _hover) in &pane_js_decorations {
+                if range.start_line as usize > row || row > range.end_line as usize {
+                    continue;
+                }
+                let background = super::extensions_providers::js_decoration_color(&style.background);
+                let whole_line = style.whole_line;
+                let raw_start = if range.start_line as usize == row {
+                    utf16_column_to_char_index(line, range.start_character)
+                } else {
+                    0
+                };
+                let raw_end = if range.end_line as usize == row {
+                    utf16_column_to_char_index(line, range.end_character)
+                } else {
+                    line_char_len
+                };
+                if background.is_some() && (whole_line || raw_start < raw_end) {
+                    let deco_rect = if whole_line {
+                        line_rect
+                    } else {
+                        let start = raw_start.max(segment.start_col);
+                        let end = raw_end.min(segment.end_col);
+                        if start >= end {
+                            continue;
+                        }
+                        Rect::from_min_max(
+                            Pos2::new(display_x(start), y + 1.0),
+                            Pos2::new(display_x(end), y + line_height - 1.0),
+                        )
+                    };
+                    painter.rect_filled(deco_rect, 1.0, background.unwrap_or(self.palette.muted));
+                }
+                let border_color = super::extensions_providers::js_decoration_color(&style.border_color)
+                    .or_else(|| super::extensions_providers::js_decoration_color(&style.border));
+                if let Some(border_color) = border_color
+                    && !whole_line
+                    && raw_start < raw_end
+                {
+                    let start = raw_start.max(segment.start_col);
+                    let end = raw_end.min(segment.end_col);
+                    if start < end && style.border.eq_ignore_ascii_case("border") {
+                        let deco_rect = Rect::from_min_max(
+                            Pos2::new(display_x(start), y + 1.0),
+                            Pos2::new(display_x(end), y + line_height - 1.0),
+                        );
+                        painter.rect_stroke(
+                            deco_rect,
+                            1.0,
+                            Stroke::new(1.0, border_color),
+                            egui::StrokeKind::Inside,
+                        );
+                    } else if start < end {
+                        let left = display_x(start);
+                        let right = display_x(end);
+                        if style.border.eq_ignore_ascii_case("underline") {
+                            painter.line_segment(
+                                [Pos2::new(left, y + line_height - 2.0), Pos2::new(right, y + line_height - 2.0)],
+                                Stroke::new(1.0, border_color),
+                            );
+                        }
+                    }
+                }
+                if style.whole_line && let Some(border_color) = border_color {
+                    painter.line_segment(
+                        [Pos2::new(line_rect.left(), y), Pos2::new(line_rect.right(), y)],
+                        Stroke::new(1.0, border_color),
+                    );
+                }
+            }
             if row == self.row {
                 painter.rect_filled(line_rect, 0.0, self.palette.surface);
                 painter.rect_filled(
@@ -1344,6 +1417,46 @@ impl EditorApp {
                     Rect::from_min_size(Pos2::new(text_left - 4.0, y), Vec2::new(3.0, line_height)),
                     0.0,
                     diagnostic_color_for(diagnostic, &self.palette),
+                );
+            }
+            for highlight in &document_highlights {
+                let start_row = highlight.start.line as usize;
+                let end_row = highlight.end.line as usize;
+                if row < start_row || row > end_row {
+                    continue;
+                }
+                let raw_start = if row == start_row {
+                    utf16_column_to_char_index(line, highlight.start.character)
+                } else {
+                    0
+                };
+                let raw_end = if row == end_row {
+                    utf16_column_to_char_index(line, highlight.end.character).max(raw_start + 1)
+                } else {
+                    line_char_len.max(1)
+                };
+                if raw_end <= segment.start_col || raw_start >= segment.end_col {
+                    continue;
+                }
+                let highlight_start = raw_start.max(segment.start_col);
+                let highlight_end = raw_end.min(segment.end_col).max(highlight_start + 1);
+                let base = match highlight.kind {
+                    2 => self.palette.insert,
+                    3 => self.palette.warning,
+                    _ => self.palette.accent,
+                };
+                let alpha = match highlight.kind {
+                    2 => 42,
+                    3 => 54,
+                    _ => 58,
+                };
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(display_x(highlight_start), y + 1.0),
+                        Pos2::new(display_x(highlight_end), y + line_height - 1.0),
+                    ),
+                    1.0,
+                    Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha),
                 );
             }
             let mut whitespace_selection: Vec<(usize, usize)> = Vec::new();
@@ -1618,6 +1731,33 @@ impl EditorApp {
                     && !self.folded_functions.contains(&row))
                 .then_some(self.line_ending),
             );
+            for (style, range, _hover) in &pane_js_decorations {
+                if range.start_line as usize > row || row > range.end_line as usize {
+                    continue;
+                }
+                if !style.before.is_empty() && range.start_line as usize == row {
+                    let col = utf16_column_to_char_index(line, range.start_character)
+                        .clamp(segment.start_col, segment.end_col);
+                    painter.text(
+                        Pos2::new(display_x(col), y + 2.0),
+                        Align2::RIGHT_BOTTOM,
+                        &style.before,
+                        font.clone(),
+                        self.palette.muted,
+                    );
+                }
+                if !style.after.is_empty() && range.end_line as usize == row {
+                    let col = utf16_column_to_char_index(line, range.end_character)
+                        .clamp(segment.start_col, segment.end_col);
+                    painter.text(
+                        Pos2::new(display_x(col) + char_width, y + 2.0),
+                        Align2::LEFT_TOP,
+                        &style.after,
+                        font.clone(),
+                        self.palette.muted,
+                    );
+                }
+            }
             for link in &row_document_links {
                 let raw_start = if link.start.line as usize == row {
                     utf16_column_to_char_index(line, link.start.character)

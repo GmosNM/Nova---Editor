@@ -358,6 +358,11 @@ fn test_session(id: u64) -> PtySession {
         task_mode: false,
         task_output_next_row: 0,
         task_finished_reported: false,
+        pid: None,
+        active_shell_execution: None,
+        active_shell_output: String::new(),
+        next_shell_execution_id: 1,
+        pending_shell_events: Vec::new(),
     }
 }
 

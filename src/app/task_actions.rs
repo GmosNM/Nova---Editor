@@ -24,6 +24,27 @@ impl EditorApp {
                 tasks.push(task.clone());
             }
         }
+        for task_spec in self.extensions.js_tasks() {
+            let task = TaskDefinition {
+                name: task_spec.name,
+                command: task_spec.command,
+                args: task_spec.args,
+                cwd: task_spec.cwd,
+                env: task_spec.env,
+                shell: String::new(),
+                group: task_spec.group,
+                problem_matcher: task_spec.problem_matcher,
+                depends_on: task_spec.depends_on,
+                background: task_spec.background,
+            };
+            if task.is_complete()
+                && !tasks
+                    .iter()
+                    .any(|existing| existing.name.eq_ignore_ascii_case(&task.name))
+            {
+                tasks.push(task);
+            }
+        }
         for (_, provider) in self.extensions.task_providers(self.workspace_trusted()) {
             for contribution in &provider.tasks {
                 let task = TaskDefinition {
@@ -163,6 +184,16 @@ impl EditorApp {
         self.task_center.task_center_open = true;
         self.task_center.task_tab = TaskCenterTab::Output;
         self.task_clear_task_completion_seen();
+    }
+
+    pub(super) fn task_run_extension_task(&mut self, task: TaskDefinition) {
+        if !self.ensure_workspace_trusted("extension tasks") {
+            return;
+        }
+        let context = self.task_variable_context(BTreeMap::new());
+        if let Err(error) = self.task_start_sequence(vec![task], context, None) {
+            self.task_report_error(error);
+        }
     }
 
     pub(super) fn task_start_task_by_name(&mut self, name: &str) {

@@ -8,7 +8,7 @@ use crate::settings::{ThemeChoice, ThemeOverrides, parse_hex_color};
 
 pub const EXTENSION_API_VERSION: u32 = 2;
 pub const SUPPORTED_EXTENSION_API_VERSIONS: &[u32] = &[1, 2];
-pub const MAX_MANIFEST_BYTES: usize = 512 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_TEMPLATE_FILES: usize = 64;
 pub const MAX_TEMPLATE_BYTES: usize = 256 * 1024;
 
@@ -173,12 +173,27 @@ where
 pub struct ConfigPropertySchema {
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
     pub default: Option<serde_json::Value>,
     pub description: String,
     #[serde(rename = "enum")]
     pub enum_values: Vec<serde_json::Value>,
     pub minimum: Option<f64>,
     pub maximum: Option<f64>,
+}
+
+impl ConfigPropertySchema {
+    pub fn allowed_types(&self) -> Vec<&str> {
+        if !self.types.is_empty() {
+            return self.types.iter().map(String::as_str).collect();
+        }
+        if self.kind.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.kind.as_str()]
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -415,6 +430,10 @@ pub struct ExtensionManifest {
     pub publisher: String,
     pub version: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screenshots: Vec<String>,
     #[serde(alias = "api_version")]
     pub api_version: u32,
     pub main: Option<String>,
@@ -426,6 +445,8 @@ pub struct ExtensionManifest {
     #[serde(alias = "categories")]
     pub categories: Vec<String>,
     pub dependencies: BTreeMap<String, String>,
+    #[serde(alias = "node_permissions")]
+    pub node_permissions: bool,
     pub contributes: Contributions,
 }
 
@@ -437,6 +458,8 @@ impl Default for ExtensionManifest {
             publisher: "local".to_owned(),
             version: "0.1.0".to_owned(),
             description: String::new(),
+            icon: String::new(),
+            screenshots: Vec::new(),
             api_version: EXTENSION_API_VERSION,
             main: None,
             capabilities: Vec::new(),
@@ -444,21 +467,15 @@ impl Default for ExtensionManifest {
             activation_events: Vec::new(),
             categories: Vec::new(),
             dependencies: BTreeMap::new(),
+            node_permissions: false,
             contributes: Contributions::default(),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PackageFormat {
-    Nova,
-    VsCode,
-}
-
 #[derive(Clone, Debug)]
 pub struct LoadedManifest {
     pub manifest: ExtensionManifest,
-    pub format: PackageFormat,
     pub warnings: Vec<String>,
 }
 
@@ -546,6 +563,16 @@ impl ExtensionManifest {
                 errors.push(format!("main path '{main}' escapes the extension package"));
             }
         }
+        if !self.icon.trim().is_empty() && !safe_relative_path(self.icon.trim()) {
+            errors.push(format!("icon path '{}' escapes the extension package", self.icon));
+        }
+        for screenshot in &self.screenshots {
+            if !safe_relative_path(screenshot.trim()) {
+                errors.push(format!(
+                    "screenshot path '{screenshot}' escapes the extension package"
+                ));
+            }
+        }
         for host in &self.network_allowlist {
             if host.trim().is_empty()
                 || host.contains(['/', '\\', ' ', '\t'])
@@ -603,14 +630,16 @@ impl ExtensionManifest {
             }
         }
         for property in self.contributes.configuration.properties.values() {
-            let kind = property.kind.as_str();
-            if !property.kind.is_empty()
-                && !matches!(
-                    kind,
-                    "string" | "number" | "integer" | "boolean" | "array" | "object"
-                )
-            {
-                errors.push(format!("unsupported configuration type '{kind}'"));
+            let kinds = property.allowed_types();
+            for kind in kinds.iter().copied() {
+                if !kind.is_empty()
+                    && !matches!(
+                        kind,
+                        "string" | "number" | "integer" | "boolean" | "array" | "object" | "null"
+                    )
+                {
+                    errors.push(format!("unsupported configuration type '{kind}'"));
+                }
             }
             if let (Some(min), Some(max)) = (property.minimum, property.maximum)
                 && min > max
@@ -618,12 +647,15 @@ impl ExtensionManifest {
                 errors.push("configuration minimum cannot exceed maximum".to_owned());
             }
             if let Some(default) = &property.default
-                && !type_matches(kind, default)
+                && !default.is_null()
+                && !kinds.is_empty()
+                && !kinds.iter().any(|kind| type_matches(*kind, default))
             {
                 errors.push("configuration default does not match its declared type".to_owned());
             }
             if !property.enum_values.is_empty()
                 && let Some(default) = &property.default
+                && !default.is_null()
                 && !property.enum_values.contains(default)
             {
                 errors.push("configuration default is not one of the enum values".to_owned());
@@ -925,6 +957,7 @@ fn type_matches(kind: &str, value: &serde_json::Value) -> bool {
         "boolean" => value.is_boolean(),
         "array" => value.is_array(),
         "object" => value.is_object(),
+        "null" => value.is_null(),
         _ => false,
     }
 }
@@ -956,6 +989,16 @@ pub fn version_is_newer(candidate: &str, current: &str) -> bool {
         (Some(candidate), Some(current)) => candidate > current,
         _ => false,
     }
+}
+
+pub fn is_javascript_entry_point(input: &str) -> bool {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".js") || lower.ends_with(".cjs") || lower.ends_with(".mjs") {
+        return true;
+    }
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    !file_name.is_empty() && !file_name.contains('.')
 }
 
 pub fn safe_relative_path(input: &str) -> bool {
@@ -1009,6 +1052,26 @@ pub fn resolve_package_path(root: &Path, relative: &str) -> Option<PathBuf> {
     Some(canonical)
 }
 
+pub fn resolve_extension_entry_point(root: &Path, relative: &str) -> Option<PathBuf> {
+    if let Some(path) = resolve_package_path(root, relative) {
+        return Some(path);
+    }
+    if !is_javascript_entry_point(relative) {
+        return None;
+    }
+    let normalized = relative.trim().replace('\\', "/");
+    let file_name = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
+    if file_name.contains('.') {
+        return None;
+    }
+    for suffix in ["js", "cjs", "mjs"] {
+        if let Some(path) = resolve_package_path(root, &format!("{normalized}.{suffix}")) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 pub fn load_manifest_from_dir(dir: &Path) -> Result<LoadedManifest, String> {
     let nova_path = dir.join("extension.json");
     if nova_path.is_file() {
@@ -1025,7 +1088,11 @@ pub fn load_manifest_from_dir(dir: &Path) -> Result<LoadedManifest, String> {
             return Err(errors.join("; "));
         }
         if let Some(main) = manifest.main.as_deref()
-            && resolve_package_path(dir, main).is_none()
+            && if is_javascript_entry_point(main) {
+                resolve_extension_entry_point(dir, main).is_none()
+            } else {
+                resolve_package_path(dir, main).is_none()
+            }
         {
             return Err(format!("Extension entry point '{main}' was not found"));
         }
@@ -1036,27 +1103,10 @@ pub fn load_manifest_from_dir(dir: &Path) -> Result<LoadedManifest, String> {
         }
         return Ok(LoadedManifest {
             manifest,
-            format: PackageFormat::Nova,
             warnings: Vec::new(),
         });
     }
-    let package_path = dir.join("package.json");
-    if package_path.is_file() {
-        let bytes = fs::read(&package_path)
-            .map_err(|error| format!("Could not read package.json: {error}"))?;
-        if bytes.len() > MAX_MANIFEST_BYTES {
-            return Err("package.json is too large".to_owned());
-        }
-        let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("Invalid package.json: {error}"))?;
-        let loaded = super::vscode::convert_package(dir, &value)?;
-        let errors = loaded.manifest.validate();
-        if !errors.is_empty() {
-            return Err(errors.join("; "));
-        }
-        return Ok(loaded);
-    }
-    Err("No extension.json or package.json found in the extension folder".to_owned())
+    Err("No extension.json found in the extension folder".to_owned())
 }
 
 #[cfg(test)]

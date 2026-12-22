@@ -1,17 +1,14 @@
 # Nova Extension API (v2) and UI Customization
 
-Nova extensions are declarative packages plus optional sandboxed WebAssembly modules. They run in-process in a fresh `wasmi` sandbox per invocation with explicit capabilities, workspace confinement, resource limits, and signature verification. A crashing, trapping, or runaway extension returns an error to Nova and cannot crash the editor process.
+Nova extensions are native packages declared by `extension.json`. They can contribute declarative UI and language features, run sandboxed WebAssembly guests in-process (`wasmi`), or run JavaScript/TypeScript code in a dedicated Node.js extension host through the modern `@nova/api` package.
 
-API v2 extends the v1 contract with debug adapter and task-provider contributions, categories/dependencies, richer `when` clause parsing/evaluation for menus and keybindings, and an extension validation/test CLI harness. API v1 packages remain accepted for compatibility.
+API v2 adds debug adapter and task-provider contributions, categories and dependencies, richer `when` clause parsing/evaluation for menus and keybindings, and an extension validation/test CLI harness. API v1 manifests remain accepted so existing Nova packages continue to load.
 
 ## Package layout and manifest
 
-An extension is a directory containing either:
+An extension is a directory containing a native `extension.json` manifest. Nova uses `extension.json` only; other ecosystems' manifests are not imported.
 
-- `extension.json` - native Nova manifest, or
-- `package.json` - VS Code-style package manifest converted by the declarative importer.
-
-For native manifests, `extension.json` fields use camelCase:
+`extension.json` fields use camelCase:
 
 ```json
 {
@@ -21,7 +18,7 @@ For native manifests, `extension.json` fields use camelCase:
   "description": "Example",
   "version": "1.0.0",
   "apiVersion": 2,
-  "main": "guest.wat",
+  "main": "./extension.js",
   "categories": ["Samples"],
   "dependencies": { "acme.base": "1.0.0" },
   "capabilities": ["ui", "workspaceRead"],
@@ -37,7 +34,7 @@ For native manifests, `extension.json` fields use camelCase:
 - Legacy explicit `apiVersion: 0` manifests are migrated to API v2 when loaded; snake_case aliases are normalized to canonical camelCase on serialization. API v1 packages load and validate unchanged apart from v2's additional validation. See [MIGRATIONS.md](MIGRATIONS.md) for the full migration policy.
 - Optional `categories` (up to 6 non-empty strings of 1–64 characters) drive marketplace filtering.
 - Optional `dependencies` maps extension id (`publisher.name`) to a minimum numeric version (empty string allows any installed version). Invalid ids, self-dependencies, and malformed versions are rejected; an extension with an unsatisfied dependency stays inactive until the dependency is installed and enabled (review shows per-dependency status).
-- `main` must be a relative path inside the package and point to `.wasm` or `.wat` text format. The guest is validated when invoked.
+- `main` must be a relative path inside the package. JavaScript entry points (`.js`, `.cjs`, `.mjs`) run in the Node.js extension host; `.wasm`/`.wat` guests run in the sandboxed WebAssembly host and are validated when invoked.
 - `name` and `publisher` form the extension id `<publisher>.<name>` (lowercase). Versions are numeric `x.y.z` and compared numerically for update detection.
 - Snake_case aliases are accepted for manifest fields for compatibility, but new packages should use camelCase.
 
@@ -47,11 +44,11 @@ Capabilities are displayed during review before install and enforced by the host
 
 | Capability | Grants | Trust requirement |
 | --- | --- | --- |
-| `ui` | Commands, keybindings, menus, status bar items, configuration schema, themes, icon themes, snippets, workspace templates | Works in untrusted workspaces |
-| `workspaceRead` | `nova_fs_read` and `nova_fs_list` inside trusted workspace roots | Workspace must be trusted |
-| `workspaceWrite` | `nova_fs_write` inside trusted workspace roots (requires `workspaceRead`) | Workspace must be trusted |
-| `network` | `nova_http_get` to hosts on the non-empty `networkAllowlist` | Workspace must be trusted |
-| `process` | Register external LSP servers/formatters, debug adapters, and task providers run as separate processes | Workspace must be trusted |
+| `ui` | Commands, keybindings, menus, status bar items, configuration schema, themes, icon themes, snippets, workspace templates, webviews/tree views | Works in untrusted workspaces |
+| `workspaceRead` | Read workspace files via the guest ABI or `@nova/api` (`workspace.fs`, file search/watch) inside open workspace roots | Workspace must be trusted |
+| `workspaceWrite` | Create, modify, rename, or delete workspace files (requires `workspaceRead`) | Workspace must be trusted |
+| `network` | Network access to hosts on the non-empty `networkAllowlist` (WASM `nova_http_get`; host APIs expose the same allowlist policy) | Workspace must be trusted |
+| `process` | Register process-backed LSP servers/formatters/debug adapters/tasks and use extension terminals or external launchers | Workspace must be trusted |
 
 Validation rules enforced by `ExtensionManifest::validate`:
 
@@ -78,7 +75,7 @@ Validation rules enforced by `ExtensionManifest::validate`:
 - `grammars`: `language`, `scopeName`, `path` (validated relative package file). Grammars are parsed at runtime by Nova's bounded TextMate JSON subset engine: `match`, `begin`/`end` with nested `patterns`, `repository` `#include` (cycle/depth guarded), `name`/`contentName`, and `captures`/`endCaptures`. Trailing positive lookahead `(?=...)` on `match` patterns is supported; invalid or unsupported patterns are skipped, files are capped at 1 MiB and patterns at 8192 bytes. Contributions take precedence over built-in tree-sitter/token highlighting for matching files, and the syntax cache key includes the grammar fingerprint.
 - `lsp`: `language`, `command`, `args`, `fileExtensions`, `installHint` (requires `process`)
 - `formatters`: `language`, `export` (WASM guest export, default `nova_format`)
-- `externalFormatters` (or VS Code opt-in `"nova": { "externalFormatters": [...] }`): `language`, `command`, `args` with `{file}`/`{language}`/`{workspace}` placeholders. Requires the `process` capability and a trusted workspace; the command receives the document on stdin and returns formatted text on stdout (8 MiB input cap, 16 MiB output cap, 20 s timeout). Package-relative executables/arguments are resolved inside the package.
+- `externalFormatters`: `language`, `command`, `args` with `{file}`/`{language}`/`{workspace}` placeholders. Requires the `process` capability and a trusted workspace; the command receives the document on stdin and returns formatted text on stdout (8 MiB input cap, 16 MiB output cap, 20 s timeout). Package-relative executables/arguments are resolved inside the package.
 - `linters`: `language`, `export` (WASM guest export, default `nova_lint`)
 - `themes`: `id`, `label`, `base` (`dark`/`light`/`highContrast`), `colors` (validated `#rgb`/`#rrggbb`/`#rrggbbaa` overrides)
 - `iconThemes`: `id`, `label`, `mappings` (`pattern -> badge`, badges max 4 printable characters)
@@ -95,7 +92,7 @@ Menu and keybinding `when` expressions are validated at manifest load and evalua
 
 - Boolean keys, `!`, `&&`, `||`, and parentheses; empty `when` is true.
 - Comparisons: `==`, `!=`, and regex match `=~ /pattern/` (or quoted pattern); values may be unquoted words or quoted strings with backslash escapes.
-- Context keys include `editorFocus`, `editorTextFocus`/`textInputFocus`, `explorerViewletFocus`/`filesExplorerFocus`/`explorerFocus`, `terminalFocus`, `inDebugMode`/`debugVscode`, `isWindows`, `isMac`/`isMacOS`, `isLinux`, `isWeb`, `workspaceFolderCount`, `hasWorkspace`/`workspaceFolderExists`, `workspaceTrusted`/`isWorkspaceTrusted`, `resourceIsInWorkspace`/`inWorkspace`, `resourceIsUntitled`/`isUntitled`, `resourceScheme`, `resourceExtname`, `resourceLanguage`/`editorLangId`, `resourceFilename`, `resourceDirname`, plus extension-defined custom keys.
+- Context keys include `editorFocus`, `editorTextFocus`/`textInputFocus`, `explorerFocus`, `terminalFocus`, `inDebugMode`, `isWindows`, `isMac`/`isMacOS`, `isLinux`, `isWeb`, `workspaceFolderCount`, `hasWorkspace`, `workspaceTrusted`/`isWorkspaceTrusted`, `resourceIsInWorkspace`/`inWorkspace`, `resourceIsUntitled`/`isUntitled`, `resourceScheme`, `resourceExtname`, `resourceLanguage`, `resourceFilename`, `resourceDirname`, plus extension-defined custom keys.
 - Unknown keys are falsy/absent so unsupported expressions fail closed instead of enabling items unexpectedly.
 
 ## Guest WASM ABI v1
@@ -144,7 +141,7 @@ Nova extension sign ./my-extension --key nova-key.txt
 Nova extension verify ./my-extension --trusted-keys trusted_keys.json
 ```
 
-Signature metadata is stored in `extension.sig` as JSON `{ "algorithm": "ed25519", "key_id", "public_key", "signature" }`. The signature covers the SHA-256 digest of all package files sorted by relative path, excluding root `extension.sig`, `.git`, `target`, and `node_modules`.
+Signature metadata is stored in `extension.sig` as JSON `{ "algorithm": "ed25519", "key_id", "public_key", "signature" }`. The signature covers the SHA-256 digest of all package files sorted by relative path, excluding root `extension.sig`, `.git`, and `target`.
 
 Trust statuses:
 
@@ -163,18 +160,54 @@ Registry data lives under `<Nova data dir>/extensions`:
 
 Updates preserve disabled state and configuration. Uninstall removes the installed directory and cleans state/dev links. If an update fails manifest validation, state persistence, or installation after staging, the previous version is restored from a retained backup and the failure is recorded in the extension log; automated regression coverage injects a broken update. Dev-linked extensions support hot reload polling (~750 ms), and the Developer tab shows logs, marketplace sources, dev links, and CLI usage.
 
-## VS Code compatibility
+## JavaScript extension host (`@nova/api`)
 
-Nova imports VS Code-style `package.json` packages on a best-effort declarative basis:
+JavaScript entry points run in a dedicated Node.js child process speaking newline-delimited JSON-RPC over stdin/stdout. The runtime (transport, extension context, activation host, provider adapters, and the public API package) lives in one folder, `src/extensions/js_runtime/`, and is written into `<Nova data dir>/extensions/js_runtime/` at runtime. Each extension gets an isolated host and isolated `@nova/api` module state.
 
-- Converted: `name`, `displayName`, `publisher`, `version`, `description` (with `package.nls.json` `%key%` localization), `activationEvents`, `categories`, `extensionDependencies`/`extensionPack`, `contributes.commands`, `keybindings`, `menus`, `configuration` (object or array), `languages` + language configuration (`lineComment`/`blockComment`/`tabSize`), `grammars` (file must exist), `snippets` (JSON files), `themes` (converted to Nova palette overrides), `iconThemes` (converted to file-icon badge mappings), and declarative status bar items.
-- Nova-specific opt-ins live under `"nova"`: `capabilities`, `networkAllowlist`, `main` (`.wasm`/`.wat`), `externalFormatters` (process-backed stdin/stdout formatters), `debugAdapters`, `taskProviders`, and `categories`.
-- Native-command VS Code `contributes.debuggers` entries are imported as debug adapters when their `program`/`runtime` is not a JavaScript/TypeScript entry point; JS/TS debuggers are imported with a warning and skipped. `contributes.taskDefinitions` can be mapped with `nova.taskProviders`.
-- If `nova.capabilities` is absent, the importer infers `process` for contributed language servers, debug adapters, or task providers and records a warning in the import review. An explicit `nova.capabilities` list disables inference.
-- A VS Code `main` JavaScript/Node entry point is **not executed**; the package is imported with a warning for its declarative contributions only. Declarative-only VS Code themes/extensions do not require `process` and work without code execution.
-- Unsupported platform `when` clauses that cannot be evaluated safely are imported with a warning; contributions outside Nova's API (for example arbitrary `workbench.*` commands) are skipped with warnings.
-- Contributed `editor/context` and `explorer/context` menu items appear in Nova's context menus and execute their contributed commands; their `when` clauses are evaluated against live context (unsupported contexts remain falsy).
-- Extension theme and icon-theme ids are qualified as `<extension_id>:<theme_id>` (legacy bare ids are still accepted when unambiguous).
+Import the API with CommonJS `require('@nova/api')` or ESM `import * as nova from '@nova/api'`:
+
+```js
+const nova = require('@nova/api');
+
+function activate(context) {
+  context.subscriptions.push(
+    nova.commands.register('acme.hello', async () => {
+      const name = await nova.window.showInput({ prompt: 'Your name?' });
+      if (name) nova.window.info(`Hello, ${name}!`);
+    }),
+  );
+  const item = nova.statusBar.create({ id: 'acme.status', text: 'Acme ready', command: 'acme.hello' });
+  context.subscriptions.push(item);
+}
+
+module.exports = { activate };
+```
+
+### Host lifecycle and requirements
+
+- **Node.js:** Nova resolves Node.js in this order: `NOVA_NODE`, bundled Node.js next to `Nova.exe` (`node\node.exe`, `resources\node\node.exe`, or `runtime\node\node.exe`), `node` on `PATH`, then standard Windows Node.js install locations. Portable ZIP and MSI builds bundle `node\node.exe` when built with `-NodePath <node.exe>`. The host prepends `<extension>/node_modules` and `<extension>` to `NODE_PATH`, exports `NOVA_EXTENSION_PATH`, and passes `--allow-addons` when supported so native `.node` modules load against the host Node ABI.
+- **Activation:** the host starts on demand for `onCommand:<id>`/command dispatch, `onLanguage:<id>`, `workspaceContains:<glob>`, `onStartupFinished`, and `*`. Dependencies activate first. Entry modules export `activate(context)` (and optional `deactivate()`), or export a function directly. CommonJS and ESM (`.mjs` or an `import`-based module) are both supported; ESM `@nova/api` resolution uses Node's synchronous module hooks and needs a modern Node.js release (22.15+). Extension stdout/console output is captured into extension logs so it cannot corrupt protocol frames.
+- **Capabilities and trust:** host RPC calls enforce declared capabilities and workspace trust. `workspaceRead` covers workspace file reads/search/watching; `workspaceWrite` covers file mutations/edits; `process` covers terminals and process-backed integrations; `network` is host-allowlisted. Privileged capabilities keep the extension inactive until the workspace is trusted. Configuration updates validate against the contributed schema and persist to `state.json`.
+- **Security model:** the JavaScript host is a separate Node.js process, not a WebAssembly sandbox. Trust-gating and the RPC layer enforce Nova capabilities and workspace confinement for APIs routed through the host, but extension JavaScript still has normal Node.js process privileges (including `fs` and `child_process`). Install and trust only extensions whose code you trust. Native WASM extensions continue to use the `wasmi` sandbox.
+
+### `@nova/api` reference (v2.0.0)
+
+Every namespace is available from both CommonJS `require('@nova/api')` and ESM `import '@nova/api'`.
+
+- **Core values:** `Disposable`, `EventEmitter`, `CancellationTokenSource`, `CancellationError`, `Uri`, `RelativePattern`, `Position`, `Range`, `Selection`, `Location`, `LocationLink`, `DocumentHighlight`/`DocumentHighlightKind`, `Diagnostic`/`DiagnosticRelatedInformation`/`DiagnosticSeverity`/`DiagnosticTag`, `MarkdownString`, `SnippetString`, `ThemeColor`, `ThemeIcon`, `CompletionItem`/`CompletionItemKind`/`CompletionList`/`CompletionTriggerKind`, `Hover`, `SignatureHelp`/`SignatureInformation`/`ParameterInformation`, `DocumentSymbol`, `SymbolInformation`, `SymbolKind`, `CodeAction`/`CodeActionKind`, `CodeLens`, `TextEdit`, `WorkspaceEdit`, `DocumentLink`, `TreeItem`/`TreeItemCollapsibleState`, `FileType`, `FileChangeType`, `FileSystemError`, `FoldingRange`, `SelectionRange`, `InlayHint`/`InlayHintKind`, `SemanticTokens`/`SemanticTokensBuilder`/`SemanticTokensLegend`, `Color`/`ColorInformation`/`ColorPresentation`, `Task`/`TaskDefinition`/`TaskScope`, `TerminalExitReason`, `ConfigurationTarget`, `StatusBarAlignment`, `ViewColumn`, `ProgressLocation`, `LogLevel`, `EndOfLine`, `ExtensionMode`, `QuickPickItemKind`, `TextDocumentSaveReason`, `TextEditorRevealType`.
+- **Activation context:** `subscriptions`, `extensionPath`, `extensionUri`, `manifest`, `asAbsolutePath(relative)`, `globalStoragePath`/`globalStorageUri`, `logPath`/`logUri`, `storagePath`/`storageUri`, `extensionMode`, `extension` descriptor, `workspaceState`/`globalState` (key/value `get`, `update`, `keys`), `secrets` (`get`, `store`, `delete`, `onDidChange`), and `environmentVariables` (`replace`, `append`, `prepend`, `get`, `delete`, `clear`, `forEach`, iteration).
+- **`nova.commands`:** `register(id, callback, thisArg?)`, `registerEditorCommand(id, callback, thisArg?)`, `execute(id, ...args)`, `list()`. Async callbacks are awaited by the host; editor commands receive the active editor/selection.
+- **`nova.window`:** `activeEditor`/`activeTextEditor`, `visibleEditors`/`visibleTextEditors`, `activeTerminal`, `terminals`, `state`; events `onDidChangeActiveEditor`, `onDidChangeVisibleEditors`, `onDidChangeSelection`, `onDidChangeVisibleRanges`, `onDidChangeEditorOptions`, `onDidChangeWindowState`; `showMessage({severity, message, detail, modal, actions})`, `info`/`warning`/`error(message, optionsOrActions)`, `showQuickPick(items, {placeholder})`, `showInput({prompt, value, placeholder})`, `showOpenDialog`/`showSaveDialog(options)`, `showDocument(documentOrUri, options)`, `withProgress(options, task)`, `setStatusMessage(text)`, `createDecorationType(options)`/`setDecorations(type, ranges)`, `createWebviewPanel(viewType, title, {viewColumn, preserveFocus, enableScripts, enableCommandUris, enableForms, retainContextWhenHidden, localResourceRoots})`, `registerWebviewViewProvider(viewId, {resolve(view, context, token)}, options?)`, and `registerTreeProvider(viewId, {children(element), item(element)}, options?)`. Webviews render through Nova's safe HTML subset renderer; scripts and remote resources are not executed or loaded.
+- **`nova.workspace`:** `folders`/`workspaceFolders`, `name`, `rootPath`, `remoteAuthority`, `encode(content)`/`decode(content)`, `isTrusted`/`trusted`, `documents`/`textDocuments`; events `onDidOpenDocument`, `onDidChangeDocument`, `onDidSaveDocument`, `onWillSaveDocument`, `onDidCloseDocument`, `onDidChangeConfiguration`, `onDidChangeFolders`, `onDidGrantTrust`, `onDidCreateFiles`, `onDidDeleteFiles`, `onDidRenameFiles`; `openDocument(input)`, `saveAll()`, `applyEdit(edit)`, `getConfiguration(section, scope)`, `findFiles(include, exclude, maxResults, token)`, `asRelativePath(target, includeFolder?)`, `getFolder(target)`, `watch(pattern, options)` returning `{onCreate, onChange, onDelete, dispose}`; and `workspace.fs` with `readFile`, `writeFile`, `stat`, `exists`, `readDirectory` (returns `{name, type}[]`), `createDirectory`, `delete`, `rename`, `copy`. Path APIs accept strings or `Uri` values; host calls enforce `workspaceRead`/`workspaceWrite`, workspace confinement, 4 MiB file caps, 4096-entry directory caps, and refuse deleting/renaming the workspace root.
+- **`nova.languages`:** `createDiagnosticCollection(name)`, `getDiagnostics(resource?)`, `onDidChangeDiagnostics`, `match(selector, document)`, `list()`. Registration methods use modern Nova names: `registerCompletionProvider`, `registerHoverProvider`, `registerSignatureHelpProvider`, `registerDefinitionProvider`, `registerDeclarationProvider`, `registerImplementationProvider`, `registerTypeDefinitionProvider`, `registerReferencesProvider`, `registerDocumentHighlightProvider`, `registerDocumentSymbolProvider`, `registerWorkspaceSymbolProvider`, `registerCodeActionsProvider`, `registerCodeLensProvider`, `registerDocumentLinkProvider`, `registerFormattingProvider`, `registerRangeFormattingProvider`, `registerOnTypeFormattingProvider`, `registerRenameProvider`, `registerFoldingRangeProvider`, `registerSelectionRangeProvider`, `registerInlayHintsProvider`, `registerSemanticTokensProvider`, `registerSemanticTokensRangeProvider`. Trigger options accept an array of characters or `{triggerCharacters: [...]}`; semantic token registration takes a `{tokenTypes, tokenModifiers}` legend.
+- **Provider method names:** implement the matching Nova verb on each provider object: `complete`, `hover`, `signatureHelp`, `definition`, `declaration`, `implementation`, `typeDefinition`, `references`, `highlights`, `documentSymbols`, `workspaceSymbols`, `codeActions`, `codeLenses`, `documentLinks`, `formatDocument`, `formatRange`, `formatOnType`, `rename`, `prepareRename`, `foldingRanges`, `inlayHints`, `semanticTokens`, `semanticTokensRange`, `selectionRanges`. Diagnostics feed the Problems UI with related information and tags and are visible to code-action providers.
+- **`nova.terminals`:** `create(optionsOrName)` accepting `{name, shell, args, cwd, hidden, env, iconPath}`; `all`, `active`; events `onDidOpen`, `onDidClose`, `onDidChangeActive`, `onDidChangeState`, `onDidStartShellExecution`, `onDidEndShellExecution`, `onDidWriteData`. Terminals map to Nova PTY sessions (`show`, `hide`, `sendText`, `dispose`, rename, process/exit state). Requires `process` and workspace trust for process-backed operations.
+- **`nova.output`:** `create(name, {log?: boolean})` returns a channel with `append`, `appendLine`, `write`, `line`, `replace`, `clear`, `show`, `hide`, `info`, `warn`, `error`, `debug`, `trace`, `dispose`, `logLevel` (using `nova.LogLevel`), and `onDidChangeLogLevel`. Channels appear in Nova's Output window; `error` also writes to the extension log.
+- **`nova.statusBar`:** `create({id, text, tooltip, command, alignment: 'left'|'right'|1|2, priority, name, visible})` returns a status bar item with `update(patch)`, `show()`, `hide()`, and `dispose()`.
+- **`nova.tasks`:** `executions`, `registerProvider(id, {tasks(token)})` (or `provideTasks`), `list(filter?)`, `execute(task)`. Dynamic tasks merge into Nova's Task Center and require `process` plus workspace trust.
+- **`nova.debug`:** `activeSession`, `onDidStartSession`, `onDidTerminateSession`, `onDidChangeActiveSession`, `onDidReceiveSessionEvent`, `registerConfigurationProvider(id, {resolve(folder, config, token), resolveWithVariables(folder, config, token)})`. Debug integration bridges to Nova's debug manager and requires `process` plus workspace trust.
+- **`nova.env`:** `appName`, `appRoot`, `language`, `uriScheme`, `version` (`2.0.0`), `remoteName`, `shell`, `isPortable`, `clipboard`, `openExternal(target)`.
+- **Remote/WSL/SSH metadata:** JavaScript extensions run in the local host while exposing remote metadata. WSL UNC roots (`\\wsl$\<distro>\...`, `\\wsl.localhost\...`) derive `remoteName = "wsl"`, `remoteAuthority = "wsl+<distro>"`, and local/remote mappings; SSH hints derive `ssh-remote`; `NOVA_REMOTE_NAME`/`NOVA_REMOTE_AUTHORITY` override detection. `Uri.file` maps local paths under mapped roots to `nova-remote://` URIs and remote URIs map `.fsPath` back to local paths; `env.remoteName` and `workspace.remoteAuthority` expose the active metadata. This is local-host mapping, not a remote agent host yet.
 
 ## Developer mode and CLI
 
@@ -189,13 +222,15 @@ Nova extension list [registry-dir]
 ```
 
 - `scaffold` creates `extension.json`, `guest.wat`, and `README.md` with a valid API v2 starter (including `categories`).
-- `validate` loads and migrates the manifest, validates all contributions/`when` clauses/paths, reports import warnings, and checks signature status against optional trusted keys; exit code is non-zero on validation or invalid/untrusted signature errors.
-- `test` validates the package and invokes its declared hooks (`nova_run`, formatter exports, linter exports) in the sandbox with performance limits, printing timing, fuel usage/percentage, output size, and capped guest logs. `--fuel` overrides the fuel budget (clamped 1,000–1,000,000,000); runaway loops fail via fuel exhaustion. Declarative-only packages pass validation without executing WASM.
+- `validate` loads and migrates the manifest, validates all contributions/`when` clauses/paths, reports warnings, and checks signature status against optional trusted keys; exit code is non-zero on validation or invalid/untrusted signature errors.
+- `test` validates the package and invokes its declared hooks: WASM packages run `nova_run`, formatter exports, and linter exports in the sandbox with performance limits, printing timing, fuel usage/percentage, output size, and capped guest logs (`--fuel` overrides the fuel budget, clamped 1,000–1,000,000,000; runaway loops fail via fuel exhaustion). JavaScript packages run each contributed command in the Node.js extension host with a temporary registry and workspace and print timing, output, notifications, and recent logs. Declarative-only packages pass validation without executing code.
 - Link the folder from the Extensions > Developer tab to enable hot reload while editing; view logs and clear them from the Logs tab. The bundled first-party examples live in:
 
 - `examples/extensions/nova-samples` - runnable WAT extension with commands, keybinding, menu, status bar, configuration schema, `sample` language with grammar/formatter/linter hooks, theme, icon theme, snippet, and workspace template.
-- `examples/extensions/vscode-declarative` - VS Code-style declarative package.json with JS entry-point warning, theme, icon theme, language config, TextMate grammar, explorer context menu, and snippets.
-- `examples/extensions/prettier-vscode` - official Prettier VS Code extension (`esbenp.prettier-vscode` v12.4.0, downloaded from <https://github.com/prettier/prettier-vscode/releases/download/v12.4.0/prettier-vscode-12.4.0.vsix>, marketplace page <https://marketplace.visualstudio.com/items?itemName=esbenp.prettier-vscode>) with a `nova` external-formatter bridge to its bundled `prettier.cjs` CLI. Requires Node.js on `PATH` and a trusted workspace; it formats JavaScript, TypeScript, TSX/JSX, JSON/JSONC, CSS/SCSS/Less, HTML, Vue, Markdown, YAML, GraphQL, and Handlebars through Nova's normal Format Document / format-on-save pipeline; its Format Document (Forced) and Create Configuration File commands are handled natively by Nova.
+- `examples/extensions/nova-rust` - first-party **Rust Tools** extension (`nova.rust`) built on Nova's Node.js extension host. Adds Rust status bar/quick-pick commands for Cargo check, build, run, test, clippy and fmt in a reusable integrated terminal, `E####` error-code docs links, Rust macro hover help, snippets, check-on-save, and `nova.rust.*` settings.
+- `examples/extensions/nova-python` - first-party **Python Tools** extension (`nova.python`) built on Nova's Node.js extension host. Runs the active Python file or selection (base64 transport), pytest, virtual-environment creation, `requirements.txt` installation, REPL, Ruff/Black formatting, format-on-save, builtin hover docs, snippets, and `nova.python.*` settings.
+- `examples/extensions/markdown-preview` - first-party **Markdown Preview** extension (`nova.markdown-preview`) using the JavaScript host and webview panels.
+- `extension-catalog/catalog.json` and `examples/extensions/*/extension.json` show publishable native packages with metadata, media, capabilities, and contributions.
 
 ## UI customization
 
@@ -226,18 +261,31 @@ Per-language overrides keyed by file extension (for example `py`, `rs`, `md`) or
 
 Formatter routing at document format, selection format, and format-on-save: `none` disables formatting, `lsp` uses the active language server, `extension` uses a contributed extension formatter hook, and extension ids target a specific extension formatter. Diagnostics off suppresses LSP and extension diagnostics for matching files.
 
-## Remote VS Marketplace catalog
+## Remote catalog and Marketplace
 
-The Marketplace tab also searches the public Visual Studio Marketplace on demand:
+The Marketplace tab searches Nova's catalog hosted on GitHub Pages + GitHub Releases. It does not query third-party marketplaces or import third-party package formats.
 
-- The Marketplace toolbar supports local/remote search, an **All categories** filter derived from package `categories`, **Install from folder (offline)...** (reviews a local package folder without network access), and install/update state labels. Local packages with a newer version show **Update available**; remote entries with a newer version show **Download update & Review**. Installed extensions can update through the same review/signature flow, and failed updates roll back to the previous version.
+- Toolbar controls edit the catalog URL, reset to the default, and toggle **Show images**. The catalog URL persists in `config.json` under `extensions.catalog_url` and the media preference under `extensions.show_media`.
+- Default catalog URL: `https://gmosnm.github.io/Nova---Editor/extensions/index.json`. Override process-wide with `NOVA_EXTENSION_CATALOG_URL` or interactively in the Marketplace toolbar. Catalog URLs must be HTTPS on a `*.github.io` host.
+- Local search, category/tag filtering, **Install from folder (offline)...**, and install/update labels remain available. Local packages with a newer version show **Update available**; remote entries with a newer version show **Download update & Review**. Installed extensions update through the same review/signature flow, and failed updates roll back to the previous version.
+- Remote cards and review windows show icons and screenshots when media is enabled (images are fetched on background threads through `curl`, capped at 3 MiB, cached in memory, and only loaded from the catalog host). Cards show downloads, rating, version, categories, verified/source badges, and installed/update state.
 - Review windows show categories, capability descriptions, dependency satisfaction rows (with warnings when dependencies are missing/disabled/too old), and signature/trust status; unsigned packages require opting in, untrusted signers require explicit trust, and invalid signatures are blocked.
-- Search queries use the Marketplace `extensionquery` API (`https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery`) through `curl` with HTTPS-only transport, a 20 s timeout, and an 8 MiB response cap. Leaving the search box empty lists popular extensions; results show display name, publisher, verified status, installs, rating, version, categories, and installed/update state, with "Load more results" pagination.
-- Selecting "Download & Review" downloads the selected stable VSIX (prerelease versions are used only when no stable VSIX exists) into `<Nova data dir>/extensions/downloads` on a background thread. Downloads are restricted to `marketplace.visualstudio.com`, `*.gallerycdn.vsassets.io`, and `*.gallery.vsassets.io`, capped at 128 MiB, and verified against the Marketplace `VsixSha256` property when present.
-- VSIX archives are extracted by Nova's bounded ZIP reader (stored and deflated entries only). It verifies CRC32, rejects encrypted entries, ZIP64, symlinks, duplicate files, traversal/absolute/Windows-reserved paths, and enforces 4096 files, 64 MiB per file, and 128 MiB total extracted limits. `extension/` prefixes are stripped and `node_modules`/`.git`/`target` are skipped.
-- Downloaded packages pass through the same review window, capability/signature policy, and registry installer as local packages. Only declarative contributions and explicit Nova/WASM opt-ins are activated; VS Code JavaScript entry points are never executed and are reported as import warnings. Staging directories are removed when the review is closed, installed, cancelled, or fails.
-- Remote downloads require outbound HTTPS access and `curl` on `PATH`. The catalog does not preinstall or vendor Marketplace extensions, so Nova's startup time and runtime cost stay tied to the extensions the user chooses to download.
+- Catalog queries fetch JSON through `curl` (HTTPS-only, 20 s timeout, 4 MiB cap), validate `schemaVersion: 1`, reject entries with invalid ids/versions/checksums or unsupported `minApiVersion`, restrict downloads to `github.com/<owner>/<repo>/releases/download/...` or GitHub Pages URLs, and filter/search/paginate locally. Relative `icon`/`screenshots` paths resolve against the catalog URL and must stay on the catalog's GitHub Pages host. Live download counts merge from `https://api.github.com/repos/<repository>/releases?per_page=100` by release tag and asset name; when the API is unavailable the catalog's baseline `downloads` value is shown.
+- Selecting "Download & Review" downloads the selected `.novaext` package on a background thread into `<Nova data dir>/extensions/downloads`, requires a valid 64-hex SHA256 checksum from the catalog, and fails before extraction on mismatch.
+- `.novaext` archives are bounded ZIP files with `extension.json` at the package root. Nova's extractor accepts stored and deflated entries only, verifies CRC32, rejects encrypted entries, ZIP64, symlinks, duplicate files, traversal/absolute/Windows-reserved paths, and enforces 4096 files, 64 MiB per file, and 128 MiB total extracted limits. `node_modules` is preserved so extensions can ship bundled dependencies; `.git`/`target` are skipped.
+- Downloaded packages pass through the same review window, capability/signature policy, and registry installer as local packages. Declarative contributions load, WASM guests run in the sandbox, and JavaScript entry points run in the Node.js extension host (requires Node.js and a trusted workspace for privileged capabilities). Staging directories are removed when the review is closed, installed, cancelled, or fails.
+- Remote downloads require outbound HTTPS access and `curl` on `PATH`. Nova does not preinstall or vendor remote catalog extensions, so startup time and runtime cost stay tied to the extensions the user chooses to download.
+
+### Hosting the Nova catalog
+
+The repository ships the source metadata, gallery assets, generator, and workflow for the official catalog:
+
+- `extension-catalog/catalog.json` - catalog name/repository/release tag, site copy, and per-extension gallery metadata (verified/featured flags, categories/tags, ratings, baseline downloads, and icon/screenshot source paths).
+- `extension-catalog/assets/` and `extension-catalog/site/` - gallery SVGs for example extensions plus the catalog landing-page template and stylesheet.
+- `python scripts/build-extension-catalog.py` (options `--out-site`, `--out-releases`, `--config`, `--examples`) scans `examples/extensions/*` for native `extension.json` packages, builds deterministic `.{version}.novaext` ZIP archives with `extension.json` at the root into `dist/extension-releases/`, verifies each archive, computes SHA256 checksums, copies icons/screenshots into `dist/extension-site/extensions/`, and writes `dist/extension-site/extensions/index.json` plus the landing page, `.nojekyll`, `SHA256SUMS.txt`, release notes, and a copy of the catalog for release assets.
+- Catalog schema (`schemaVersion: 1`): `{ schemaVersion, name, repository, updated, extensions: [{ id, publisher, name, displayName, description, version, categories, tags, icon, screenshots, downloads, rating, ratingCount, verified, featured, releaseTag, asset, downloadUrl, sha256, minApiVersion }] }`. `downloadUrl` may be omitted when `repository`, `releaseTag`, and `asset` are supplied; Nova derives `https://github.com/<repository>/releases/download/<releaseTag>/<asset>`. Every entry must include a 64-hex `sha256`. `icon` and `screenshots` are relative to the catalog directory (for example `icons/nova.rust-icon.svg`) or absolute same-host GitHub Pages URLs.
+- `.github/workflows/extensions.yml` runs on changes to `examples/extensions/**`, `extension-catalog/**`, or the generator, and on manual dispatch (`release_tag`, `publish_release`, `deploy_pages` inputs). It builds the catalog, uploads `.novaext` packages and checksums to the GitHub Release identified by `extensions-v1` (configurable), and deploys the site artifact to GitHub Pages. Enable GitHub Pages in repository settings with **Source: GitHub Actions** before the deploy job can publish; the release job uploads assets regardless of Pages configuration.
 
 ## First-party tests and compatibility gates
 
-The test suite covers API contract validation (v1/v2 acceptance, legacy 0 migration, newer-version rejection, manifest schema, camelCase fields, categories/dependencies, `when` parsing/evaluation and malformed-clause rejection, debug adapter/task provider validation), sandbox permission enforcement (filesystem capability, traversal/escape rejection, write confinement, network allowlist/capability, memory/fuel limits, trapped/crashing extensions), signature tampering/trust policy, registry install/update/disable/uninstall/dev reload and broken-update rollback, VS Code declarative import (including v2 categories/dependencies/debug adapters/task providers and process capability inference), extension CLI validate/test harness (including fuel-limited runaway rejection), theme/icon validation and import/export, remote Marketplace request/response parsing and URL allowlist, VSIX extraction security/limits and end-to-end review/install, and settings validation for customizations and language overrides.
+The test suite covers API contract validation (v1/v2 acceptance, legacy 0 migration, newer-version rejection, manifest schema, camelCase fields, categories/dependencies, `when` parsing/evaluation and malformed-clause rejection, debug adapter/task provider validation), sandbox permission enforcement (filesystem capability, traversal/escape rejection, write confinement, network allowlist/capability, memory/fuel limits, trapped/crashing extensions), Node.js extension host lifecycle (activation, commands, workspace file operations and confinement, configuration persistence, notifications, dynamic status items, capability denials, ESM entry points, deactivation, JavaScript test CLI, language providers, message/file dialogs and workspace folder picking, decorations, workspace edits, document feature injection, extension terminals, output channels, tree/webview providers, dynamic task providers, and debug configuration providers) when Node.js is available, signature tampering/trust policy, registry install/update/disable/uninstall/dev reload and broken-update rollback, extension CLI validate/test harness (including fuel-limited runaway rejection), theme/icon validation and import/export, Nova catalog parsing/resolution/media-host/download-count/SHA256 handling, remote image decoding (PNG/SVG) and package asset path confinement, `.novaext` extraction security/limits and end-to-end review/install, `@nova/api` CommonJS/ESM surface and remote URI mapping, bundled native example packages, and settings validation for customizations and language overrides.

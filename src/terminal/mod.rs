@@ -79,6 +79,25 @@ pub struct TerminalTaskSpec {
     pub env: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct TerminalShellExecutionEvent {
+    pub execution_id: u64,
+    pub finished: bool,
+    pub command_line: String,
+    pub cwd: Option<PathBuf>,
+    pub exit_code: Option<i32>,
+    pub output: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TerminalExtensionSnapshot {
+    pub alive: bool,
+    pub exit_code: Option<i32>,
+    pub pid: Option<u32>,
+    pub working_directory: Option<String>,
+    pub shell_events: Vec<TerminalShellExecutionEvent>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TerminalTaskUpdate {
     pub output: String,

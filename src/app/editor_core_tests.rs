@@ -1608,27 +1608,28 @@ fn settings_shows_and_searches_installed_extension_themes() {
         .join("installed")
         .join("acme.theme-pack");
     fs::create_dir_all(&extension_dir).unwrap();
-    fs::write(
-        extension_dir.join("night.json"),
-        r##"{"type":"dark","colors":{"editor.background":"#101820","editor.foreground":"#e0e0e0"}}"##,
-    )
-    .unwrap();
-    fs::write(
-        extension_dir.join("icons.json"),
-        r#"{"fileExtensions":{"rs":"_file_rust"}}"#,
-    )
-    .unwrap();
     let manifest = serde_json::json!({
         "name": "theme-pack",
         "displayName": "Acme Theme Pack",
         "publisher": "acme",
         "version": "1.0.0",
+        "apiVersion": 2,
+        "capabilities": [],
         "contributes": {
-            "themes": [{"label": "Night Ocean", "path": "./night.json", "uiTheme": "vs-dark"}],
-            "iconThemes": [{"id": "demo-icons", "label": "Demo Icons", "path": "./icons.json"}]
+            "themes": [{
+                "id": "night-ocean",
+                "label": "Night Ocean",
+                "base": "dark",
+                "colors": {"background": "#101820", "foreground": "#e0e0e0"}
+            }],
+            "iconThemes": [{
+                "id": "demo-icons",
+                "label": "Demo Icons",
+                "mappings": {"rs": "RS"}
+            }]
         }
     });
-    fs::write(extension_dir.join("package.json"), manifest.to_string()).unwrap();
+    fs::write(extension_dir.join("extension.json"), manifest.to_string()).unwrap();
 
     let mut config = default_test_config();
     config.ui.theme_extension = "acme.theme-pack:night-ocean".to_owned();
@@ -1875,10 +1876,79 @@ fn customization_presets_language_overrides_and_validation() {
 fn extension_language_configuration_grammar_menus_and_status_are_wired() {
     let directory = temp_dir("ext-wiring");
     let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/extensions");
+    let package = directory.join("native-demo");
+    fs::create_dir_all(package.join("syntaxes")).unwrap();
+    fs::write(
+        package.join("extension.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "name": "native-demo",
+            "publisher": "acme",
+            "displayName": "Native Declarative Demo",
+            "version": "1.2.0",
+            "apiVersion": 2,
+            "capabilities": ["ui"],
+            "contributes": {
+                "commands": [
+                    {
+                        "command": "acme.demo.hello",
+                        "title": "Hello from Nova package",
+                        "category": "Demo"
+                    }
+                ],
+                "menus": [
+                    {
+                        "command": "acme.demo.hello",
+                        "menu": "explorer/context",
+                        "group": "navigation"
+                    }
+                ],
+                "languages": [
+                    {
+                        "id": "demo-lang",
+                        "label": "Demo Lang",
+                        "extensions": [".demo"],
+                        "lineComment": "#",
+                        "blockComment": { "start": "/*", "end": "*/" }
+                    }
+                ],
+                "grammars": [
+                    {
+                        "language": "demo-lang",
+                        "scopeName": "source.demo",
+                        "path": "./syntaxes/demo.tmLanguage.json"
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        package.join("syntaxes/demo.tmLanguage.json"),
+        r##"{
+  "scopeName": "source.demo",
+  "patterns": [
+    { "match": "#.*$", "name": "comment.line.number-sign" },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double",
+      "patterns": [
+        { "match": "\\\\.", "name": "constant.character.escape" }
+      ]
+    },
+    { "match": "\\b(let|print|if|then|end)\\b", "name": "keyword.control" },
+    {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "entity.name.function" } }
+    },
+    { "match": "\\b[0-9]+\\b", "name": "constant.numeric" }
+  ]
+}"##,
+    )
+    .unwrap();
     let mut registry = crate::extensions::registry::ExtensionRegistry::new(directory.join("extensions"));
-    registry
-        .install(&examples.join("vscode-declarative"), true, false)
-        .unwrap();
+    registry.install(&package, true, false).unwrap();
     registry
         .install(&examples.join("nova-samples"), true, false)
         .unwrap();
@@ -1908,8 +1978,8 @@ fn extension_language_configuration_grammar_menus_and_status_are_wired() {
     assert_eq!(demo.active_tab_size(), 8);
     let explorer_menu = demo.extension_menu_items("explorer/context");
     assert_eq!(explorer_menu.len(), 1);
-    assert_eq!(explorer_menu[0].label, "Demo: Hello from VS Code package");
-    assert_eq!(explorer_menu[0].extension_id, "acme.vscode-declarative-demo");
+    assert_eq!(explorer_menu[0].label, "Demo: Hello from Nova package");
+    assert_eq!(explorer_menu[0].extension_id, "acme.native-demo");
     assert_eq!(explorer_menu[0].command, "acme.demo.hello");
     let spans = demo
         .syntax_highlighter
@@ -2116,88 +2186,6 @@ fn marketplace_search_focuses_query_and_blocks_editor_typing() {
     run(&mut editor, Vec::new());
     run(&mut editor, vec![Event::Text("x".to_owned())]);
     assert_eq!(editor.lines, ["draftx"]);
-    fs::remove_dir_all(&directory).unwrap();
-}
-
-#[test]
-fn marketplace_prettier_commands_and_format_document_work_in_editor() {
-    if std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        return;
-    }
-    let directory = temp_dir("prettier-editor");
-    let workspace_dir = directory.join("workspace");
-    fs::create_dir_all(&workspace_dir).unwrap();
-    let source_path = workspace_dir.join("main.js");
-    let source = "const x={a:1,b:2}\n";
-    fs::write(&source_path, source).unwrap();
-    let mut config = default_test_config();
-    config.onboarding_complete = true;
-    let mut editor = EditorApp::new_with_config(
-        None,
-        String::new(),
-        String::new(),
-        config,
-        Some(directory.clone()),
-    );
-    editor.open_workspace_path(workspace_dir.clone());
-    editor.approve_workspace_trust();
-    editor.open_path(source_path.clone());
-    editor.refresh_extensions_scan();
-    let source_package = editor
-        .extensions_ui
-        .scan
-        .as_ref()
-        .unwrap()
-        .entries
-        .iter()
-        .find(|review| review.id() == "esbenp.prettier-vscode")
-        .map(|review| review.path.clone())
-        .expect("Prettier package should be in the marketplace");
-    editor
-        .extensions
-        .install(&source_package, true, false)
-        .unwrap();
-    editor.on_extensions_changed();
-
-    assert_eq!(editor.editor_language_id().as_deref(), Some("javascript"));
-    assert!(matches!(
-        editor.formatter_route(),
-        FormatterRoute::Extension(_)
-    ));
-
-    editor
-        .run_extension_command("esbenp.prettier-vscode", "prettier.forceFormatDocument")
-        .unwrap();
-    assert_eq!(editor.lines.join("\n").trim(), "const x = { a: 1, b: 2 };");
-
-    editor.replace_active_document_text(source.trim_end_matches('\n'));
-    editor.request_editor_action(true);
-    assert_eq!(editor.lines.join("\n").trim(), "const x = { a: 1, b: 2 };");
-    assert!(editor.status.contains("Formatted with esbenp.prettier-vscode"));
-
-    editor
-        .run_extension_command("esbenp.prettier-vscode", "prettier.createConfigFile")
-        .unwrap();
-    let config_path = workspace_dir.join(".prettierrc");
-    assert_eq!(
-        editor.file.as_deref().map(|path| fs::canonicalize(path).unwrap()),
-        Some(fs::canonicalize(&config_path).unwrap())
-    );
-    assert_eq!(
-        fs::read_to_string(&config_path).unwrap(),
-        "{ \"tabWidth\": 2, \"useTabs\": false }"
-    );
-    editor
-        .run_extension_command("esbenp.prettier-vscode", "prettier.createConfigFile")
-        .unwrap();
-    assert_eq!(
-        fs::read_to_string(&config_path).unwrap(),
-        "{ \"tabWidth\": 2, \"useTabs\": false }"
-    );
     fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -2457,5 +2445,1267 @@ fn randomized_editing_preserves_invariants_and_undo_redo_roundtrips() {
     assert_eq!(reopened.line_ending, LineEnding::CrLf);
     assert_eq!(reopened.lines, ["héllo 😀", "second line"]);
     assert_eq!(reopened.to_text(), "héllo 😀\r\nsecond line");
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+const JS_PROVIDERS_FIXTURE: &str = r#"
+const nova = require('@nova/api');
+
+exports.activate = function activate(context) {
+  const initialUri = nova.window.activeEditor
+    ? nova.window.activeEditor.document.uri
+    : nova.Uri.file('');
+
+  function activeUri() {
+    const editor = nova.window.activeEditor;
+    return editor && editor.document ? editor.document.uri : initialUri;
+  }
+
+  context.subscriptions.push(
+    nova.languages.registerCompletionProvider('javascript', {
+      complete(document, position) {
+        const item = new nova.CompletionItem('answer', nova.CompletionItemKind.Variable);
+        item.detail = 'const answer';
+        item.insertText = 'answer';
+        return [item];
+      }
+    }, { triggerCharacters: ['.'] }),
+    nova.languages.registerHoverProvider('javascript', {
+      hover(document, position) {
+        return new nova.Hover(new nova.MarkdownString('**answer** const number'));
+      }
+    }),
+    nova.languages.registerSignatureHelpProvider('javascript', {
+      signatureHelp(document, position) {
+        const help = new nova.SignatureHelp();
+        const signature = new nova.SignatureInformation('log(value)', 'Logs a value');
+        signature.parameters.push(new nova.ParameterInformation('value', 'Value to log'));
+        help.signatures.push(signature);
+        help.activeSignature = 0;
+        help.activeParameter = 0;
+        return help;
+      }
+    }, { triggerCharacters: ['('] }),
+    nova.languages.registerDefinitionProvider('javascript', {
+      definition(document, position) {
+        return new nova.Location(document.uri, new nova.Range(0, 6, 0, 12));
+      }
+    }),
+    nova.languages.registerDeclarationProvider('javascript', {
+      declaration(document, position) {
+        return new nova.Location(document.uri, new nova.Range(0, 0, 0, 5));
+      }
+    }),
+    nova.languages.registerImplementationProvider('javascript', {
+      implementation(document, position) {
+        return new nova.Location(document.uri, new nova.Range(0, 6, 0, 12));
+      }
+    }),
+    nova.languages.registerTypeDefinitionProvider('javascript', {
+      typeDefinition(document, position) {
+        return new nova.Location(document.uri, new nova.Range(1, 0, 1, 6));
+      }
+    }),
+    nova.languages.registerDocumentHighlightProvider('javascript', {
+      highlights(document, position) {
+        return [
+          new nova.DocumentHighlight(new nova.Range(0, 6, 0, 12), nova.DocumentHighlightKind.Read),
+          new nova.DocumentHighlight(new nova.Range(1, 0, 1, 6), nova.DocumentHighlightKind.Write),
+        ];
+      }
+    }),
+    nova.languages.registerReferencesProvider('javascript', {
+      references(document, position, referenceContext, token) {
+        return [
+          new nova.Location(document.uri, new nova.Range(0, 6, 0, 12)),
+          new nova.Location(document.uri, new nova.Range(1, 0, 1, 6)),
+        ];
+      }
+    }),
+    nova.languages.registerRenameProvider('javascript', {
+      rename(document, position, newName, token) {
+        const edit = new nova.WorkspaceEdit();
+        edit.replace(document.uri, new nova.Range(1, 0, 1, 6), newName);
+        return edit;
+      }
+    }),
+    nova.languages.registerFormattingProvider('javascript', {
+      formatDocument(document, options, token) {
+        return [nova.TextEdit.replace(new nova.Range(0, 0, 0, 5), 'let')];
+      }
+    }),
+    nova.languages.registerRangeFormattingProvider('javascript', {
+      formatRange(document, range, options, token) {
+        return [nova.TextEdit.replace(range, 'var')];
+      }
+    }),
+    nova.languages.registerOnTypeFormattingProvider('javascript', {
+      formatOnType(document, position, ch, options, token) {
+        return [nova.TextEdit.insert(position, ';')];
+      }
+    }, { triggerCharacters: [';'] }),
+    nova.languages.registerCodeActionsProvider('javascript', {
+      codeActions(document, range, actionContext, token) {
+        const fix = new nova.CodeAction('Apply fix', nova.CodeActionKind.QuickFix);
+        const fixEdit = new nova.WorkspaceEdit();
+        fixEdit.replace(document.uri, new nova.Range(0, 0, 0, 5), 'let');
+        fix.edit = fixEdit;
+
+        const run = new nova.CodeAction('Run command action', nova.CodeActionKind.QuickFix);
+        run.command = { title: 'Run command action', command: 'demo.codeActionCommand', arguments: [] };
+
+        const organize = new nova.CodeAction('Organize', nova.CodeActionKind.SourceOrganizeImports);
+        const organizeEdit = new nova.WorkspaceEdit();
+        organizeEdit.replace(document.uri, new nova.Range(0, 0, 0, 5), 'var');
+        organize.edit = organizeEdit;
+
+        let actions = [fix, run, organize];
+        const only = Array.isArray(actionContext.only) ? actionContext.only[0] : actionContext.only;
+        if (only) {
+          actions = actions.filter((action) => {
+            const kind = action.kind && action.kind.value ? action.kind.value : String(action.kind || '');
+            return kind === only || kind.startsWith(only + '.');
+          });
+        }
+        return actions;
+      }
+    }, { providedCodeActionKinds: [nova.CodeActionKind.QuickFix, nova.CodeActionKind.SourceOrganizeImports] }),
+    nova.languages.registerDocumentSymbolProvider('javascript', {
+      documentSymbols(document, token) {
+        return [
+          new nova.DocumentSymbol(
+            'answer',
+            'const',
+            nova.SymbolKind.Variable,
+            new nova.Range(0, 0, 0, 17),
+            new nova.Range(0, 6, 0, 12)
+          ),
+        ];
+      }
+    }),
+    nova.languages.registerWorkspaceSymbolProvider({
+      workspaceSymbols(query, token) {
+        if (!String(query).toLowerCase().includes('ans')) return [];
+        return [new nova.SymbolInformation('answer', nova.SymbolKind.Variable, new nova.Range(0, 6, 0, 12), activeUri())];
+      }
+    }),
+    nova.languages.registerCodeLensProvider('javascript', {
+      codeLenses(document, token) {
+        return [new nova.CodeLens(new nova.Range(0, 0, 0, 5), { title: 'Lens', command: 'demo.lensCommand', arguments: [] })];
+      }
+    }),
+    nova.languages.registerDocumentLinkProvider('javascript', {
+      documentLinks(document, token) {
+        return [{ range: new nova.Range(0, 6, 0, 12), target: document.uri, tooltip: 'Open declaration' }];
+      }
+    }),
+    nova.languages.registerFoldingRangeProvider('javascript', {
+      foldingRanges(document, options, token) {
+        return [{ start: 0, end: 1, kind: 'region' }];
+      }
+    }),
+    nova.languages.registerInlayHintsProvider('javascript', {
+      inlayHints(document, range, token) {
+        return [{ position: new nova.Position(0, 5), label: ': number', kind: 1, paddingLeft: true, paddingRight: false }];
+      }
+    }),
+    nova.languages.registerSelectionRangeProvider('javascript', {
+      selectionRanges(document, positions, token) {
+        return [{ range: new nova.Range(0, 5, 0, 12) }];
+      }
+    }),
+    nova.languages.registerSemanticTokensProvider('javascript', {
+      semanticTokens(document, token) {
+        return { data: [0, 0, 5, 0, 0] };
+      }
+    }, { tokenTypes: ['keyword'], tokenModifiers: [] }),
+    nova.commands.register('demo.codeActionCommand', () => 'codeaction-ran'),
+    nova.commands.register('demo.lensCommand', () => 'lens-ran'),
+    nova.commands.register('demo.decorate', () => {
+      const editor = nova.window.activeEditor;
+      if (!editor) return 'no-editor';
+      const decoration = nova.window.createDecorationType({
+        backgroundColor: '#123456',
+        after: { contentText: ' <--' },
+      });
+      context.subscriptions.push(decoration);
+      editor.setDecorations(decoration, [new nova.Range(0, 0, 0, 5)]);
+      return 'decorated';
+    }),
+    nova.commands.register('demo.applyEdit', async () => {
+      const editor = nova.window.activeEditor;
+      if (!editor) return 'no-editor';
+      const edit = new nova.WorkspaceEdit();
+      edit.replace(editor.document.uri, new nova.Range(0, 0, 0, 5), 'let');
+      const applied = await nova.workspace.applyEdit(edit);
+      return 'edit-applied:' + (applied ? 'yes' : 'no');
+    }),
+    nova.commands.register('demo.interactive', async () => {
+      const choice = await nova.window.info('Choose?', ['Yes', 'No']);
+      return 'chosen:' + String(choice);
+    }),
+    nova.commands.register('demo.prompt', async () => {
+      const name = await nova.window.showInput({ prompt: 'Name?' });
+      const pick = await nova.window.showQuickPick(['Alpha', 'Beta'], { placeholder: 'Pick' });
+      return 'prompt:' + String(name) + ':' + String(pick);
+    })
+  );
+};
+
+exports.deactivate = function deactivate() {};
+"#;
+
+#[test]
+fn javascript_language_providers_bridge_into_editor_actions_and_features() {
+    if crate::extensions::js_host::find_node_executable().is_err() {
+        eprintln!("skipping JS provider integration test: Node.js is not available");
+        return;
+    }
+    fn wait_for_status(editor: &mut EditorApp, ctx: &egui::Context, expected: &str) {
+        for _ in 0..1200 {
+            editor.poll_extensions(ctx);
+            if editor.status == expected {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "timed out waiting for status `{expected}`; last status `{}`, last error {:?}",
+            editor.status, editor.extensions.last_error
+        );
+    }
+
+    let directory = temp_dir("js-providers");
+    let workspace = directory.join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let source_path = workspace.join("demo.js");
+    fs::write(&source_path, "const answer = 1;\nanswer").unwrap();
+    let package = directory.join("package");
+    fs::create_dir_all(package.join("out")).unwrap();
+    fs::write(
+        package.join("extension.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "name": "js-providers",
+            "publisher": "acme",
+            "displayName": "JS Providers",
+            "version": "1.0.0",
+            "apiVersion": 2,
+            "main": "./out/extension.js",
+            "capabilities": ["ui", "workspaceRead", "workspaceWrite"],
+            "activationEvents": ["onLanguage:javascript"],
+            "contributes": {
+                "commands": [
+                    { "command": "demo.codeActionCommand", "title": "Code Action Command" },
+                    { "command": "demo.lensCommand", "title": "Lens Command" },
+                    { "command": "demo.decorate", "title": "Decorate" },
+                    { "command": "demo.applyEdit", "title": "Apply Edit" },
+                    { "command": "demo.interactive", "title": "Interactive" },
+                    { "command": "demo.prompt", "title": "Prompt" }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(package.join("out/extension.js"), JS_PROVIDERS_FIXTURE).unwrap();
+
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        default_test_config(),
+        Some(directory.clone()),
+    );
+    editor.open_workspace_path(workspace.clone());
+    editor.approve_workspace_trust();
+    editor.open_path(source_path.clone());
+    editor.extensions.install(&package, true, false).unwrap();
+    editor.on_extensions_changed();
+
+    let ctx = egui::Context::default();
+    let provider_kinds = [
+        "completion",
+        "hover",
+        "signatureHelp",
+        "definition",
+        "declaration",
+        "implementation",
+        "typeDefinition",
+        "documentHighlight",
+        "references",
+        "rename",
+        "formatting",
+        "rangeFormatting",
+        "onTypeFormatting",
+        "codeAction",
+        "documentSymbol",
+        "workspaceSymbol",
+        "codeLens",
+        "documentLink",
+        "foldingRange",
+        "semanticTokens",
+        "inlayHint",
+        "selectionRange",
+    ];
+    let mut attempts = 0;
+    loop {
+        editor.poll_extensions(&ctx);
+        let missing = provider_kinds
+            .iter()
+            .copied()
+            .filter(|kind| editor.active_js_providers(kind).is_empty())
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            break;
+        }
+        attempts += 1;
+        assert!(
+            attempts < 1200,
+            "timed out waiting for JS providers {missing:?}; status `{}`, last error {:?}",
+            editor.status,
+            editor.extensions.last_error
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(editor.editor_language_id().as_deref(), Some("javascript"));
+
+    editor.row = 1;
+    editor.col = 3;
+    assert!(editor.text_triggers_completion("."));
+    assert!(editor.request_js_completion("ans"));
+    assert!(editor.lsp.completion_open());
+    let completions = editor.lsp.completions();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].label, "answer");
+    assert_eq!(completions[0].insert_text, "answer");
+    editor.lsp.close_completion();
+
+    assert!(editor.request_hover_with_providers(
+        lsp::Position {
+            line: 1,
+            character: 2,
+        },
+        false,
+    ));
+    assert_eq!(editor.lsp.hover(), Some("**answer** const number"));
+
+    assert!(editor.request_signature_help_with_providers(lsp::Position {
+        line: 1,
+        character: 6,
+    }));
+    let signature = editor.lsp.signature_help().cloned().expect("signature help");
+    assert_eq!(signature.label, "log(value)");
+    assert_eq!(signature.active_range, Some(4..9));
+    assert_eq!(signature.documentation.as_deref(), Some("Logs a value"));
+    assert_eq!(
+        signature.parameter_documentation.as_deref(),
+        Some("Value to log")
+    );
+    assert_eq!(signature.signature_count, 1);
+    assert!(editor.lsp.signature_help_active());
+
+    let query_position = lsp::Position {
+        line: 1,
+        character: 2,
+    };
+    assert!(editor.request_definition_with_providers(query_position));
+    let definition = editor.lsp.take_definition().expect("definition");
+    assert_eq!(
+        definition.position,
+        lsp::Position {
+            line: 0,
+            character: 6,
+        }
+    );
+    assert!(definition.uri.to_ascii_lowercase().contains("demo.js"));
+
+    assert!(editor.request_navigation_with_providers(
+        lsp::NavigationKind::Declaration,
+        query_position,
+    ));
+    let (kind, declaration) = editor.lsp.take_navigation().expect("declaration");
+    assert_eq!(kind, lsp::NavigationKind::Declaration);
+    assert_eq!(
+        declaration.position,
+        lsp::Position {
+            line: 0,
+            character: 0,
+        }
+    );
+    assert!(editor.request_navigation_with_providers(
+        lsp::NavigationKind::Implementation,
+        query_position,
+    ));
+    let (kind, implementation) = editor.lsp.take_navigation().expect("implementation");
+    assert_eq!(kind, lsp::NavigationKind::Implementation);
+    assert_eq!(
+        implementation.position,
+        lsp::Position {
+            line: 0,
+            character: 6,
+        }
+    );
+    assert!(editor.request_navigation_with_providers(
+        lsp::NavigationKind::TypeDefinition,
+        query_position,
+    ));
+    let (kind, type_definition) = editor.lsp.take_navigation().expect("type definition");
+    assert_eq!(kind, lsp::NavigationKind::TypeDefinition);
+    assert_eq!(
+        type_definition.position,
+        lsp::Position {
+            line: 1,
+            character: 0,
+        }
+    );
+
+    assert!(editor.request_document_highlights_with_providers(query_position));
+    let highlights = editor.lsp.document_highlights().to_vec();
+    assert_eq!(highlights.len(), 2);
+    assert_eq!(highlights[0].kind, 2);
+    assert_eq!(
+        highlights[0].start,
+        lsp::Position {
+            line: 0,
+            character: 6,
+        }
+    );
+    assert_eq!(highlights[1].kind, 3);
+    assert_eq!(
+        highlights[1].end,
+        lsp::Position {
+            line: 1,
+            character: 6,
+        }
+    );
+    editor.lsp.clear_document_highlights();
+    let now = std::time::Instant::now();
+    editor.request_document_highlights_if_due(now);
+    assert!(editor.lsp.document_highlights().is_empty());
+    editor.request_document_highlights_if_due(now + Duration::from_millis(200));
+    assert_eq!(editor.lsp.document_highlights().len(), 2);
+
+    assert!(editor.request_references_with_providers(query_position));
+    let references = editor.lsp.take_references().expect("references").unwrap();
+    assert_eq!(references.len(), 2);
+    assert_eq!(
+        references[0].position,
+        lsp::Position {
+            line: 0,
+            character: 6,
+        }
+    );
+    assert_eq!(
+        references[1].position,
+        lsp::Position {
+            line: 1,
+            character: 0,
+        }
+    );
+    assert!(
+        references
+            .iter()
+            .all(|location| location.uri.to_ascii_lowercase().contains("demo.js"))
+    );
+
+    assert!(editor.request_rename_with_providers(query_position, "total".to_owned()));
+    let rename = editor.lsp.take_rename().expect("rename").unwrap();
+    assert_eq!(rename.len(), 1);
+    assert_eq!(rename[0].edits.len(), 1);
+    assert_eq!(rename[0].edits[0].1, "total");
+    assert_eq!(
+        rename[0].edits[0].0.start,
+        lsp::Position {
+            line: 1,
+            character: 0,
+        }
+    );
+    assert_eq!(
+        rename[0].edits[0].0.end,
+        lsp::Position {
+            line: 1,
+            character: 6,
+        }
+    );
+    let rename_path = lsp::uri_to_path(&rename[0].uri).expect("rename path");
+    assert_eq!(
+        fs::canonicalize(&rename_path).unwrap(),
+        fs::canonicalize(&source_path).unwrap()
+    );
+
+    assert!(editor.request_format_with_providers(2));
+    let format = editor.lsp.take_format().expect("format result").unwrap();
+    assert_eq!(format.len(), 1);
+    assert_eq!(format[0].edits.len(), 1);
+    assert_eq!(format[0].edits[0].1, "let");
+    assert_eq!(
+        format[0].edits[0].0.start,
+        lsp::Position {
+            line: 0,
+            character: 0,
+        }
+    );
+    assert_eq!(
+        format[0].edits[0].0.end,
+        lsp::Position {
+            line: 0,
+            character: 5,
+        }
+    );
+
+    let line_start = lsp::Position {
+        line: 0,
+        character: 0,
+    };
+    let line_header_end = lsp::Position {
+        line: 0,
+        character: 5,
+    };
+    assert!(editor.request_format_range_with_providers(line_start, line_header_end, 2));
+    let ranged = editor.lsp.take_format().expect("range format result").unwrap();
+    assert_eq!(ranged[0].edits[0].1, "var");
+    assert_eq!(ranged[0].edits[0].0.start, line_start);
+    assert_eq!(ranged[0].edits[0].0.end, line_header_end);
+
+    let line_tail = lsp::Position {
+        line: 1,
+        character: 6,
+    };
+    assert!(!editor.request_format_on_type_with_providers(line_tail, "x", 2));
+    assert!(editor.lsp.take_format().is_none());
+    assert!(editor.request_format_on_type_with_providers(line_tail, ";", 2));
+    let on_type = editor.lsp.take_format().expect("on-type format result").unwrap();
+    assert_eq!(on_type[0].edits.len(), 1);
+    assert_eq!(on_type[0].edits[0].1, ";");
+    assert_eq!(on_type[0].edits[0].0.start, line_tail);
+    assert_eq!(on_type[0].edits[0].0.end, line_tail);
+
+    assert!(editor.request_code_actions_with_providers(query_position, None));
+    let actions = editor.lsp.take_quick_fix().expect("quick fix result").unwrap();
+    assert_eq!(actions.len(), 3);
+    assert_eq!(
+        actions
+            .iter()
+            .map(|action| action.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Apply fix", "Run command action", "Organize"]
+    );
+    assert_eq!(actions[0].kind, "quickfix");
+    assert_eq!(actions[0].edits.clone().unwrap()[0].edits[0].1, "let");
+    assert!(actions[1].edits.clone().unwrap().is_empty());
+    assert_eq!(
+        actions[1]
+            .raw
+            .get("command")
+            .and_then(|command| command.get("command"))
+            .and_then(serde_json::Value::as_str),
+        Some("demo.codeActionCommand")
+    );
+
+    editor.resolve_or_preview_action(&actions[1]);
+    assert_eq!(editor.status, "Running code action: Run command action");
+    wait_for_status(&mut editor, &ctx, "codeaction-ran");
+
+    editor.resolve_or_preview_action(&actions[0]);
+    assert_eq!(editor.status, "Review Apply fix changes before applying");
+    assert!(editor.lsp_tools.edit_preview.is_some());
+
+    assert!(editor.request_organize_imports_with_providers());
+    let organize = editor
+        .lsp
+        .take_organize_imports()
+        .expect("organize result")
+        .unwrap();
+    assert_eq!(organize.len(), 1);
+    assert_eq!(organize[0].title, "Organize");
+    assert_eq!(organize[0].kind, "source.organizeImports");
+    assert_eq!(organize[0].edits.clone().unwrap()[0].edits[0].1, "var");
+
+    assert!(editor.request_document_symbols_with_providers());
+    let document_symbols = editor
+        .lsp
+        .take_document_symbols()
+        .expect("document symbol result")
+        .unwrap();
+    let symbol = document_symbols
+        .iter()
+        .find(|symbol| symbol.name == "answer")
+        .expect("answer symbol");
+    assert_eq!(symbol.kind, "Variable");
+    assert_eq!(symbol.detail, "const");
+    assert_eq!(symbol.location.position, line_start);
+    assert_eq!(symbol.depth, 0);
+
+    assert!(editor.request_workspace_symbols_with_providers("ans".to_owned()));
+    let workspace_symbols = editor
+        .lsp
+        .take_workspace_symbols()
+        .expect("workspace symbol result")
+        .unwrap();
+    let workspace_symbol = workspace_symbols
+        .iter()
+        .find(|symbol| symbol.name == "answer")
+        .expect("answer workspace symbol");
+    assert_eq!(workspace_symbol.kind, "Variable");
+    assert_eq!(
+        workspace_symbol.location.position,
+        lsp::Position {
+            line: 0,
+            character: 6,
+        }
+    );
+
+    assert!(editor.request_inlay_hints_with_providers());
+    let hints = editor.lsp.inlay_hints().to_vec();
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].line, 0);
+    assert_eq!(hints[0].character, 5);
+    assert_eq!(hints[0].label, ": number");
+    assert_eq!(hints[0].kind, 1);
+    assert!(hints[0].padding_left);
+    assert!(!hints[0].padding_right);
+
+    editor.sync_document_features();
+    let tokens = editor.lsp.semantic_tokens().to_vec();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].line, 0);
+    assert_eq!(tokens[0].start, 0);
+    assert_eq!(tokens[0].length, 5);
+    assert_eq!(tokens[0].token_type, "keyword");
+    assert!(tokens[0].modifiers.is_empty());
+
+    let lenses = editor.lsp.code_lenses().to_vec();
+    assert_eq!(lenses.len(), 1);
+    assert_eq!(lenses[0].title, "Lens");
+    assert_eq!(
+        lenses[0].command.as_ref().map(|(name, _)| name.as_str()),
+        Some("demo.lensCommand")
+    );
+
+    let folds = editor.lsp.folding_ranges().to_vec();
+    assert_eq!(folds.len(), 1);
+    assert_eq!(folds[0].start_line, 0);
+    assert_eq!(folds[0].end_line, 1);
+    assert_eq!(folds[0].kind, "region");
+
+    let links = editor.lsp.document_links().to_vec();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].tooltip.as_deref(), Some("Open declaration"));
+    assert_eq!(
+        links[0].start,
+        lsp::Position {
+            line: 0,
+            character: 6,
+        }
+    );
+    assert_eq!(
+        links[0].end,
+        lsp::Position {
+            line: 0,
+            character: 12,
+        }
+    );
+    assert!(
+        links[0]
+            .target
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("demo.js")
+    );
+
+    editor.sync_lsp_folding_state();
+    assert!(
+        editor
+            .active_folds()
+            .contains(&FunctionFold { start: 0, end: 1 })
+    );
+
+    let keyword = editor.palette.keyword;
+    let colors = editor.semantic_colors_for_row(0).expect("semantic colors");
+    assert_eq!(colors[0], Some(keyword));
+    assert!(colors[6].is_none());
+
+    assert_eq!(editor.code_lens_items_on_row(0).len(), 1);
+    assert!(editor.execute_code_lens(&lenses[0]));
+    wait_for_status(&mut editor, &ctx, "lens-ran");
+    assert_eq!(editor.code_lens_items_on_row(0).len(), 1);
+
+    let link = editor.document_link_at(pos(0, 8)).expect("document link at cursor");
+    assert_eq!(link.tooltip.as_deref(), Some("Open declaration"));
+    assert!(editor.document_link_at(pos(0, 0)).is_none());
+
+    editor.row = 0;
+    editor.col = 6;
+    editor.selection_anchor = None;
+    assert!(editor.request_selection_ranges_with_providers(
+        lsp::Position {
+            line: 0,
+            character: 6,
+        },
+        true,
+    ));
+    assert_eq!(editor.lsp.selection_ranges().len(), 1);
+    editor.poll_lsp_tools();
+    assert_eq!(editor.selection_range(), Some((pos(0, 5), pos(0, 12))));
+
+    editor.dispatch_extension_command("acme.js-providers", "demo.decorate");
+    wait_for_status(&mut editor, &ctx, "decorated");
+    let decorations = editor.active_js_decorations();
+    assert_eq!(decorations.len(), 1);
+    let (definition, range, hover) = &decorations[0];
+    assert_eq!(definition.background, "#123456");
+    assert_eq!(definition.after, " <--");
+    assert_eq!(range.start_line, 0);
+    assert_eq!(range.start_character, 0);
+    assert_eq!(range.end_line, 0);
+    assert_eq!(range.end_character, 5);
+    assert!(hover.is_empty());
+
+    editor.dispatch_extension_command("acme.js-providers", "demo.interactive");
+    let mut message_id = None;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        let Some(active_id) = editor.extensions_bridge.active_id.clone() else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        let Some(pending) = editor.extensions.js_pending_request(&active_id) else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        if pending.result.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        if let crate::extensions::js_bridge::JsPendingKind::Message {
+            severity,
+            message,
+            items,
+            ..
+        } = &pending.kind
+        {
+            assert_eq!(severity, "info");
+            assert_eq!(message, "Choose?");
+            assert_eq!(items, &vec!["Yes".to_owned(), "No".to_owned()]);
+            message_id = Some(active_id);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let message_id = message_id.expect("message request should become active");
+    assert!(editor.extensions.resolve_js_pending(&message_id, serde_json::json!(0)));
+    wait_for_status(&mut editor, &ctx, "chosen:Yes");
+
+    editor.dispatch_extension_command("acme.js-providers", "demo.prompt");
+    let mut saw_input = false;
+    let mut saw_pick = false;
+    let mut prompt_completed = false;
+    for _ in 0..2400 {
+        editor.poll_extensions(&ctx);
+        if editor.status == "prompt:nova:Beta" {
+            prompt_completed = true;
+            break;
+        }
+        if let Some(active_id) = editor.extensions_bridge.active_id.clone()
+            && let Some(pending) = editor.extensions.js_pending_request(&active_id)
+            && pending.result.is_none()
+        {
+            match &pending.kind {
+                crate::extensions::js_bridge::JsPendingKind::InputBox { prompt, .. } => {
+                    assert_eq!(prompt, "Name?");
+                    assert!(editor.extensions.resolve_js_pending(&active_id, serde_json::json!("nova")));
+                    saw_input = true;
+                }
+                crate::extensions::js_bridge::JsPendingKind::QuickPick {
+                    placeholder, items, ..
+                } => {
+                    assert_eq!(placeholder, "Pick");
+                    let labels = items
+                        .iter()
+                        .map(|item| item.label.as_str())
+                        .collect::<Vec<_>>();
+                    assert_eq!(labels, ["Alpha", "Beta"]);
+                    assert!(editor.extensions.resolve_js_pending(&active_id, serde_json::json!(1)));
+                    saw_pick = true;
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        prompt_completed,
+        "timed out waiting for prompt completion; status `{}`, last error {:?}",
+        editor.status, editor.extensions.last_error
+    );
+    assert!(saw_input && saw_pick);
+
+    editor.dispatch_extension_command("acme.js-providers", "demo.applyEdit");
+    wait_for_status(&mut editor, &ctx, "edit-applied:yes");
+    assert_eq!(editor.lines[0], "let answer = 1;");
+    assert_eq!(editor.lines[1], "answer");
+    assert!(editor.modified);
+
+    editor.extensions.shutdown_all_js_hosts();
+    drop(editor);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn bundled_markdown_preview_extension_renders_and_updates_webview_panel() {
+    if crate::extensions::js_host::find_node_executable().is_err() {
+        eprintln!("skipping Markdown preview extension test: Node.js is not available");
+        return;
+    }
+    let directory = temp_dir("markdown-preview-ext");
+    let workspace = directory.join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let note_path = workspace.join("note.md");
+    fs::write(&note_path, "# Hello\n\nSome **bold** text and `code`.\n").unwrap();
+    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/extensions/markdown-preview");
+
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        default_test_config(),
+        Some(directory.clone()),
+    );
+    editor.open_workspace_path(workspace.clone());
+    editor.approve_workspace_trust();
+    editor.open_path(note_path.clone());
+    editor.extensions.install(&package, true, false).unwrap();
+    editor.on_extensions_changed();
+
+    let ctx = egui::Context::default();
+    editor.poll_extensions(&ctx);
+    editor.dispatch_extension_command("nova.markdown-preview", "nova.markdown.togglePreview");
+    let mut panel = None;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        panel = editor
+            .extensions
+            .js_webview_panels()
+            .into_iter()
+            .find(|panel| !panel.html.is_empty());
+        if panel.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let panel = panel.unwrap_or_else(|| {
+        panic!(
+            "timed out waiting for Markdown preview webview; status `{}`, last error {:?}",
+            editor.status, editor.extensions.last_error
+        )
+    });
+    assert_eq!(panel.title, "note Preview");
+    assert_eq!(panel.view_type, "nova.markdown.preview");
+    assert!(panel.html.contains("<h1>Hello</h1>"), "{}", panel.html);
+    assert!(panel.html.contains("<strong>bold</strong>"), "{}", panel.html);
+    assert!(panel.html.contains("<code>code</code>"), "{}", panel.html);
+    assert!(!panel.html.contains("<script"));
+
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        editor.show_extension_webviews(ui.ctx());
+    });
+    output.textures_delta.clear();
+
+    editor.lines[0] = "# Updated".to_owned();
+    let mut updated = false;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        if editor
+            .extensions
+            .js_webview_panels()
+            .iter()
+            .any(|panel| panel.html.contains("<h1>Updated</h1>"))
+        {
+            updated = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(updated, "webview did not refresh after editing Markdown buffer");
+
+    editor.dispatch_extension_command("nova.markdown-preview", "nova.markdown.togglePreview");
+    let mut closed = false;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        if editor.extensions.js_webview_panels().is_empty() {
+            closed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(closed, "toggle preview should dispose the webview panel");
+
+    editor.extensions.shutdown_all_js_hosts();
+    drop(editor);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+const JS_SURFACES_FIXTURE: &str = r#"
+const nova = require('@nova/api');
+
+let channel;
+
+function activate(context) {
+  context.subscriptions.push(
+    nova.commands.register('demo.output', () => {
+      if (!channel) {
+        channel = nova.output.create('Demo Output');
+      }
+      channel.append('hello ');
+      channel.appendLine('world');
+      channel.show();
+    }),
+    nova.commands.register('demo.outputClear', () => {
+      if (channel) channel.clear();
+    }),
+    nova.commands.register('demo.outputHide', () => {
+      if (channel) channel.hide();
+    }),
+    nova.commands.register('demo.treeCommand', () => 'tree-command-ran'),
+  );
+  const provider = {
+    children(element) {
+      if (!element) return [{ id: 'root', label: 'Root' }];
+      return [{ id: 'child', label: 'Child' }];
+    },
+    item(element) {
+      return {
+        label: element.label,
+        description: `${element.id}-desc`,
+        tooltip: `tip-${element.id}`,
+        collapsibleState:
+          element.id === 'root'
+            ? nova.TreeItemCollapsibleState.Collapsed
+            : nova.TreeItemCollapsibleState.None,
+        command:
+          element.id === 'root'
+            ? { command: 'demo.treeCommand', title: 'Run' }
+            : undefined,
+      };
+    },
+  };
+  context.subscriptions.push(nova.window.registerTreeProvider('demo.tree', provider));
+  context.subscriptions.push(
+    nova.window.registerWebviewViewProvider('demo.webview', {
+      resolve(view) {
+        view.description = 'Demo Webview';
+        view.webview.html = '<h1>Panel</h1><p>Hello <b>Nova</b></p>';
+      },
+    }, { title: 'Demo Webview View' }),
+  );
+  context.subscriptions.push(
+    nova.tasks.registerProvider('demo', {
+      tasks() {
+        return [
+          {
+            name: 'Demo JS Task',
+            type: 'demo',
+            execution: { command: 'echo', args: ['hi'] },
+            group: 'build',
+          },
+        ];
+      },
+    }),
+  );
+  context.subscriptions.push(
+    nova.debug.registerConfigurationProvider('demo', {
+      resolve(_folder, config) {
+        return { ...config, program: 'resolved-demo', args: ['one'], env: { X: '1' } };
+      },
+    }),
+  );
+}
+
+module.exports = { activate, deactivate() {} };
+"#;
+
+#[test]
+fn js_extension_output_channels_tree_views_and_ui_bridge() {
+    if crate::extensions::js_host::find_node_executable().is_err() {
+        eprintln!("skipping JS surfaces test: Node.js is not available");
+        return;
+    }
+    let directory = temp_dir("js-surfaces");
+    let workspace = directory.join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let package = directory.join("package");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(
+        package.join("extension.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "name": "js-surfaces",
+            "publisher": "acme",
+            "displayName": "JS Surfaces",
+            "version": "1.0.0",
+            "apiVersion": 2,
+            "main": "./extension.js",
+            "capabilities": ["ui"],
+            "activationEvents": [
+                "onCommand:demo.output",
+                "onCommand:demo.outputClear",
+                "onCommand:demo.outputHide",
+                "onCommand:demo.treeCommand"
+            ],
+            "contributes": {
+                "commands": [
+                    { "command": "demo.output", "title": "Output" },
+                    { "command": "demo.outputClear", "title": "Clear Output" },
+                    { "command": "demo.outputHide", "title": "Hide Output" },
+                    { "command": "demo.treeCommand", "title": "Tree Command" }
+                ],
+                "views": {
+                    "explorer": [
+                        { "id": "demo.webview", "name": "Demo Webview View" }
+                    ]
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(package.join("extension.js"), JS_SURFACES_FIXTURE).unwrap();
+
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        default_test_config(),
+        Some(directory.clone()),
+    );
+    editor.open_workspace_path(workspace.clone());
+    editor.approve_workspace_trust();
+    editor.extensions.install(&package, true, false).unwrap();
+    editor.on_extensions_changed();
+
+    let ctx = egui::Context::default();
+    editor.poll_extensions(&ctx);
+    editor.dispatch_extension_command("acme.js-surfaces", "demo.output");
+
+    let mut channel = None;
+    let mut tree = None;
+    let mut webview_view = None;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        channel = editor
+            .extensions
+            .js_output_channels()
+            .into_iter()
+            .find(|channel| channel.name == "Demo Output");
+        if tree.is_none() {
+            tree = editor
+                .extensions
+                .js_tree_views()
+                .into_iter()
+                .find(|view| view.view_id == "demo.tree");
+        }
+        if webview_view.is_none() {
+            webview_view = editor
+                .extensions
+                .js_webview_views()
+                .into_iter()
+                .find(|view| view.view_id == "demo.webview");
+        }
+        let debug_provider = editor
+            .extensions
+            .has_js_debug_provider("acme.js-surfaces", "demo");
+        let output_ready = channel
+            .as_ref()
+            .is_some_and(|channel| channel.text == "hello world\n");
+        if output_ready && tree.is_some() && webview_view.is_some() && debug_provider {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let channel = channel.unwrap_or_else(|| {
+        panic!(
+            "timed out waiting for output channel; status `{}`, last error {:?}",
+            editor.status, editor.extensions.last_error
+        )
+    });
+    let tree = tree.expect("timed out waiting for tree view registration");
+    let mut webview_view =
+        webview_view.expect("timed out waiting for webview view provider registration");
+    assert_eq!(webview_view.title, "Demo Webview View");
+    assert!(!webview_view.resolved);
+    editor
+        .extensions
+        .resolve_js_webview_view(&webview_view.id)
+        .unwrap();
+    webview_view = editor
+        .extensions
+        .js_webview_views()
+        .into_iter()
+        .find(|view| view.view_id == "demo.webview")
+        .expect("webview view should remain registered");
+    assert!(webview_view.resolved);
+    assert_eq!(webview_view.description, "Demo Webview");
+    assert_eq!(
+        webview_view.html,
+        "<h1>Panel</h1><p>Hello <b>Nova</b></p>"
+    );
+    let tasks = editor.task_all_tasks();
+    let js_task = tasks
+        .iter()
+        .find(|task| task.name == "Demo JS Task")
+        .expect("dynamic JavaScript task provider should contribute tasks");
+    assert_eq!(js_task.command, "echo");
+    assert_eq!(js_task.args, vec!["hi"]);
+    assert_eq!(js_task.group, "build");
+    assert!(editor.extensions.has_js_debug_provider("acme.js-surfaces", "demo"));
+    let resolved_config = editor
+        .extensions
+        .resolve_js_debug_configuration(&crate::debug::LaunchConfiguration {
+            name: "Demo Launch".to_string(),
+            adapter: "ext:acme.js-surfaces:demo".to_string(),
+            extra: [(
+                "type".to_string(),
+                serde_json::Value::String("demo".to_string()),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        })
+        .unwrap()
+        .expect("debug provider should resolve the configuration");
+    assert_eq!(resolved_config.program.as_deref(), Some("resolved-demo"));
+    assert_eq!(resolved_config.args, vec!["one"]);
+    assert_eq!(resolved_config.env.get("X").map(String::as_str), Some("1"));
+    assert_eq!(channel.name, "Demo Output");
+    assert_eq!(channel.text, "hello world\n");
+    assert!(channel.visible);
+
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        editor.show_extension_output_channels(ui.ctx());
+    });
+    output.textures_delta.clear();
+
+    editor.dispatch_extension_command("acme.js-surfaces", "demo.outputClear");
+    let mut cleared = false;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        if editor
+            .extensions
+            .js_output_channels()
+            .iter()
+            .any(|channel| channel.text.is_empty())
+        {
+            cleared = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(cleared, "output.clear should clear the channel text");
+
+    editor.dispatch_extension_command("acme.js-surfaces", "demo.output");
+    let mut refilled = false;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        if editor
+            .extensions
+            .js_output_channels()
+            .iter()
+            .any(|channel| channel.text == "hello world\n")
+        {
+            refilled = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(refilled, "output should append after clearing");
+    editor.extensions.clear_js_output_channel(&channel.id);
+    assert!(
+        editor
+            .extensions
+            .js_output_channels()
+            .iter()
+            .all(|channel| channel.text.is_empty())
+    );
+
+    editor.dispatch_extension_command("acme.js-surfaces", "demo.outputHide");
+    let mut hidden = false;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        if editor
+            .extensions
+            .js_output_channels()
+            .iter()
+            .all(|channel| !channel.visible)
+        {
+            hidden = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(hidden, "output.hide should hide the channel");
+    editor.extensions.set_js_output_channel_visible(&channel.id, true);
+    assert!(
+        editor
+            .extensions
+            .js_output_channels()
+            .iter()
+            .all(|channel| channel.visible)
+    );
+
+    let roots = editor.extensions.js_tree_children(&tree.id, None).unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].label, "Root");
+    assert_eq!(roots[0].description, "root-desc");
+    assert_eq!(roots[0].tooltip, "tip-root");
+    assert_eq!(roots[0].collapsible_state, 1);
+    assert_eq!(roots[0].command.as_deref(), Some("demo.treeCommand"));
+
+    let children = editor
+        .extensions
+        .js_tree_children(&tree.id, Some(roots[0].key.as_str()))
+        .unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].label, "Child");
+    assert_eq!(children[0].description, "child-desc");
+    assert_eq!(children[0].tooltip, "tip-child");
+    assert_eq!(children[0].collapsible_state, 0);
+    assert!(children[0].command.is_none());
+
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        editor.show_extension_tree_views(ui.ctx());
+    });
+    output.textures_delta.clear();
+    editor
+        .extensions_bridge
+        .tree_expanded
+        .insert((tree.id.clone(), roots[0].key.clone()));
+    editor.extensions_bridge.tree_cache.insert(
+        (tree.id.clone(), roots[0].key.clone()),
+        children.clone(),
+    );
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        editor.show_extension_tree_views(ui.ctx());
+    });
+    output.textures_delta.clear();
+
+    editor.dispatch_extension_command(&tree.extension_id, "demo.treeCommand");
+    let mut command_ran = false;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        if editor.status == "tree-command-ran" {
+            command_ran = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        command_ran,
+        "tree command did not run; status `{}`, last error {:?}",
+        editor.status, editor.extensions.last_error
+    );
+
+    editor.extensions.shutdown_all_js_hosts();
+    drop(editor);
     fs::remove_dir_all(&directory).unwrap();
 }

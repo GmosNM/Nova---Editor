@@ -719,10 +719,11 @@ impl EditorApp {
                             }
                         }
                         FormatterRoute::Lsp => {
-                            if self.lsp.has_active_document() {
+                            let js_format = !self.active_js_providers("formatting").is_empty();
+                            if self.lsp.has_active_document() || js_format {
                                 self.action_snapshot = Some(self.document_snapshot());
                                 let tab_size = self.active_tab_size().clamp(1, 16) as u32;
-                                if self.lsp.request_format_with_tab_size(tab_size) {
+                                if self.request_format_with_providers(tab_size) {
                                     self.format_on_save_pending = Some(path.clone());
                                     self.lsp_tools.format_purpose = lsp_state::FormatPurpose::Save;
                                     self.status = format!("Saved {} (formatting...)", path.display());
@@ -948,6 +949,19 @@ impl EditorApp {
             self.write_crash_marker(&directory);
         }
         autosave_error.map_or(Ok(()), Err)
+    }
+
+    pub(super) fn restore_trusted_workspaces(&mut self) {
+        let Some(directory) = self.config_dir.clone() else {
+            return;
+        };
+        let Ok(contents) = fs::read(directory.join("session.json")) else {
+            return;
+        };
+        let Ok(session) = serde_json::from_slice::<SessionState>(&contents) else {
+            return;
+        };
+        self.workspace_state.trusted_workspaces = session.trusted_workspaces;
     }
 
     pub(super) fn restore_session(&mut self) {

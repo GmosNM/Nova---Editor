@@ -1,0 +1,7 @@
+{
+  "name": "nova-js-extension-host-runtime",
+  "private": true,
+  "version": "0.1.0",
+  "type": "commonjs",
+  "main": "host.js"
+}

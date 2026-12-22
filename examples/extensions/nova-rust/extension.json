@@ -1,0 +1,243 @@
+{
+  "name": "rust",
+  "publisher": "nova",
+  "displayName": "Rust Tools",
+  "description": "Cargo workflows for Rust projects in Nova. Run check, build, test, clippy, format and run commands in the integrated terminal, explain compiler errors, browse macro hover help and insert Rust snippets.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "icon": "assets/icon.svg",
+  "screenshots": [
+    "assets/screenshot.svg"
+  ],
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Snippets"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:rust",
+    "onCommand:nova.rust.showActions",
+    "onCommand:nova.rust.check",
+    "onCommand:nova.rust.build",
+    "onCommand:nova.rust.run",
+    "onCommand:nova.rust.test",
+    "onCommand:nova.rust.clippy",
+    "onCommand:nova.rust.fmt",
+    "onCommand:nova.rust.explainError"
+  ],
+  "capabilities": [
+    "ui",
+    "process"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "nova.rust.showActions",
+        "title": "Show Actions",
+        "category": "Rust"
+      },
+      {
+        "command": "nova.rust.check",
+        "title": "Cargo Check",
+        "category": "Rust"
+      },
+      {
+        "command": "nova.rust.build",
+        "title": "Cargo Build",
+        "category": "Rust"
+      },
+      {
+        "command": "nova.rust.run",
+        "title": "Cargo Run",
+        "category": "Rust"
+      },
+      {
+        "command": "nova.rust.test",
+        "title": "Cargo Test",
+        "category": "Rust"
+      },
+      {
+        "command": "nova.rust.clippy",
+        "title": "Cargo Clippy",
+        "category": "Rust"
+      },
+      {
+        "command": "nova.rust.fmt",
+        "title": "Cargo Format",
+        "category": "Rust"
+      },
+      {
+        "command": "nova.rust.explainError",
+        "title": "Explain Compiler Error",
+        "category": "Rust"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "nova.rust.showActions",
+        "key": "ctrl+alt+r",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "nova.rust.check",
+        "key": "ctrl+alt+shift+r",
+        "when": "editorTextFocus && resourceLanguage == rust"
+      }
+    ],
+    "menus": [
+      {
+        "command": "nova.rust.showActions",
+        "menu": "editor/context",
+        "when": "resourceLanguage == rust",
+        "group": "rust@1"
+      },
+      {
+        "command": "nova.rust.check",
+        "menu": "editor/context",
+        "when": "resourceLanguage == rust",
+        "group": "rust@2"
+      },
+      {
+        "command": "nova.rust.run",
+        "menu": "editor/context",
+        "when": "resourceLanguage == rust",
+        "group": "rust@3"
+      },
+      {
+        "command": "nova.rust.test",
+        "menu": "editor/context",
+        "when": "resourceLanguage == rust",
+        "group": "rust@4"
+      }
+    ],
+    "configuration": {
+      "title": "Rust Tools",
+      "properties": {
+        "nova.rust.cargoPath": {
+          "type": "string",
+          "default": "cargo",
+          "description": "Cargo executable name or full path used for command execution."
+        },
+        "nova.rust.checkArgs": {
+          "type": "string",
+          "default": "",
+          "description": "Extra arguments appended to cargo check and cargo clippy commands."
+        },
+        "nova.rust.runArgs": {
+          "type": "string",
+          "default": "",
+          "description": "Arguments passed to the program after cargo run --."
+        },
+        "nova.rust.testArgs": {
+          "type": "string",
+          "default": "",
+          "description": "Extra arguments appended to cargo test."
+        },
+        "nova.rust.checkOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run cargo check in the Rust terminal whenever a Rust file is saved."
+        },
+        "nova.rust.useClippy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use cargo clippy instead of cargo check when running the check action."
+        }
+      }
+    },
+    "snippets": [
+      {
+        "language": "rust",
+        "prefix": "println",
+        "body": [
+          "println!(\"$1\");",
+          "$0"
+        ],
+        "description": "Print a line to standard output"
+      },
+      {
+        "language": "rust",
+        "prefix": "dbg",
+        "body": [
+          "dbg!($1);",
+          "$0"
+        ],
+        "description": "Print a debug representation with file and line information"
+      },
+      {
+        "language": "rust",
+        "prefix": "modtest",
+        "body": [
+          "#[cfg(test)]",
+          "mod tests {",
+          "    use super::*;",
+          "",
+          "    #[test]",
+          "    fn ${1:name}() {",
+          "        $0",
+          "    }",
+          "}"
+        ],
+        "description": "Create a Rust test module"
+      },
+      {
+        "language": "rust",
+        "prefix": "struct",
+        "body": [
+          "#[derive(Debug, Clone, PartialEq)]",
+          "pub struct ${1:Name} {",
+          "    pub ${2:field}: ${3:String},",
+          "}"
+        ],
+        "description": "Define a public struct with common derives"
+      },
+      {
+        "language": "rust",
+        "prefix": "enum",
+        "body": [
+          "#[derive(Debug, Clone, PartialEq)]",
+          "pub enum ${1:Name} {",
+          "    ${2:Variant},",
+          "}"
+        ],
+        "description": "Define a public enum"
+      },
+      {
+        "language": "rust",
+        "prefix": "impl",
+        "body": [
+          "impl ${1:Type} {",
+          "    pub fn new(${2:args}) -> Self {",
+          "        $0",
+          "    }",
+          "}"
+        ],
+        "description": "Implement methods on a type"
+      },
+      {
+        "language": "rust",
+        "prefix": "match",
+        "body": [
+          "match ${1:value} {",
+          "    ${2:pattern} => ${3:result},",
+          "    _ => $0,",
+          "}"
+        ],
+        "description": "Match on a value"
+      },
+      {
+        "language": "rust",
+        "prefix": "fnres",
+        "body": [
+          "pub fn ${1:name}(${2:args}) -> Result<${3:()}, ${4:String}> {",
+          "    $0",
+          "    Ok(())",
+          "}"
+        ],
+        "description": "Function returning Result"
+      }
+    ]
+  }
+}

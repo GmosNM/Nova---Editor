@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, Sender},
     time::Instant,
 };
 
@@ -173,6 +174,8 @@ struct AdapterSpawn {
     args: Vec<String>,
     cwd: Option<PathBuf>,
     env: HashMap<String, String>,
+    server: Option<(String, u16)>,
+    named_pipe: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -241,6 +244,9 @@ pub struct DebugSession {
     client: DapClient,
     spawn: Option<AdapterSpawn>,
     in_memory_restart: bool,
+    inline_extension: Option<String>,
+    inline_out: Option<Receiver<Value>>,
+    inline_in: Option<Sender<Result<Value, String>>>,
 }
 
 impl DebugSession {
@@ -252,27 +258,62 @@ impl DebugSession {
         cwd: Option<&Path>,
         launch_file: Option<&Path>,
     ) -> Result<Self, String> {
-        let program = discovery
-            .program
-            .clone()
-            .ok_or_else(|| discovery.error.clone().unwrap_or_else(|| "Debug adapter not available".into()))?;
-        let spawn = AdapterSpawn {
-            program,
-            args: discovery.args.clone(),
-            cwd: cwd.map(Path::to_path_buf),
-            env: HashMap::new(),
+        let (client, spawn, inline) = if let Some(extension_id) = &discovery.inline {
+            let (client, out_rx, in_tx) = DapClient::inline_pair();
+            (client, None, Some((extension_id.clone(), out_rx, in_tx)))
+        } else if let Some((host, port)) = &discovery.server {
+            let client = DapClient::connect(host, *port)?;
+            let spawn = AdapterSpawn {
+                program: PathBuf::new(),
+                args: Vec::new(),
+                cwd: None,
+                env: HashMap::new(),
+                server: Some((host.clone(), *port)),
+                named_pipe: None,
+            };
+            (client, Some(spawn), None)
+        } else if let Some(path) = &discovery.named_pipe {
+            let client = DapClient::connect_named_pipe(path)?;
+            let spawn = AdapterSpawn {
+                program: PathBuf::new(),
+                args: Vec::new(),
+                cwd: None,
+                env: HashMap::new(),
+                server: None,
+                named_pipe: Some(path.clone()),
+            };
+            (client, Some(spawn), None)
+        } else {
+            let program = discovery
+                .program
+                .clone()
+                .ok_or_else(|| discovery.error.clone().unwrap_or_else(|| "Debug adapter not available".into()))?;
+            let spawn = AdapterSpawn {
+                program,
+                args: discovery.args.clone(),
+                cwd: cwd.map(Path::to_path_buf),
+                env: discovery.env.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+                server: None,
+                named_pipe: None,
+            };
+            let client = DapClient::spawn(&spawn.program, &spawn.args, spawn.cwd.as_deref(), &spawn.env)?;
+            (client, Some(spawn), None)
         };
-        let client = DapClient::spawn(&spawn.program, &spawn.args, spawn.cwd.as_deref(), &spawn.env)?;
         let mut session = Self::new(
             id,
             config,
             breakpoints,
             client,
-            Some(spawn),
+            spawn,
             false,
             cwd.map(Path::to_path_buf),
             launch_file.map(Path::to_path_buf),
         );
+        if let Some((extension_id, out_rx, in_tx)) = inline {
+            session.inline_extension = Some(extension_id);
+            session.inline_out = Some(out_rx);
+            session.inline_in = Some(in_tx);
+        }
         session.send_initialize();
         Ok(session)
     }
@@ -341,7 +382,31 @@ impl DebugSession {
             client,
             spawn,
             in_memory_restart,
+            inline_extension: None,
+            inline_out: None,
+            inline_in: None,
         }
+    }
+
+    pub fn inline_extension(&self) -> Option<&str> {
+        self.inline_extension.as_deref()
+    }
+
+    pub fn drain_inline_outbound(&mut self) -> Vec<Value> {
+        let mut messages = Vec::new();
+        if let Some(receiver) = &self.inline_out {
+            while let Ok(message) = receiver.try_recv() {
+                messages.push(message);
+            }
+        }
+        messages
+    }
+
+    pub fn deliver_inline_message(&mut self, result: Result<Value, String>) -> bool {
+        let Some(sender) = &self.inline_in else {
+            return false;
+        };
+        sender.send(result).is_ok()
     }
 
     pub fn is_active(&self) -> bool {
@@ -1365,8 +1430,19 @@ impl DebugSession {
             level: ConsoleLevel::Info,
             text: "Restarting debug session".into(),
         });
-        if let Some(spawn) = &self.spawn {
-            let client = DapClient::spawn(&spawn.program, &spawn.args, spawn.cwd.as_deref(), &spawn.env)?;
+        if self.inline_extension.is_some() {
+            let (client, out_rx, in_tx) = DapClient::inline_pair();
+            self.client = client;
+            self.inline_out = Some(out_rx);
+            self.inline_in = Some(in_tx);
+        } else if let Some(spawn) = &self.spawn {
+            let client = if let Some((host, port)) = &spawn.server {
+                DapClient::connect(host, *port)?
+            } else if let Some(path) = &spawn.named_pipe {
+                DapClient::connect_named_pipe(path)?
+            } else {
+                DapClient::spawn(&spawn.program, &spawn.args, spawn.cwd.as_deref(), &spawn.env)?
+            };
             self.client = client;
         } else if !self.in_memory_restart {
             return Err("This session cannot be restarted".into());

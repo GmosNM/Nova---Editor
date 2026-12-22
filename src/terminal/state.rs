@@ -102,6 +102,29 @@ impl Terminal {
         self.active_session
     }
 
+    pub fn extension_session_snapshot(&mut self, id: u64) -> Option<TerminalExtensionSnapshot> {
+        self.pty_sessions
+            .iter_mut()
+            .find(|session| session.id == id)
+            .map(|session| TerminalExtensionSnapshot {
+                alive: session.alive,
+                exit_code: session.last_exit_code,
+                pid: session.pid,
+                working_directory: session
+                    .working_directory
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+                shell_events: std::mem::take(&mut session.pending_shell_events),
+            })
+    }
+
+    pub fn extension_session_state(&self, id: u64) -> Option<(bool, Option<i32>)> {
+        self.pty_sessions
+            .iter()
+            .find(|session| session.id == id)
+            .map(|session| (session.alive, session.last_exit_code))
+    }
+
     pub fn selected_text(&self) -> Option<String> {
         self.active_session
             .and_then(|id| self.pty_sessions.iter().find(|session| session.id == id))
@@ -924,6 +947,111 @@ impl Terminal {
         Ok(())
     }
 
+    pub fn create_extension_session(
+        &mut self,
+        title: &str,
+        shell_path: Option<&str>,
+        shell_args: &[String],
+        cwd: Option<&Path>,
+        env: BTreeMap<String, String>,
+        color: Option<&str>,
+        icon: Option<&str>,
+        hide_from_user: bool,
+    ) -> Result<u64, String> {
+        let directory = if let Some(path) = cwd {
+            let directory = std::fs::canonicalize(path)
+                .map_err(|error| format!("Could not resolve terminal directory: {error}"))?;
+            if !directory.is_dir() {
+                return Err("Terminal working directory is not a folder".into());
+            }
+            Some(normalize_terminal_path(directory))
+        } else {
+            self.working_directory.clone()
+        };
+        let mut config = self.shell_config.clone();
+        let shell_path = shell_path
+            .map(str::trim)
+            .filter(|path| !path.is_empty());
+        let title = if title.trim().is_empty() {
+            "Nova Terminal"
+        } else {
+            title.trim()
+        };
+        let profile = TerminalProfile {
+            id: "extension".to_owned(),
+            name: title.chars().take(64).collect(),
+            shell: if shell_path.is_some() {
+                TerminalShell::Custom
+            } else {
+                config.shell
+            },
+            custom_command: shell_path.unwrap_or("").to_owned(),
+            args: extension_shell_args_line(shell_args),
+            cwd: String::new(),
+            env,
+            icon: icon.unwrap_or("").chars().take(16).collect(),
+            color: color.unwrap_or("").chars().take(32).collect(),
+            remote: false,
+        };
+        config.profiles = vec![profile];
+        config.default_profile = "extension".to_owned();
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        let session = PtySession::new_with_profile_wake(
+            id,
+            directory,
+            &config,
+            Some("extension"),
+            self.repaint_wake.clone(),
+        );
+        self.pty_sessions.push(session);
+        self.active_session = Some(id);
+        if !hide_from_user {
+            self.open = true;
+            self.input_focused = true;
+            self.focus_pending = true;
+        }
+        Ok(id)
+    }
+
+    pub fn send_extension_text(&mut self, id: u64, text: &str, add_new_line: bool) -> bool {
+        let Some(session) = self.pty_sessions.iter_mut().find(|session| session.id == id) else {
+            return false;
+        };
+        if !session.alive {
+            return false;
+        }
+        let mut payload = String::with_capacity(text.len() + 1);
+        payload.push_str(text);
+        if add_new_line && !payload.ends_with('\r') {
+            payload.push('\r');
+        }
+        session.send_input(payload.as_bytes());
+        true
+    }
+
+    pub fn show_extension_session(&mut self, id: u64, preserve_focus: bool) -> bool {
+        if !self.pty_sessions.iter().any(|session| session.id == id) {
+            return false;
+        }
+        self.active_session = Some(id);
+        self.open = true;
+        if !preserve_focus {
+            self.input_focused = true;
+            self.focus_pending = true;
+        }
+        true
+    }
+
+    pub fn hide_extension_session(&mut self, id: u64) -> bool {
+        if self.active_session != Some(id) {
+            return false;
+        }
+        self.open = false;
+        self.input_focused = false;
+        true
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
         self.input_focused = false;
@@ -950,7 +1078,7 @@ impl Terminal {
     }
 
 
-    pub(super) fn poll_results(&mut self) {
+    pub(crate) fn poll_results(&mut self) {
         let mut announcements = Vec::new();
         for session in &mut self.pty_sessions {
             let was_alive = session.alive;
@@ -1050,5 +1178,58 @@ impl Terminal {
                 self.split = false;
             }
         }
+    }
+}
+
+fn extension_shell_args_line(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| quote_extension_shell_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn quote_extension_shell_arg(arg: &str) -> String {
+    if !arg.is_empty() && arg.chars().all(|ch| !ch.is_whitespace() && ch != '"') {
+        return arg.to_owned();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+            out.push(ch);
+        } else if ch == '"' {
+            for _ in 0..=backslashes {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..backslashes {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod extension_terminal_tests {
+    use super::*;
+
+    #[test]
+    fn extension_shell_args_quote_whitespace_and_quotes() {
+        assert_eq!(quote_extension_shell_arg("-NoLogo"), "-NoLogo");
+        assert_eq!(quote_extension_shell_arg("with space"), "\"with space\"");
+        assert_eq!(quote_extension_shell_arg(""), "\"\"");
+        assert_eq!(quote_extension_shell_arg("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(
+            extension_shell_args_line(&["-NoLogo".to_string(), "two words".to_string()]),
+            "-NoLogo \"two words\""
+        );
     }
 }

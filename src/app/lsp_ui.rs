@@ -62,10 +62,11 @@ pub(super) fn code_lens_rects(
 impl EditorApp {
     pub(super) fn lsp_ui_active(&self) -> bool {
         !self.split_render_inactive
-            && self
+            && (self
                 .file
                 .as_deref()
                 .is_some_and(|path| self.lsp.active_path_matches(path))
+                || self.js_language_features_available())
     }
 
     pub(super) fn active_folds(&self) -> Vec<FunctionFold> {
@@ -253,6 +254,10 @@ impl EditorApp {
             return false;
         };
         if self.lsp.execute_command(&command, arguments) {
+            self.status = format!("Running code lens: {}", lens.title);
+            true
+        } else if let Some(extension_id) = self.js_command_origins.get(&command).cloned() {
+            self.dispatch_extension_command(&extension_id, &command);
             self.status = format!("Running code lens: {}", lens.title);
             true
         } else {

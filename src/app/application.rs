@@ -463,7 +463,6 @@ impl EditorApp {
                         menu_action(ui, "Single Editor", commands::Action::LayoutSingle, &mut pending);
                         menu_action(ui, "Split Vertically", commands::Action::LayoutVertical, &mut pending);
                         menu_action(ui, "Split Horizontally", commands::Action::LayoutHorizontal, &mut pending);
-                        menu_action(ui, "Markdown Preview", commands::Action::MarkdownPreview, &mut pending);
                         ui.separator();
                         menu_action(ui, "Toggle Outline", commands::Action::ToggleOutline, &mut pending);
                         menu_action(ui, "Toggle AI Chat", commands::Action::AiChat, &mut pending);
@@ -472,6 +471,9 @@ impl EditorApp {
                     ui.menu_button("Go", |ui| {
                         menu_action(ui, "Go to Line...", commands::Action::Goto, &mut pending);
                         menu_action(ui, "Go to Definition", commands::Action::Definition, &mut pending);
+                        menu_action(ui, "Go to Declaration", commands::Action::Declaration, &mut pending);
+                        menu_action(ui, "Go to Implementation", commands::Action::Implementation, &mut pending);
+                        menu_action(ui, "Go to Type Definition", commands::Action::TypeDefinition, &mut pending);
                         menu_action(ui, "Find References", commands::Action::References, &mut pending);
                         menu_action(ui, "Rename Symbol", commands::Action::Rename, &mut pending);
                         ui.separator();
@@ -666,6 +668,7 @@ impl EditorApp {
         self.request_inlay_hints_if_due();
         self.request_diagnostics_if_due();
         let now = Instant::now();
+        self.request_document_highlights_if_due(now);
         self.debug.poll(now);
         self.test_manager.poll(now);
         if self.debug.feedback != self.debug_ui.last_feedback {
@@ -713,6 +716,9 @@ impl EditorApp {
                     .unwrap_or(Duration::ZERO),
             );
         }
+        if let Some(due) = self.lsp_tools.document_highlights_due {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
+        }
         self.run_extension_linter_if_due();
         self.sync_lsp_diagnostics();
         self.poll_git_panel(&ctx);
@@ -735,6 +741,9 @@ impl EditorApp {
         self.route_editor_keys_before_controls(&ctx);
         if let Some(location) = self.lsp.take_definition() {
             self.open_lsp_definition(location);
+        }
+        if let Some((kind, location)) = self.lsp.take_navigation() {
+            self.open_lsp_navigation(kind, location);
         }
         if let Some(result) = self.lsp.take_references() {
             match result {
@@ -914,6 +923,7 @@ impl EditorApp {
             || self.debug_ui.variable_edit.is_some()
             || self.extensions_ui.open
             || self.extensions_ui.review.is_some()
+            || self.extensions_bridge.dialog_active(&self.extensions)
             || self.task_center.modal_open();
         if !modal_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F6)) {
             if self.explorer.has_keyboard_focus(&ctx) {
@@ -1066,7 +1076,7 @@ impl EditorApp {
                     let mut tab_menu: Option<(usize, &'static str)> = None;
                     let mut tab_rects: Vec<(usize, Rect)> = Vec::new();
                     let wide_tools = window_width >= 1400.0;
-                    let tabs_width = tab_strip_width(window_width, compact, self.is_markdown());
+                    let tabs_width = tab_strip_width(window_width, compact);
                     ui.allocate_ui_with_layout(
                         egui::Vec2::new(tabs_width, 34.0),
                         rtl_horizontal_layout(),
@@ -1492,21 +1502,6 @@ impl EditorApp {
                             .clicked()
                             {
                                 self.toggle_split_editor();
-                            }
-                            if self.is_markdown()
-                                && topbar_action_button(
-                                    ui,
-                                    "Preview",
-                                    self.markdown_preview,
-                                    &self.palette,
-                                )
-                                .on_hover_text(format!(
-                                    "Markdown preview ({})",
-                                    self.config.keys.markdown_preview
-                                ))
-                                .clicked()
-                            {
-                                self.toggle_markdown_preview();
                             }
                         }
                         if wide_tools {
@@ -2111,6 +2106,13 @@ impl EditorApp {
         self.show_test_explorer(&ctx);
         self.show_extensions_window(&ctx);
         self.show_extension_review_window(&ctx);
+        self.show_extensions_bridge_dialogs(&ctx);
+        self.show_extension_webviews(&ctx);
+        self.show_extension_webview_views(&ctx);
+        self.show_extension_output_channels(&ctx);
+        self.show_extension_tree_views(&ctx);
+        self.show_extension_controllers(&ctx);
+        self.show_extension_progress(&ctx);
         if let Some(id) = live_region_id {
             let label = self.live_announcement.clone();
             let accesskit_ctx = ctx.clone();
@@ -2151,14 +2153,10 @@ impl eframe::App for EditorApp {
     }
 }
 
-fn tab_strip_width(window_width: f32, compact: bool, markdown: bool) -> f32 {
+fn tab_strip_width(window_width: f32, compact: bool) -> f32 {
     let toolbar_buttons = 3
         + usize::from(window_width >= 900.0)
-        + if compact {
-            0
-        } else {
-            3 + usize::from(markdown)
-        }
+        + if compact { 0 } else { 3 }
         + if window_width >= 1400.0 { 2 } else { 0 };
     (window_width - 150.0 - toolbar_buttons as f32 * 90.0).clamp(120.0, 1500.0)
 }
@@ -2178,30 +2176,24 @@ mod layout_tests {
         for width in (600..=3840).step_by(20) {
             let width = width as f32;
             let compact = width < 980.0;
-            for markdown in [false, true] {
-                let tabs = tab_strip_width(width, compact, markdown);
-                let buttons = 3
-                    + usize::from(width >= 900.0)
-                    + if compact {
-                        0
-                    } else {
-                        3 + usize::from(markdown)
-                    }
-                    + if width >= 1400.0 { 2 } else { 0 };
-                assert!((120.0..=1500.0).contains(&tabs));
-                if width >= 1000.0 {
-                    assert!(
-                        tabs + buttons as f32 * 90.0 <= width,
-                        "tabs overlap toolbar at width {width}"
-                    );
-                }
+            let tabs = tab_strip_width(width, compact);
+            let buttons = 3
+                + usize::from(width >= 900.0)
+                + if compact { 0 } else { 3 }
+                + if width >= 1400.0 { 2 } else { 0 };
+            assert!((120.0..=1500.0).contains(&tabs));
+            if width >= 1000.0 {
+                assert!(
+                    tabs + buttons as f32 * 90.0 <= width,
+                    "tabs overlap toolbar at width {width}"
+                );
             }
         }
     }
 
     #[test]
     fn tab_strip_grows_with_window() {
-        assert!(tab_strip_width(1800.0, false, false) > tab_strip_width(1100.0, false, false));
+        assert!(tab_strip_width(1800.0, false) > tab_strip_width(1100.0, false));
     }
 
     #[test]

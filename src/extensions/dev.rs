@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use super::manifest::{EXTENSION_API_VERSION, load_manifest_from_dir};
 use super::registry::ExtensionRegistry;
+use super::ExtensionManager;
 use super::sandbox::{SandboxLimits, SandboxRequest, invoke};
 use super::signature::{
     TrustStore, generate_identity, sign_package_with_private, verify_package,
@@ -441,15 +442,11 @@ fn validate_extension_cli(dir: &Path, trusted_keys: Option<&Path>) -> Result<(),
         .unwrap_or_default();
     let signature = verify_package(dir, &store);
     println!(
-        "{} v{} ({}) · API v{} · {}",
+        "{} v{} ({}) · API v{} · Nova extension",
         loaded.manifest.display_name(),
         loaded.manifest.version,
         loaded.manifest.id(),
         loaded.manifest.api_version,
-        match loaded.format {
-            super::manifest::PackageFormat::Nova => "Nova package",
-            super::manifest::PackageFormat::VsCode => "VS Code declarative package",
-        }
     );
     println!("Signature: {}", signature.label());
     if !loaded.manifest.categories.is_empty() {
@@ -514,6 +511,9 @@ fn run_extension_test_cli(
         );
         return Ok(());
     };
+    if super::manifest::is_javascript_entry_point(main) {
+        return run_js_extension_test_cli(dir, manifest, workspace);
+    }
     let Some(wasm_path) = super::manifest::resolve_package_path(dir, main) else {
         eprintln!("FAIL: entry point '{main}' is missing or escapes the package");
         return Err(());
@@ -614,6 +614,95 @@ fn run_extension_test_cli(
         eprintln!("FAIL: {failures} hook(s) failed");
         Err(())
     }
+}
+
+fn run_js_extension_test_cli(
+    dir: &Path,
+    manifest: &super::manifest::ExtensionManifest,
+    workspace: Option<&Path>,
+) -> Result<(), ()> {
+    let temp = std::env::temp_dir().join(format!(
+        "nova-js-extension-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let id = manifest.id();
+    let workspace_dir = match workspace {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let dir = temp.join("workspace");
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                eprintln!("FAIL: could not create temporary workspace: {error}");
+                return Err(());
+            }
+            dir
+        }
+    };
+    let mut manager = ExtensionManager::new(temp.join("registry"));
+    let result = (|| -> Result<(), ()> {
+        if let Err(error) = manager.install(dir, true, false) {
+            eprintln!("FAIL: {error}");
+            return Err(());
+        }
+        let commands = manifest
+            .contributes
+            .commands
+            .iter()
+            .map(|command| command.command.clone())
+            .collect::<Vec<_>>();
+        if commands.is_empty() {
+            println!(
+                "PASS: {id} has no contributed commands to execute in the JavaScript host"
+            );
+            return Ok(());
+        }
+        let mut failures = 0usize;
+        for command in &commands {
+            let started = Instant::now();
+            match manager.run_command(&id, command, Some(&workspace_dir), true) {
+                Ok(output) => {
+                    println!(
+                        "PASS {command}: {} ms, output {} bytes",
+                        started.elapsed().as_millis(),
+                        output.len()
+                    );
+                    for line in output.lines().take(20) {
+                        println!("  OUT {line}");
+                    }
+                }
+                Err(error) => {
+                    failures += 1;
+                    eprintln!(
+                        "FAIL {command}: {error} after {} ms",
+                        started.elapsed().as_millis()
+                    );
+                }
+            }
+            for notification in manager.take_js_notifications() {
+                println!("  NOTIFY [{}] {}", notification.level, notification.message);
+            }
+        }
+        let logs = manager.registry().logs_for(&id);
+        for line in logs.lines().skip(1).take(30) {
+            println!("  LOG {line}");
+        }
+        if failures == 0 {
+            println!(
+                "PASS: {} JavaScript command(s) executed in the Node.js extension host",
+                commands.len()
+            );
+            Ok(())
+        } else {
+            eprintln!("FAIL: {failures} JavaScript command(s) failed");
+            Err(())
+        }
+    })();
+    manager.shutdown_all_js_hosts();
+    let _ = std::fs::remove_dir_all(&temp);
+    result
 }
 
 pub fn default_registry_root() -> PathBuf {
@@ -760,6 +849,55 @@ mod tests {
             ]),
             1,
             "infinite loops must be stopped by the fuel limit in the test harness"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cli_test_runs_javascript_packages_in_node_host() {
+        let node_available = std::process::Command::new("node")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !node_available {
+            eprintln!("skipping JS extension CLI test: Node.js is not available");
+            return;
+        }
+        let root = temp_dir("js_cli");
+        let dir = root.join("js-ext");
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        std::fs::write(
+            dir.join("extension.json"),
+            r#"{
+                "name": "js-cli-demo",
+                "publisher": "local",
+                "displayName": "JS CLI Demo",
+                "version": "1.0.0",
+                "apiVersion": 2,
+                "main": "./out/extension.js",
+                "capabilities": ["workspaceRead", "ui"],
+                "contributes": { "commands": [{ "command": "local.jscli.ping", "title": "Ping" }] }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("out/extension.js"),
+            r#"
+const nova = require('@nova/api');
+exports.activate = function activate(context) {
+  context.subscriptions.push(nova.commands.register('local.jscli.ping', async () => {
+    await nova.window.info('pong from js cli');
+    return 'pong';
+  }));
+};
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_extension_cli(&["test".to_string(), dir.display().to_string()]),
+            0
         );
         let _ = std::fs::remove_dir_all(&root);
     }

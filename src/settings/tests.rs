@@ -16,7 +16,6 @@ fn config_defaults_missing_values_and_exposes_keybindings() {
     assert!(config.vim_mode);
     assert_eq!(config.indent_size, 4);
     assert_eq!(config.keys.save_as, "Ctrl+Shift+S");
-    assert_eq!(config.keys.markdown_preview, "Ctrl+Shift+V");
     assert_eq!(config.keys.split_editor, "Ctrl+\\");
     assert!(config.python.interpreter.is_empty());
     assert_eq!(

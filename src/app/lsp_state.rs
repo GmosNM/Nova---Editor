@@ -90,6 +90,9 @@ pub(super) struct LspToolsState {
     pub config_editor_open: bool,
     pub config_editor_draft: String,
     pub document_features_key: Option<String>,
+    pub document_highlights_signature: Option<String>,
+    pub document_highlights_sent: bool,
+    pub document_highlights_due: Option<Instant>,
     pub selection_pending: Option<bool>,
     pub settings_new_ignore_rule: String,
     #[cfg(test)]
@@ -115,6 +118,9 @@ impl Default for LspToolsState {
             config_editor_open: false,
             config_editor_draft: String::new(),
             document_features_key: None,
+            document_highlights_signature: None,
+            document_highlights_sent: false,
+            document_highlights_due: None,
             selection_pending: None,
             settings_new_ignore_rule: String::new(),
             #[cfg(test)]

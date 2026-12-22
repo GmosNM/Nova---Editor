@@ -43,7 +43,7 @@ theme/zoom/locale (`i18n::configure`), and enters `EditorApp`'s update loop.
 | Terminal/tasks | `terminal/`, `tasks/`, `app/terminal_*.rs`, `app/task_*.rs` | ConPTY sessions, emulator/rendering/input/completion/links/shell integration; task detection, variables, run/process control, matchers, Task Center |
 | Debug/testing | `debug/`, `testing/`, `app/debug_ui.rs`, `app/test_ui.rs` | DAP client/sessions/breakpoints/launch configs; test discovery/runner/parser/coverage/JUnit/Test Explorer |
 | AI | `ai/`, `app/ai*.rs` | Provider CLI/HTTP integration, context/index, patch validation/application, threads, safety/redaction, review UI |
-| Extensions | `extensions/`, `app/extensions_ui.rs`, `examples/extensions/` | Manifest validation/migration, WASM sandbox (`wasmi`), capabilities, signatures/trust, registry, marketplace/VSIX download, VS Code declarative import, dev scaffold/hot reload, external formatters |
+| Extensions | `extensions/`, `app/extensions_ui.rs`, `app/extensions_controllers_ui.rs`, `examples/extensions/` | Native `extension.json` manifest validation/migration, WASM sandbox (`wasmi`), capabilities, signatures/trust, registry, Nova catalog/`.novaext` downloads, Node.js host and `@nova/api` runtime, webviews/providers/bridge surfaces, dev scaffold/hot reload, external formatters |
 | Settings | `settings/` | Typed user/workspace/session/AI/terminal/task/theme/update config, keybindings/scopes, migration, validation |
 | Localization/accessibility | `i18n.rs`, `app/ui_helpers.rs`, `docs/ACCESSIBILITY.md` | Built-in locale catalogs, overlay JSON, RTL detection/helpers, focus rings, AccessKit roles/labels, live announcements |
 
@@ -77,7 +77,9 @@ platform behavior tests live in `src/app/release.rs` and
   user < root `.nova/settings.json` < workspace-file settings < overrides.
 - **Lexical/rendering:** Tree-sitter highlighting and line-based rendering are
   virtualized for large files (`large_file_mode_mb`) and capped where needed.
-  Markdown preview uses a bounded parser; terminal parsing handles bounded
+  Markdown preview is provided by the bundled `nova.markdown-preview`
+  extension through the JavaScript host and webview panels, using a bounded
+  safe HTML subset renderer; terminal parsing handles bounded
   escape/alternate-screen state.
 
 ## Security architecture
@@ -91,12 +93,12 @@ platform behavior tests live in `src/app/release.rs` and
   full command line. Confirmations gate Git push, debug attach, and privileged
   launches. Terminal auto-run has no hook in 1.0 (N/A).
 - **Extensions** (`extensions/manifest.rs`, `sandbox.rs`, `signature.rs`,
-  `registry.rs`, `marketplace.rs`, `vscode.rs`): declarative packages plus
+  `registry.rs`, `marketplace.rs`, `catalog.rs`): declarative packages plus
   optional WASM modules executed in a fresh `wasmi` instance per invocation
   with fuel/memory/I/O/timeout limits; capability checks
   (`ui`, `workspaceRead`, `workspaceWrite`, `network`, `process`); workspace-
   confined paths; host allowlists; Ed25519 package signatures and trust
-  policy; bounded ZIP/VSIX extraction with traversal/CRC/limit checks.
+  policy; bounded `.novaext` ZIP extraction with traversal/CRC/limit checks.
 - **Updater** (`platform/updater.rs`): HTTPS-only Ed25519-signed manifests,
   channel/version/size/SHA-256 verification, staging with previous executable
   retained, startup health check via helper mode and automatic rollback.
@@ -114,13 +116,19 @@ authoritative threat model and secure defaults.
 
 ## Extension host contract
 
-Manifest API version `1` (`SUPPORTED_EXTENSION_API_VERSIONS = [1]`) defines
-declarative contributions (commands, keybindings, menus, status bar,
-configuration schema, languages, grammars, LSP servers, WASM/external
-formatters, linters, themes, icon themes, snippets, workspace templates) and a
-WASM guest ABI (`memory`, `nova_alloc`, `nova_run`, `nova_format`, `nova_lint`;
-host imports `nova_log`, `nova_fs_read`, `nova_fs_list`, `nova_fs_write`,
-`nova_http_get`). Registry state (`disabled`, `configuration`, `dev_links`)
+Manifest API version `2` (`EXTENSION_API_VERSION = 2`;
+`SUPPORTED_EXTENSION_API_VERSIONS = [1, 2]`) defines declarative contributions
+(commands, keybindings, menus, status bar, configuration schema, languages,
+grammars, LSP servers, WASM/external formatters, linters, themes, icon themes,
+snippets, workspace templates, debug adapters, task providers), a WASM guest ABI
+(`memory`, `nova_alloc`, `nova_run`, `nova_format`, `nova_lint`; host imports
+`nova_log`, `nova_fs_read`, `nova_fs_list`, `nova_fs_write`, `nova_http_get`),
+and JavaScript extension entry points executed by the Node.js extension host.
+The public `@nova/api` package lives in `src/extensions/js_runtime/` (written to
+`<data dir>/extensions/js_runtime/` at runtime) and exposes commands, window and
+webview/tree providers, workspace APIs/events, language providers, terminals,
+output channels, status bar, tasks, debug configuration providers, and env
+metadata over JSON-RPC. Registry state (`disabled`, `configuration`, `dev_links`)
 persists under `<data dir>/extensions`. Details are in
 [EXTENSION_API.md](EXTENSION_API.md).
 
@@ -167,9 +175,17 @@ See [MIGRATIONS.md](MIGRATIONS.md). Current versions:
 
 - Windows x64 only; single-instance forwarding is per data directory.
 - RTL is partial shell/Settings mirroring with no bidi shaping in egui.
-- Extension host supports declarative contributions and WASM ABI v1; VS Code
-  JavaScript entry points are not executed and `when` clauses for imported
-  extension menu items are ignored.
+- Extension host supports native `extension.json` packages, declarative
+  contributions, WASM ABI v1, and an isolated Node.js process host per
+  JavaScript entry point using `@nova/api` (activation events, commands,
+  dialogs, workspace/editor APIs, decorations, file watchers, diagnostics,
+  language providers, webview panels/view providers, tree providers, output
+  channels, terminals, dynamic task providers, and debug configuration
+  providers). Bundled Node.js (`node\node.exe`), `NODE_PATH`, and
+  `--allow-addons` support native extension modules; WSL/SSH metadata and
+  `nova-remote://` URI mapping run over the local host rather than a remote
+  agent. Extension manifests and `when` clauses are evaluated against live
+  editor/workspace context; see [EXTENSION_API.md](EXTENSION_API.md).
 - Extension network sandbox currently allows plain HTTP to allowlisted hosts
   (prefer HTTPS hosts in manifests); HTTPS host support is noted as a known
   limitation in the threat model.

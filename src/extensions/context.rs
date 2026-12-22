@@ -47,7 +47,7 @@ impl ContextState {
                 flag(self.explorer_focused)
             }
             "terminalFocus" => flag(self.terminal_focused),
-            "inDebugMode" | "debugVscode" => flag(self.debug_active),
+            "inDebugMode" => flag(self.debug_active),
             "isWindows" => flag(self.is_windows),
             "isMac" | "isMacOS" => flag(self.is_mac),
             "isLinux" => flag(self.is_linux),
@@ -128,7 +128,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             '!' => {
                 if chars.get(index + 1) == Some(&'=') {
                     tokens.push(Token::Ne);
-                    index += 2;
+                    index += if chars.get(index + 2) == Some(&'=') { 3 } else { 2 };
                 } else {
                     tokens.push(Token::Not);
                     index += 1;
@@ -137,7 +137,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             '=' => {
                 if chars.get(index + 1) == Some(&'=') {
                     tokens.push(Token::Eq);
-                    index += 2;
+                    index += if chars.get(index + 2) == Some(&'=') { 3 } else { 2 };
                 } else if chars.get(index + 1) == Some(&'~') {
                     tokens.push(Token::Match);
                     index += 2;
@@ -344,7 +344,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Evaluates a VS Code-style `when` clause. Empty clauses are always true and
+/// Evaluates a Nova `when` clause. Empty clauses are always true and
 /// malformed clauses evaluate to false.
 pub fn evaluate_when(expression: &str, context: &ContextState) -> bool {
     let trimmed = expression.trim();
@@ -422,6 +422,10 @@ mod tests {
         assert!(!evaluate_when("resourceScheme ==", &context));
         assert!(!evaluate_when("(editorFocus", &context));
         assert!(validate_when_expression("editorFocus && resourceExtname == .rs").is_ok());
+        assert!(validate_when_expression("view === gitlens.views.graph").is_ok());
+        assert!(evaluate_when("resourceLanguage === 'rust'", &context));
+        assert!(evaluate_when("resourceLanguage !== 'python'", &context));
+        assert!(!evaluate_when("resourceLanguage !== 'rust'", &context));
         assert!(validate_when_expression("editorFocus &&").is_err());
     }
 }

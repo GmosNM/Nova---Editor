@@ -96,7 +96,7 @@ impl EditorApp {
             return;
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("signature_help")) {
-            self.lsp.request_signature_help(self.lsp_cursor_position());
+            self.request_signature_help_with_providers(self.lsp_cursor_position());
             return;
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("completion")) {
@@ -104,11 +104,11 @@ impl EditorApp {
             return;
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("hover")) {
-            self.lsp.request_hover(self.lsp_cursor_position());
+            self.request_hover_with_providers(self.lsp_cursor_position(), false);
             return;
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("definition")) {
-            self.lsp.request_definition(self.lsp_cursor_position());
+            self.request_definition_with_providers(self.lsp_cursor_position());
             return;
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("document_symbols")) {
@@ -124,7 +124,7 @@ impl EditorApp {
             return;
         }
         if shortcut_matches(key, modifiers, &self.shortcut_for_id("find_references")) {
-            if self.lsp.request_references(self.lsp_cursor_position()) {
+            if self.request_references_with_providers(self.lsp_cursor_position()) {
                 self.status = "Finding references...".to_owned();
             } else {
                 self.status = "Find references requires an active language server".to_owned();
@@ -256,7 +256,7 @@ impl EditorApp {
                         self.lsp.close_completion();
                     }
                     if refresh_signature {
-                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                        self.request_signature_help_with_providers(self.lsp_cursor_position());
                     }
                 }
                 Key::Delete => {
@@ -273,7 +273,7 @@ impl EditorApp {
                         self.lsp.close_completion();
                     }
                     if refresh_signature {
-                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                        self.request_signature_help_with_providers(self.lsp_cursor_position());
                     }
                 }
                 Key::Enter | Key::Tab => {
@@ -284,7 +284,7 @@ impl EditorApp {
                         self.insert_text(&" ".repeat(self.active_tab_size().clamp(1, 8)));
                     }
                     if refresh_signature {
-                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                        self.request_signature_help_with_providers(self.lsp_cursor_position());
                     }
                 }
                 Key::ArrowLeft
@@ -297,7 +297,7 @@ impl EditorApp {
                     self.lsp.close_completion();
                     self.move_caret_with_modifiers(key, modifiers, modifiers.shift);
                     if refresh_signature {
-                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                        self.request_signature_help_with_providers(self.lsp_cursor_position());
                     }
                 }
                 _ => {}
@@ -383,7 +383,7 @@ impl EditorApp {
                         continue;
                     }
                     let request_completion =
-                        self.mode == Mode::Insert && should_auto_complete_after_text(text);
+                        self.mode == Mode::Insert && self.text_triggers_completion(text);
                     let request_signature = self.mode == Mode::Insert
                         && (self.lsp.signature_help_active()
                             || text.ends_with('(')
@@ -393,7 +393,7 @@ impl EditorApp {
                         self.request_lsp_completion();
                     }
                     if request_signature {
-                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                        self.request_signature_help_with_providers(self.lsp_cursor_position());
                     }
                     self.maybe_format_on_type(text);
                 }
@@ -408,7 +408,7 @@ impl EditorApp {
                         self.maybe_format_on_paste();
                     }
                     if refresh_signature {
-                        self.lsp.request_signature_help(self.lsp_cursor_position());
+                        self.request_signature_help_with_providers(self.lsp_cursor_position());
                     }
                 }
                 Event::Key {

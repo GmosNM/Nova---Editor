@@ -17,6 +17,16 @@ If you copy this folder to a read-only location, Nova falls back to its normal
 per-user data directory. Remove `Nova.portable` to store data in the standard
 per-user location.
 
+Node.js extension runtime
+-------------------------
+JavaScript extensions need Node.js. Nova checks, in order: `NOVA_NODE`,
+bundled Node.js next to `Nova.exe` (`node\node.exe`,
+`resources\node\node.exe`, or `runtime\node\node.exe`), `node` on `PATH`, and
+standard Windows Node.js install locations. Portable ZIP builds pass
+`-NodePath <node.exe>` to `scripts\build-portable.ps1` to bundle
+`node\node.exe`. Native modules load from the extension's `node_modules`
+folder when built against the bundled Node.js ABI.
+
 Command line
 ------------
     Nova.exe [path[:line[:column]] ...]

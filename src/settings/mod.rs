@@ -9,6 +9,7 @@ pub(super) fn default_true() -> bool {
 mod ai;
 mod customization;
 mod editor;
+mod extensions;
 mod keybindings;
 mod lsp;
 mod release;
@@ -23,6 +24,7 @@ mod tests;
 pub use ai::*;
 pub use customization::*;
 pub use editor::*;
+pub use extensions::*;
 pub use keybindings::*;
 pub use lsp::*;
 pub use release::*;

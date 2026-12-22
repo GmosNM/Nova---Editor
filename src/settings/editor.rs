@@ -98,6 +98,8 @@ pub struct EditorConfig {
     pub diagnostics: DiagnosticsConfig,
     #[serde(default)]
     pub updates: UpdateConfig,
+    #[serde(default)]
+    pub extensions: ExtensionMarketplaceConfig,
 }
 
 fn default_line_height() -> f32 {
@@ -317,6 +319,7 @@ impl Default for EditorConfig {
             tasks: TaskConfig::default(),
             diagnostics: DiagnosticsConfig::default(),
             updates: UpdateConfig::default(),
+            extensions: ExtensionMarketplaceConfig::default(),
         }
     }
 }

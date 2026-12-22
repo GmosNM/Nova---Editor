@@ -11,7 +11,6 @@ pub struct Keybindings {
     pub search: String,
     pub save: String,
     pub save_as: String,
-    pub markdown_preview: String,
     pub split_editor: String,
     pub open_file: String,
     pub new_tab: String,
@@ -49,7 +48,6 @@ impl Keybindings {
             "search" => &mut self.search,
             "save" => &mut self.save,
             "save_as" => &mut self.save_as,
-            "markdown_preview" => &mut self.markdown_preview,
             "split_editor" => &mut self.split_editor,
             "open_file" => &mut self.open_file,
             "new_tab" => &mut self.new_tab,
@@ -75,7 +73,7 @@ impl Keybindings {
     }
 
     pub fn migrate(&mut self) -> bool {
-        const LEGACY_IDS: [&str; 29] = [
+        const LEGACY_IDS: [&str; 28] = [
             "command_palette",
             "project_run",
             "project_test",
@@ -84,7 +82,6 @@ impl Keybindings {
             "search",
             "save",
             "save_as",
-            "markdown_preview",
             "split_editor",
             "open_file",
             "new_tab",
@@ -254,7 +251,6 @@ impl Default for Keybindings {
             search: "Ctrl+F".to_owned(),
             save: "Ctrl+S".to_owned(),
             save_as: "Ctrl+Shift+S".to_owned(),
-            markdown_preview: "Ctrl+Shift+V".to_owned(),
             split_editor: "Ctrl+\\".to_owned(),
             open_file: "Ctrl+O".to_owned(),
             new_tab: "Ctrl+N".to_owned(),

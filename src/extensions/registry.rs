@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::{
-    Capability, LoadedManifest, PackageFormat, load_manifest_from_dir, version_is_newer,
+    Capability, LoadedManifest, load_manifest_from_dir, version_is_newer,
 };
 use super::signature::{SIGNATURE_FILE, SignatureStatus, TrustStore, verify_package};
 
@@ -36,14 +36,18 @@ impl InstalledExtension {
             && self
                 .manifest
                 .activation_allowed(workspace_trusted)
-                && !self.manifest.contributes.is_empty()
+            && (!self.manifest.contributes.is_empty()
+                || self
+                    .manifest
+                    .main
+                    .as_deref()
+                    .is_some_and(super::manifest::is_javascript_entry_point))
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct PackageReview {
     pub manifest: super::manifest::ExtensionManifest,
-    pub format: PackageFormat,
     pub warnings: Vec<String>,
     pub signature: SignatureStatus,
     pub path: PathBuf,
@@ -298,7 +302,6 @@ impl ExtensionRegistry {
         let capabilities = loaded.manifest.capabilities.clone();
         Ok(PackageReview {
             manifest: loaded.manifest,
-            format: loaded.format,
             warnings: loaded.warnings,
             signature,
             path: source,
@@ -316,7 +319,7 @@ impl ExtensionRegistry {
             if !root.is_dir() {
                 continue;
             }
-            if root.join("extension.json").is_file() || root.join("package.json").is_file() {
+            if root.join("extension.json").is_file() {
                 push_review(self, &root, &mut entries, &mut errors, &mut seen);
                 continue;
             }
@@ -708,7 +711,26 @@ fn validate_config_value(
     schema: &super::manifest::ConfigPropertySchema,
     value: &serde_json::Value,
 ) -> Result<(), String> {
-    let kind = schema.kind.as_str();
+    let kinds = schema.allowed_types();
+    if value.is_null() {
+        if kinds.is_empty()
+            || kinds.contains(&"null")
+            || schema.default.as_ref().is_some_and(serde_json::Value::is_null)
+        {
+            return Ok(());
+        }
+        return Err(format!("setting `{key}` cannot be null"));
+    }
+    let matched_kind = kinds.iter().copied().find(|kind| match *kind {
+        "" => true,
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "number" | "integer" => value.is_number(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => false,
+    });
+    let kind = matched_kind.unwrap_or(schema.kind.as_str());
     match kind {
         "string" => {
             let Some(text) = value.as_str() else {
@@ -801,7 +823,7 @@ fn copy_package_tree(
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str == ".git" || name_str == "target" || name_str == "node_modules" {
+        if name_str == ".git" || name_str == "target" {
             continue;
         }
         let file_type = entry.file_type().map_err(|e| e.to_string())?;
@@ -837,7 +859,7 @@ pub fn directory_modified(root: &Path) -> SystemTime {
     for entry in read_dir.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str == ".git" || name_str == "target" || name_str == "node_modules" {
+        if name_str == ".git" || name_str == "target" {
             continue;
         }
         let Ok(file_type) = entry.file_type() else {
@@ -935,7 +957,6 @@ mod tests {
         let scan = registry.scan_marketplace(&[]);
         assert_eq!(scan.entries.len(), 1, "{:?}", scan.errors);
         assert_eq!(scan.entries[0].capabilities, vec![Capability::WorkspaceRead]);
-        assert!(scan.entries[0].format == PackageFormat::Nova);
 
         let message = registry.install(&package, true, false).unwrap();
         assert!(message.contains("0.1.0"));

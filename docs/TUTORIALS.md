@@ -205,14 +205,15 @@ Nova extension verify .\extensions\my-extension --trusted-keys .\trusted-keys.js
    and inspect logs while editing. Or copy the package into a local
    marketplace source and install it from the Extensions view after reviewing
    capabilities and signature status.
-5. For declarative VS Code extensions, place a `package.json` package in a
-   local marketplace folder or download from the remote Marketplace tab. Nova
-   imports commands, menus, keybindings, languages, grammars, snippets, themes,
-   and icon themes; JavaScript entry points are not executed.
-6. The bundled Prettier bridge (`examples/extensions/prettier-vscode`) formats
-   JavaScript/TypeScript/JSON/CSS/HTML/Markdown/YAML and related languages
-   through Format Document once installed, the workspace trusted, and Node.js
-   available on `PATH`.
+5. For a JavaScript extension, ship a native `extension.json` with
+   `"apiVersion": 2`, a relative `"main"` entry point, explicit `capabilities`,
+   and `require('@nova/api')` (or `import '@nova/api'`). Place the package in a
+   local marketplace folder or publish it to the Nova catalog; see
+   [EXTENSION_API.md](EXTENSION_API.md#javascript-extension-host-novaapi) and
+   `examples/extensions/nova-rust` or `nova-python` for complete examples.
+6. Use `examples/extensions/markdown-preview` to see a native webview panel
+   extension, and run `Nova extension validate <dir>` / `Nova extension test
+   <dir>` before publishing a `.novaext` package.
 
 ## 11. Configure, migrate, and export
 

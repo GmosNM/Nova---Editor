@@ -229,9 +229,12 @@ Additional migration tests cover:
   categories/dependencies/debug-task contributions and `when` clauses are
   validated, broken updates roll back, and minimal legacy `state.json` files
   load with defaults while preserving disabled/configuration/dev-link data.
-- Legacy VS Code `package.json` declarative import (including v2 debug/task/
-  category/dependency mapping and process capability inference) remains covered
-  by the extension importer tests.
+- Native extension packages are validated in `manifest.rs`, `context.rs`,
+  `registry.rs`, `dev.rs`, `js_host.rs`, `js_bridge.rs`, and the editor
+  integration tests: `extension.json` API v2 validation, `when` clauses,
+  capability enforcement, `@nova/api` CommonJS/ESM behavior, output/status/
+  terminal/tree/webview providers, language providers, bundled Rust/Python/
+  Markdown examples, `.novaext` extraction, and catalog deployment assets.
 
 See [MIGRATIONS.md](MIGRATIONS.md) for the complete migration contract and
 test references.

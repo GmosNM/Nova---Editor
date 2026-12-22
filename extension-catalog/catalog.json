@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "name": "Nova Extensions",
+  "repository": "GmosNM/Nova---Editor",
+  "releaseTag": "extensions-v1",
+  "siteTitle": "Nova Extensions",
+  "siteDescription": "Official and community extensions for the Nova code editor, hosted on GitHub Pages and GitHub Releases.",
+  "catalogUrl": "https://gmosnm.github.io/Nova---Editor/extensions/index.json",
+  "extensions": {
+    "nova.rust": {
+      "verified": true,
+      "featured": true,
+      "categories": [
+        "Programming Languages",
+        "Linters",
+        "Formatters",
+        "Snippets"
+      ],
+      "tags": [
+        "rust",
+        "cargo",
+        "clippy",
+        "snippets"
+      ],
+      "rating": 0.0,
+      "ratingCount": 0
+    },
+    "nova.python": {
+      "verified": true,
+      "featured": true,
+      "categories": [
+        "Programming Languages",
+        "Linters",
+        "Formatters",
+        "Snippets"
+      ],
+      "tags": [
+        "python",
+        "pytest",
+        "ruff",
+        "black",
+        "snippets"
+      ],
+      "rating": 0.0,
+      "ratingCount": 0
+    },
+    "nova.markdown-preview": {
+      "verified": true,
+      "featured": true,
+      "categories": [
+        "Markdown",
+        "Preview"
+      ],
+      "tags": [
+        "markdown",
+        "preview",
+        "webview"
+      ],
+      "icon": "extension-catalog/assets/markdown-preview/icon.svg",
+      "screenshots": [
+        "extension-catalog/assets/markdown-preview/screenshot.svg"
+      ],
+      "rating": 0.0,
+      "ratingCount": 0
+    },
+    "nova.nova-samples": {
+      "verified": true,
+      "featured": false,
+      "categories": [
+        "Examples",
+        "Themes",
+        "Snippets"
+      ],
+      "tags": [
+        "wasm",
+        "sample",
+        "theme",
+        "language"
+      ],
+      "icon": "extension-catalog/assets/nova-samples/icon.svg",
+      "screenshots": [
+        "extension-catalog/assets/nova-samples/screenshot.svg"
+      ],
+      "rating": 0.0,
+      "ratingCount": 0
+    }
+  }
+}

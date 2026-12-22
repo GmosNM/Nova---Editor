@@ -17,21 +17,28 @@ impl EditorApp {
     }
 
     pub(super) fn ensure_outline_lsp_symbols(&mut self) {
-        let Some((uri, _version)) = self.lsp.active_document_key() else {
+        let lsp_key = self.lsp.active_document_key();
+        let js_available = !self.active_js_providers("documentSymbol").is_empty();
+        let Some((uri, _version)) = lsp_key.or_else(|| {
+            self.file.as_ref().filter(|_| js_available).map(|path| {
+                (lsp::path_to_uri(path), self.js_features_revision as i32)
+            })
+        }) else {
             self.workspace_state.outline_lsp_key = None;
             self.workspace_state.outline_lsp_requested = false;
             return;
         };
         let key = format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
             uri,
             self.lsp.effective_state().label(),
-            self.lsp.capabilities().enabled_feature_count()
+            self.lsp.capabilities().enabled_feature_count(),
+            self.js_features_revision
         );
         if self.workspace_state.outline_lsp_key.as_deref() == Some(key.as_str()) {
             return;
         }
-        if self.lsp.request_document_symbols() {
+        if self.request_document_symbols_with_providers() {
             self.workspace_state.outline_lsp_key = Some(key);
             self.workspace_state.outline_lsp_requested = true;
         }

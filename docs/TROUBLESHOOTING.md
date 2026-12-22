@@ -170,20 +170,41 @@ For tasks after trust:
   Extensions > Security, or install with the unsigned policy explicitly
   enabled.
 - **Validation errors:** run `Nova extension verify <dir>` and check the
-  manifest against [EXTENSION_API.md](EXTENSION_API.md). `apiVersion` must be
-  supported (`1`); `workspaceWrite` requires `workspaceRead`; `network`
-  requires a non-empty host allowlist; LSP/external formatter contributions
-  require `process`.
+  manifest against [EXTENSION_API.md](EXTENSION_API.md). Packages must contain
+  `extension.json`; `apiVersion` must be supported (`1` or `2`);
+  `workspaceWrite` requires `workspaceRead`; `network` requires a non-empty
+  host allowlist; LSP/external formatter contributions require `process`.
 - **Extension inactive:** confirm it is enabled, the workspace is trusted for
   privileged capabilities, and the manifest has at least one contribution or
-  valid WASM entry point. JavaScript entry points in VS Code packages are
-  declarative-import warnings, not errors, and are never executed.
-- **Marketplace download fails:** remote search/download requires outbound
-  HTTPS, `curl` on `PATH`, and access to the VS Marketplace endpoints. Check
-  that the VSIX hash verification passed and disk space is available.
-- **Prettier/external formatter does nothing:** verify the workspace is
-  trusted, Node.js is on `PATH`, the extension is enabled, the language route
-  allows formatting, and the file type is supported.
+  valid WASM/JavaScript entry point. JavaScript entry points run in Nova's
+  Node.js extension host on command dispatch or matching activation events
+  (`*`, `onStartupFinished`, `workspaceContains:`, `onLanguage:`); extensions
+  declaring `workspaceRead`, `workspaceWrite`, `process`, or `network` require a
+  trusted workspace.
+- **JavaScript extension does not start:** install Node.js LTS and make sure
+  `node` is on `PATH`, set `NOVA_NODE` to the Node executable, or use a
+  portable/MSI build with bundled `node\node.exe` (Nova also checks
+  `resources\node\node.exe`, `runtime\node\node.exe`, and standard Windows
+  install locations). Check the extension log for "Node.js was not found" or
+  activation errors. Entry points must exist inside the package; ES module
+  entry points need Node.js 22.15+. Import the API with `require('@nova/api')`
+  or `import '@nova/api'`. Native modules (`*.node`) load from the extension's
+  `node_modules` via `NODE_PATH`/`--allow-addons` when built for the active
+  Node.js ABI. The Node.js host is separate from the WASM sandbox and is
+  intended for trusted extensions; see
+  [EXTENSION_API.md](EXTENSION_API.md#javascript-extension-host-novaapi).
+- **Webview, tree, task, or debug extension UI missing:** confirm the
+  extension activated, the workspace is trusted for `process`-backed actions,
+  and the provider was registered with the Nova `@nova/api` methods. WSL/SSH
+  workspaces expose remote metadata over the local host with `nova-remote://`
+  URI mapping; there is no remote agent host yet.
+- **Marketplace download fails:** remote catalog search/download requires
+  outbound HTTPS, `curl` on `PATH`, and access to the configured GitHub Pages
+  catalog and GitHub Releases hosts. Check that the catalog's SHA256 checksum
+  matches the `.novaext` asset and disk space is available.
+- **External formatter does nothing:** verify the workspace is trusted, the
+  extension is enabled with `process`, the language route allows formatting,
+  and the configured formatter command is installed.
 - **WASM command fails:** traps, out-of-fuel, memory limits, capability
   denials, and timeouts are reported as errors without crashing Nova. Check the
   extension log for the specific limit or denied host call.
@@ -254,7 +275,7 @@ For tasks after trust:
   colors are hard to distinguish; enable **Reduce motion** to disable smooth
   scrolling/caret/blink animations.
 - Under Arabic and other RTL locales, the main shell and Settings navigation
-  mirror, but the editor, terminal output, Markdown preview, Explorer rows,
+  mirror, but the editor, terminal output, extension webviews/preview, Explorer rows,
   and most dialogs stay left-to-right because egui 0.38 does not shape
   bidirectional text. This is a known 1.0 limitation documented in
   [ACCESSIBILITY.md](ACCESSIBILITY.md).

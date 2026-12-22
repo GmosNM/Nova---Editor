@@ -59,7 +59,7 @@ fn configurable_indent_applies_to_tab_newlines_and_selections() {
 }
 
 #[test]
-fn backspace_removes_one_indent_unit_like_vscode() {
+fn backspace_removes_one_indent_unit_like_editors() {
     let mut editor = EditorApp::new(None, "        value".to_owned(), String::new());
     editor.mode = Mode::Insert;
     editor.col = 8;
@@ -761,7 +761,7 @@ fn insert_and_split_unicode_text() {
 }
 
 #[test]
-fn paste_preserves_markdown_indentation_for_preview() {
+fn paste_preserves_markdown_indentation() {
     let source = "# Lists\n\n- first\n  - nested\n\n## Code Blocks\n\n### Indented Code Block\n\n    fn main() {\n        println!(\"Indented 4 spaces\");\n    }\n\n### Fenced Code Block (Rust)\n\n```rust\nfn main() {\n    run();\n}\n```\n\n### Fenced Code Block with Tildes\n\n~~~markdown\n```json\n{\"nested_fence\": true}\n```\n~~~\n\n## Tables\n";
     let mut editor = EditorApp::new(None, String::new(), String::new());
     editor.mode = Mode::Insert;
@@ -782,85 +782,8 @@ fn paste_preserves_markdown_indentation_for_preview() {
     output.textures_delta.clear();
 
     assert_eq!(editor.to_text(), source);
-    let text = editor.to_text();
-    let palette = editor.palette;
-    let mut output = context.run_ui(Default::default(), |context| {
-        egui::CentralPanel::default().show(context, |ui| {
-            markdown::render_preview(ui, &text, &mut editor.syntax_highlighter, &palette);
-        });
-    });
-    let rendered: Vec<_> = output
-        .shapes
-        .iter()
-        .filter_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
-            _ => None,
-        })
-        .collect();
-    output.textures_delta.clear();
-    assert!(
-        rendered
-            .iter()
-            .any(|text| text == "Fenced Code Block (Rust)")
-    );
-    assert!(
-        rendered
-            .iter()
-            .any(|text| text == "Fenced Code Block with Tildes")
-    );
-    assert!(rendered.iter().any(|text| text == "Tables"));
-    assert!(rendered.iter().any(|text| text == "    run();"));
-    assert!(!rendered.iter().any(|text| text == "## Tables"));
     editor.undo();
     assert_eq!(editor.to_text(), "");
-}
-
-#[test]
-fn preview_recovers_indentation_added_by_old_paste_behavior() {
-    let source = "## Code Blocks\n\n### Indented Code Block\n\n    fn main() {\n        println!(\"Indented 4 spaces\");\n    }\n\n### Fenced Code Block (Rust)\n\n```rust\nfn main() {\n    run();\n}\n```\n\n### Fenced Code Block with Tildes\n\n~~~markdown\n```json\n{\"nested\": true}\n```\n~~~\n\n## Tables\n";
-    for indent_size in [2, 4] {
-        let mut editor = EditorApp::new(None, String::new(), String::new());
-        editor.mode = Mode::Insert;
-        editor.config.indent_size = indent_size;
-        editor.insert_text(source);
-        let damaged = editor.to_text();
-        assert_ne!(damaged, source);
-
-        let recovered = markdown::undo_paste_autoindent(&damaged, indent_size);
-        assert_eq!(recovered, source);
-        assert_eq!(editor.to_text(), damaged);
-
-        let context = egui::Context::default();
-        let palette = editor.palette;
-        let mut output = context.run_ui(Default::default(), |context| {
-            egui::CentralPanel::default().show(context, |ui| {
-                markdown::render_preview(ui, &recovered, &mut editor.syntax_highlighter, &palette);
-            });
-        });
-        let code_boxes = output
-            .shapes
-            .iter()
-            .filter(
-                |shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == palette.bg),
-            )
-            .count();
-        let rendered: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
-                _ => None,
-            })
-            .collect();
-        output.textures_delta.clear();
-        assert!(code_boxes >= 3);
-        assert!(
-            rendered
-                .iter()
-                .any(|text| text == "Fenced Code Block (Rust)")
-        );
-        assert!(rendered.iter().any(|text| text == "Tables"));
-    }
 }
 
 #[test]
@@ -918,6 +841,35 @@ fn large_buffer_keeps_undo_history() {
     assert!(!editor.undo.is_empty());
     editor.undo();
     assert!(editor.lines[0].ends_with('x'));
+}
+
+#[test]
+fn undo_history_stays_within_total_memory_budget() {
+    let line = "x".repeat(2048);
+    let mut editor = EditorApp::new(None, vec![line; 512].join("
+"), String::new());
+    editor.mode = Mode::Insert;
+    editor.row = editor.lines.len() - 1;
+    editor.col = editor.lines[editor.row].chars().count();
+    for _ in 0..40 {
+        editor.undo_group_active = false;
+        editor.insert_text("y");
+        assert!(
+            editor.history_bytes <= MAX_UNDO_HISTORY_BYTES,
+            "undo history grew past its budget: {} bytes",
+            editor.history_bytes
+        );
+    }
+    assert!(editor.undo.len() < 40);
+    for _ in 0..5 {
+        editor.undo();
+        assert!(editor.history_bytes <= MAX_UNDO_HISTORY_BYTES);
+    }
+    assert!(!editor.redo.is_empty());
+    for _ in 0..5 {
+        editor.redo();
+        assert!(editor.history_bytes <= MAX_UNDO_HISTORY_BYTES);
+    }
 }
 
 #[test]

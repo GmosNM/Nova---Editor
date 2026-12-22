@@ -1622,9 +1622,7 @@ impl EditorApp {
             None => {}
         }
         if let Some((extension_id, command)) = explorer_extension_command {
-            if let Err(error) = self.run_extension_command(&extension_id, &command) {
-                self.status = format!("{extension_id}: {error}");
-            }
+            self.dispatch_extension_command(&extension_id, &command);
         }
         if let Some(entry) = selected {
             if entry.is_dir {

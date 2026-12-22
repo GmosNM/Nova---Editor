@@ -96,15 +96,17 @@ No. Proposed changes are shown as reviewable diffs. Applying checks for stale
 file contents and conflicts; you approve what to apply. Workspace trust gates
 AI commands and edits.
 
-## Can I install VS Code extensions?
+## Can I install extensions from other editors?
 
-Nova imports declarative VS Code `package.json` extensions: commands, menus,
-keybindings, configuration schema, languages/language configuration,
-grammars, snippets, themes, icon themes, and declarative status bar items.
-JavaScript/Node entry points are **not executed**; import reports a warning and
-keeps declarative contributions. Nova-specific opt-ins live under the `"nova"`
-key (`capabilities`, `networkAllowlist`, `main` for `.wasm`/`.wat`,
-`externalFormatters`).
+No. Nova uses its own extension format and API: every package declares
+`extension.json` (API v2) and publishes as a `.novaext` archive. Third-party
+marketplace packages and their manifests are not imported or executed. Nova
+extensions can be declarative, sandboxed WebAssembly guests, or JavaScript
+modules running in Nova's Node.js host through the `@nova/api` package, which
+provides commands, window/webview/tree UI, workspace file and document APIs,
+language providers, terminals, output channels, status bars, tasks, and debug
+configuration providers. See [EXTENSION_API.md](EXTENSION_API.md) for the
+package format, API reference, capabilities, and developer CLI.
 
 ## Do I need to sign my extension?
 
@@ -164,8 +166,8 @@ languages via Tree-sitter and language metadata. Rich intelligence (completion,
 diagnostics, navigation, formatting) comes from external LSP servers you
 install, plus extension-contributed TextMate grammars and formatters. Nova
 detects tasks/tests/debug configurations for Cargo, npm/pnpm/yarn/bun, Python,
-Go, Maven, Gradle, .NET, CMake, and Make, with extension formatters (including
-the bundled Prettier bridge) available where configured.
+Go, Maven, Gradle, .NET, CMake, and Make, with extension-contributed
+formatters available where configured.
 
 ## How accessible is Nova?
 
@@ -173,7 +175,7 @@ Nova includes keyboard-focused workflows, visible focus rings, AccessKit
 roles/labels, live announcements, a high-contrast theme, color-blind diagnostic
 palettes, UI scaling, reduced-motion options, and six built-in locales. RTL
 mirroring is partial in 1.0: the main shell and Settings navigation mirror, but
-the editor, terminal output, Markdown preview, Explorer rows, and most dialogs
+the editor, terminal output, extension webviews/preview, Explorer rows, and most dialogs
 remain LTR and there is no bidi text shaping. See
 [ACCESSIBILITY.md](ACCESSIBILITY.md) for the audit and manual checklist.
 

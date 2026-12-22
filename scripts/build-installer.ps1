@@ -5,7 +5,8 @@ param(
     [string]$OutputDir = "",
     [ValidateSet("perUser", "perMachine", "both")]
     [string]$Scope = "both",
-    [string]$WixPath = ""
+    [string]$WixPath = "",
+    [string]$NodePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,6 +60,19 @@ if (-not (Test-Path -LiteralPath $WixPath -PathType Leaf)) {
     throw "WiX CLI not found: $WixPath"
 }
 
+$nodeExe = $null
+if (-not [string]::IsNullOrWhiteSpace($NodePath)) {
+    $resolvedNode = (Resolve-Path -LiteralPath $NodePath).Path
+    if (Test-Path -LiteralPath $resolvedNode -PathType Container) {
+        $resolvedNode = Join-Path $resolvedNode "node.exe"
+    }
+    if (-not (Test-Path -LiteralPath $resolvedNode -PathType Leaf)) {
+        throw "Node executable not found: $resolvedNode"
+    }
+    $nodeExe = $resolvedNode
+}
+$bundledNode = if ($nodeExe) { "1" } else { "0" }
+
 $scopes = switch ($Scope) {
     "perUser" { @("perUser") }
     "perMachine" { @("perMachine") }
@@ -73,13 +87,20 @@ foreach ($currentScope in $scopes) {
         Remove-Item -LiteralPath $output -Force
     }
     Write-Host "Building $currentScope installer -> $output"
-    & $WixPath build $wxs `
-        -arch x64 `
-        -d "Version=$msiVersion" `
-        -d "ExePath=$exe" `
-        -d "Scope=$currentScope" `
-        -d "RegRoot=$regRoot" `
-        -o $output
+    $wixArgs = @(
+        "build", $wxs,
+        "-arch", "x64",
+        "-d", "Version=$msiVersion",
+        "-d", "ExePath=$exe",
+        "-d", "Scope=$currentScope",
+        "-d", "RegRoot=$regRoot",
+        "-d", "BundledNode=$bundledNode"
+    )
+    if ($nodeExe) {
+        $wixArgs += @("-d", "NodeExe=$nodeExe")
+    }
+    $wixArgs += @("-o", $output)
+    & $WixPath @wixArgs
     if ($LASTEXITCODE -ne 0) {
         throw "WiX build failed for scope $currentScope (exit code $LASTEXITCODE)"
     }
@@ -90,3 +111,6 @@ foreach ($currentScope in $scopes) {
 }
 
 $artifacts | ForEach-Object { Write-Host "Built $_" }
+if (-not $nodeExe) {
+    Write-Host "No Node.js runtime bundled; pass -NodePath <node.exe> to install node\node.exe with Nova."
+}

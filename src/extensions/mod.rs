@@ -1,14 +1,19 @@
+pub mod catalog;
 pub mod context;
 pub mod dev;
 pub mod external;
 pub mod grammar;
 pub mod icons;
+pub mod js_bridge;
+pub mod js_controllers;
+pub mod js_host;
+pub mod js_support;
 pub mod manifest;
 pub mod marketplace;
 pub mod registry;
 pub mod sandbox;
 pub mod signature;
-pub mod vscode;
+pub mod webview;
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use manifest::{
     Capability, DebugAdapterContribution, ExtensionManifest, FormatterContribution,
-    LinterContribution, PackageFormat, TaskProviderContribution, ThemeContribution,
+    LinterContribution, TaskProviderContribution, ThemeContribution,
     WorkspaceTemplateContribution, parse_version, safe_relative_path, version_is_newer,
 };
 use registry::{ExtensionRegistry, InstalledExtension, MarketplaceScan, PackageReview};
@@ -51,6 +56,11 @@ pub struct ExtensionManager {
     marketplace_sources: Vec<PathBuf>,
     allow_unsigned: bool,
     last_hot_reload_poll: std::time::Instant,
+    js_hosts: std::collections::BTreeMap<String, js_host::JsExtensionHost>,
+    js_notifications: Vec<js_host::JsNotification>,
+    js_command_results: Vec<(String, String, Result<String, String>)>,
+    js_status_items: std::collections::BTreeMap<String, std::collections::BTreeMap<String, js_host::DynamicStatusItem>>,
+    pub(crate) js_bridge: js_bridge::JsBridgeState,
     pub revision: u64,
     pub last_error: Option<String>,
     pub status_message: Option<String>,
@@ -68,6 +78,11 @@ impl ExtensionManager {
             marketplace_sources,
             allow_unsigned: false,
             last_hot_reload_poll: std::time::Instant::now(),
+            js_hosts: std::collections::BTreeMap::new(),
+            js_notifications: Vec::new(),
+            js_command_results: Vec::new(),
+            js_status_items: std::collections::BTreeMap::new(),
+            js_bridge: js_bridge::JsBridgeState::default(),
             revision: 0,
             last_error: None,
             status_message: None,
@@ -79,6 +94,7 @@ impl ExtensionManager {
     }
 
     pub fn reload(&mut self) {
+        self.shutdown_all_js_hosts();
         self.registry.refresh();
         self.revision = self.revision.wrapping_add(1);
     }
@@ -289,6 +305,7 @@ impl ExtensionManager {
         allow_unsigned: bool,
         trust_signer: bool,
     ) -> Result<String, String> {
+        self.shutdown_all_js_hosts();
         let result = self.registry.install(source, allow_unsigned, trust_signer);
         match &result {
             Ok(message) => {
@@ -305,6 +322,7 @@ impl ExtensionManager {
     }
 
     pub fn uninstall(&mut self, id: &str) -> Result<(), String> {
+        self.shutdown_js_host(id);
         let result = self.registry.uninstall(id);
         if result.is_ok() {
             self.revision = self.revision.wrapping_add(1);
@@ -314,6 +332,9 @@ impl ExtensionManager {
     }
 
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        if !enabled {
+            self.shutdown_js_host(id);
+        }
         let result = self.registry.set_enabled(id, enabled);
         if result.is_ok() {
             self.revision = self.revision.wrapping_add(1);
@@ -322,6 +343,7 @@ impl ExtensionManager {
     }
 
     pub fn link_dev(&mut self, path: &Path) -> Result<String, String> {
+        self.shutdown_all_js_hosts();
         let result = self.registry.link_dev(path);
         if result.is_ok() {
             self.revision = self.revision.wrapping_add(1);
@@ -330,6 +352,7 @@ impl ExtensionManager {
     }
 
     pub fn unlink_dev(&mut self, id: &str) -> Result<(), String> {
+        self.shutdown_js_host(id);
         let result = self.registry.unlink_dev(id);
         if result.is_ok() {
             self.revision = self.revision.wrapping_add(1);
@@ -344,6 +367,9 @@ impl ExtensionManager {
         self.last_hot_reload_poll = std::time::Instant::now();
         let changed = self.registry.dev_reload_if_changed();
         if !changed.is_empty() {
+            for id in &changed {
+                self.shutdown_js_host(id);
+            }
             self.revision = self.revision.wrapping_add(1);
             self.status_message = Some(format!("Hot reloaded: {}", changed.join(", ")));
         }
@@ -376,10 +402,16 @@ impl ExtensionManager {
         }
         let Some(main) = extension.manifest.main.as_deref() else {
             return Err(format!(
-                "extension `{}` has no WASM entry point (declarative-only packages and JavaScript extensions are not executed)",
+                "extension `{}` has no executable entry point (declarative-only package)",
                 extension.id()
             ));
         };
+        if manifest::is_javascript_entry_point(main) {
+            return Err(format!(
+                "extension `{}` uses a JavaScript entry point; only command execution is supported by the JavaScript host so far",
+                extension.id()
+            ));
+        }
         let Some(wasm_path) = manifest::resolve_package_path(&extension.path, main) else {
             return Err(format!(
                 "extension `{}` entry point `{main}` is missing or escapes the package",
@@ -446,6 +478,14 @@ impl ExtensionManager {
         let Some(extension) = self.registry.get(extension_id).cloned() else {
             return Err(format!("extension `{extension_id}` is not installed"));
         };
+        if extension
+            .manifest
+            .main
+            .as_deref()
+            .is_some_and(manifest::is_javascript_entry_point)
+        {
+            return self.run_js_command(&extension, command, workspace_root, workspace_trusted);
+        }
         let envelope = serde_json::json!({
             "apiVersion": manifest::EXTENSION_API_VERSION,
             "extension": extension_id,
@@ -987,16 +1027,11 @@ pub fn extension_templates(
 }
 
 pub fn package_summary(review: &PackageReview) -> String {
-    let format = match review.format {
-        PackageFormat::Nova => "Nova extension",
-        PackageFormat::VsCode => "VS Code package.json (declarative)",
-    };
     format!(
-        "{} v{} by {} - {}",
+        "{} v{} by {} - Nova extension",
         review.manifest.display_name(),
         review.manifest.version,
         review.manifest.publisher,
-        format
     )
 }
 
@@ -1383,30 +1418,47 @@ mod tests {
         assert_eq!(loaded.manifest.contributes.snippets[0].prefix, "hello");
         assert_eq!(loaded.manifest.contributes.workspace_templates[0].files.len(), 2);
 
-        let vscode_dir = examples.join("vscode-declarative");
-        let converted = manifest::load_manifest_from_dir(&vscode_dir).unwrap();
-        assert_eq!(converted.format, PackageFormat::VsCode);
-        assert!(
-            converted
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("JavaScript")),
-            "{:?}",
-            converted.warnings
-        );
-        assert!(converted.manifest.main.is_none());
-        assert_eq!(converted.manifest.id(), "acme.vscode-declarative-demo");
-        assert_eq!(converted.manifest.contributes.commands.len(), 1);
-        assert_eq!(converted.manifest.contributes.languages[0].line_comment.as_deref(), Some("#"));
-        assert_eq!(converted.manifest.contributes.themes[0].label, "Demo Ocean");
-        assert_eq!(converted.manifest.contributes.snippets[0].prefix, "demohello");
+        let markdown_dir = examples.join("markdown-preview");
+        let markdown = manifest::load_manifest_from_dir(&markdown_dir).unwrap();
+        assert_eq!(markdown.manifest.api_version, manifest::EXTENSION_API_VERSION);
+        assert!(markdown.warnings.is_empty(), "{:?}", markdown.warnings);
+        assert_eq!(markdown.manifest.id(), "nova.markdown-preview");
+        assert_eq!(markdown.manifest.display_name, "Markdown Preview");
+        assert!(markdown.manifest.validate().is_empty(), "{:?}", markdown.manifest.validate());
+        assert_eq!(markdown.manifest.main.as_deref(), Some("./extension.js"));
+        assert_eq!(markdown.manifest.capabilities, vec![Capability::Ui]);
+        assert_eq!(markdown.manifest.contributes.commands.len(), 4);
+        assert_eq!(markdown.manifest.contributes.keybindings.len(), 2);
+        assert_eq!(markdown.manifest.contributes.menus.len(), 5);
+
+        let rust_dir = examples.join("nova-rust");
+        let rust = manifest::load_manifest_from_dir(&rust_dir).unwrap();
+        assert_eq!(rust.manifest.id(), "nova.rust");
+        assert!(rust.manifest.validate().is_empty(), "{:?}", rust.manifest.validate());
+        assert_eq!(rust.manifest.capabilities, vec![Capability::Ui, Capability::Process]);
+        assert_eq!(rust.manifest.contributes.commands.len(), 8);
+        assert_eq!(rust.manifest.contributes.menus.len(), 4);
+        assert!(!rust.manifest.contributes.snippets.is_empty());
+        assert!(rust.manifest.contributes.snippets.iter().all(|snippet| snippet.language == "rust"));
+
+        let python_dir = examples.join("nova-python");
+        let python = manifest::load_manifest_from_dir(&python_dir).unwrap();
+        assert_eq!(python.manifest.id(), "nova.python");
+        assert!(python.manifest.validate().is_empty(), "{:?}", python.manifest.validate());
+        assert_eq!(python.manifest.capabilities, vec![Capability::Ui, Capability::Process]);
+        assert_eq!(python.manifest.contributes.commands.len(), 8);
+        assert_eq!(python.manifest.contributes.menus.len(), 4);
+        assert!(!python.manifest.contributes.snippets.is_empty());
+        assert!(python.manifest.contributes.snippets.iter().all(|snippet| snippet.language == "python"));
 
         let root = temp_root("bundled_examples");
         let mut manager = ExtensionManager::new(root.join("registry"));
         let scan = manager.scan_marketplace();
         assert!(scan.errors.is_empty(), "{:?}", scan.errors);
         assert!(scan.entries.iter().any(|entry| entry.id() == "nova.nova-samples"));
-        assert!(scan.entries.iter().any(|entry| entry.id() == "acme.vscode-declarative-demo"));
+        assert!(scan.entries.iter().any(|entry| entry.id() == "nova.markdown-preview"));
+        assert!(scan.entries.iter().any(|entry| entry.id() == "nova.rust"));
+        assert!(scan.entries.iter().any(|entry| entry.id() == "nova.python"));
         manager.install(&sample_dir, true, false).unwrap();
         let workspace = root.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -1445,116 +1497,7 @@ mod tests {
             );
         }
 
-        manager.install(&vscode_dir, true, false).unwrap();
-        let grammars = manager.loaded_grammars(true);
-        assert_eq!(grammars.len(), 2);
-        assert!(
-            grammars
-                .iter()
-                .any(|grammar| grammar.matches_path(Path::new("app.demo")))
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn bundled_prettier_package_is_marketplace_installable_and_formats_with_node() {
-        let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/extensions");
-        let prettier_dir = examples.join("prettier-vscode");
-        let loaded = manifest::load_manifest_from_dir(&prettier_dir).unwrap();
-        assert_eq!(loaded.format, PackageFormat::VsCode);
-        assert_eq!(loaded.manifest.id(), "esbenp.prettier-vscode");
-        assert_eq!(loaded.manifest.display_name, "Prettier - Code formatter");
-        assert!(loaded.manifest.has_capability(Capability::Process));
-        assert!(loaded.manifest.has_capability(Capability::Ui));
-        assert!(loaded.manifest.main.is_none());
-        assert!(!loaded.manifest.contributes.external_formatters.is_empty());
-        assert_eq!(
-            loaded.manifest.contributes.commands[0].title,
-            "Prettier: Create Configuration File"
-        );
-        assert_eq!(
-            loaded
-                .manifest
-                .contributes
-                .configuration
-                .properties
-                .get("prettier.enable")
-                .map(|property| property.description.as_str()),
-            Some("Controls whether Prettier is enabled or not. Reload required.")
-        );
-        assert!(
-            loaded
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("JavaScript/Node entry point")),
-            "{:?}",
-            loaded.warnings
-        );
-        assert!(loaded.manifest.validate().is_empty());
-
-        let root = temp_root("prettier_market");
-        let mut manager = ExtensionManager::new(root.join("registry"));
-        let scan = manager.scan_marketplace();
-        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
-        assert!(
-            scan.entries
-                .iter()
-                .any(|entry| entry.id() == "esbenp.prettier-vscode")
-        );
-        manager.install(&prettier_dir, true, false).unwrap();
-        assert!(manager.registry().get("esbenp.prettier-vscode").is_some());
-        assert_eq!(
-            manager.formatter_for_language("javascript", true),
-            Some(("esbenp.prettier-vscode".to_owned(), "external".to_owned()))
-        );
-        assert_eq!(manager.formatter_for_language("javascript", false), None);
-        assert!(
-            manager
-                .registry()
-                .get("esbenp.prettier-vscode")
-                .unwrap()
-                .manifest
-                .has_capability(Capability::Process)
-        );
-
-        let workspace = root.join("workspace");
-        std::fs::create_dir_all(&workspace).unwrap();
-        let source = "const x={a:1,b:2}\n";
-        assert!(
-            manager
-                .format_document(
-                    "javascript",
-                    source,
-                    None,
-                    Some(&workspace),
-                    false,
-                    None
-                )
-                .unwrap()
-                .is_none()
-        );
-        let node_available = std::process::Command::new("node")
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if node_available {
-            let file = workspace.join("src").join("main.js");
-            let (extension, formatted) = manager
-                .format_document(
-                    "javascript",
-                    source,
-                    Some(&file),
-                    Some(&workspace),
-                    true,
-                    None,
-                )
-                .unwrap()
-                .unwrap();
-            assert_eq!(extension, "esbenp.prettier-vscode");
-            assert_eq!(formatted.trim(), "const x = { a: 1, b: 2 };");
-        }
+        assert_eq!(manager.loaded_grammars(true).len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

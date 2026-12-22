@@ -1,7 +1,0 @@
-{
-  "demo-hello": {
-    "prefix": "demohello",
-    "body": ["print(\"hello from demo\")", "$0"],
-    "description": "Print a demo greeting"
-  }
-}

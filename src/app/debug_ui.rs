@@ -1245,8 +1245,54 @@ impl EditorApp {
         }
     }
 
+    fn resolve_extension_debug_configuration(
+        &mut self,
+        config: LaunchConfiguration,
+    ) -> Option<LaunchConfiguration> {
+        match self.extensions.resolve_js_debug_configuration(&config) {
+            Ok(Some(config)) => Some(config),
+            Ok(None) => {
+                let message = "Debug configuration was cancelled by the extension".to_owned();
+                self.debug.feedback = Some(message.clone());
+                self.status = format!("Debug: {message}");
+                None
+            }
+            Err(error) => {
+                self.debug.feedback = Some(error.clone());
+                self.status = format!("Debug: {error}");
+                None
+            }
+        }
+    }
+
+    fn apply_extension_debug_adapter(&mut self, config: &LaunchConfiguration) -> bool {
+        let trusted = self.workspace_trusted();
+        match self.extensions.resolve_js_debug_adapter(config, trusted) {
+            Some(Ok(discovery)) => {
+                self.debug.set_start_discovery_override(Some(discovery));
+                true
+            }
+            Some(Err(error)) => {
+                self.debug.set_start_discovery_override(None);
+                self.debug.feedback = Some(error.clone());
+                self.status = format!("Debug: {error}");
+                false
+            }
+            None => {
+                self.debug.set_start_discovery_override(None);
+                true
+            }
+        }
+    }
+
     pub(super) fn start_debug_configuration(&mut self, config: LaunchConfiguration) {
         if !self.ensure_workspace_trusted("project tasks and debug commands") {
+            return;
+        }
+        let Some(config) = self.resolve_extension_debug_configuration(config) else {
+            return;
+        };
+        if !self.apply_extension_debug_adapter(&config) {
             return;
         }
         let active_file = self.file.clone();
@@ -1265,6 +1311,12 @@ impl EditorApp {
             .get(self.debug_ui.selected_config.min(self.debug.launch_configs.len().saturating_sub(1)))
             .cloned()
         {
+            let Some(config) = self.resolve_extension_debug_configuration(config) else {
+                return;
+            };
+            if !self.apply_extension_debug_adapter(&config) {
+                return;
+            }
             let active_file = self.file.clone();
             self.debug.set_active_file(active_file.as_deref());
             let result = self.debug.request_start(&config);

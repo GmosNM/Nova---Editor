@@ -70,6 +70,9 @@ pub(super) enum Action {
     Rename,
     References,
     Definition,
+    Declaration,
+    Implementation,
+    TypeDefinition,
     DocumentSymbols,
     WorkspaceSymbols,
     DuplicateLine,
@@ -77,7 +80,6 @@ pub(super) enum Action {
     MoveLineDown,
     ToggleComment,
     Welcome,
-    MarkdownPreview,
     SplitEditor,
     AiChat,
     AiCancel,
@@ -272,6 +274,9 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "rename_symbol", label: "Language: Rename symbol", default_shortcut: "F2", scope: Editor, action: Action::Rename },
         CommandDef { id: "find_references", label: "Language: Find references", default_shortcut: "Shift+F12", scope: Editor, action: Action::References },
         CommandDef { id: "definition", label: "Language: Go to definition", default_shortcut: "F12", scope: Editor, action: Action::Definition },
+        CommandDef { id: "declaration", label: "Language: Go to declaration", default_shortcut: "", scope: Editor, action: Action::Declaration },
+        CommandDef { id: "implementation", label: "Language: Go to implementation", default_shortcut: "", scope: Editor, action: Action::Implementation },
+        CommandDef { id: "type_definition", label: "Language: Go to type definition", default_shortcut: "", scope: Editor, action: Action::TypeDefinition },
         CommandDef { id: "document_symbols", label: "Language: Document symbols", default_shortcut: "Ctrl+Shift+M", scope: Editor, action: Action::DocumentSymbols },
         CommandDef { id: "workspace_symbols", label: "Language: Workspace symbols", default_shortcut: "Ctrl+T", scope: Global, action: Action::WorkspaceSymbols },
         CommandDef { id: "duplicate_line", label: "Editor: Duplicate line", default_shortcut: "Ctrl+Shift+D", scope: Editor, action: Action::DuplicateLine },
@@ -280,7 +285,6 @@ pub(super) fn command_definitions() -> Vec<CommandDef> {
         CommandDef { id: "toggle_comment", label: "Editor: Toggle comment", default_shortcut: "Ctrl+/", scope: Editor, action: Action::ToggleComment },
         CommandDef { id: "toggle_block_comment", label: "Editor: Toggle block comment", default_shortcut: "Shift+Alt+A", scope: Editor, action: Action::ToggleBlockComment },
         CommandDef { id: "welcome", label: "Help: Welcome and shortcuts", default_shortcut: "", scope: Global, action: Action::Welcome },
-        CommandDef { id: "markdown_preview", label: "Markdown: Toggle preview", default_shortcut: "Ctrl+Shift+V", scope: Global, action: Action::MarkdownPreview },
         CommandDef { id: "split_editor", label: "Editor: Toggle split", default_shortcut: "Ctrl+\\", scope: Global, action: Action::SplitEditor },
         CommandDef { id: "ai_chat", label: "AI: Toggle chat", default_shortcut: "", scope: Global, action: Action::AiChat },
         CommandDef { id: "ai_cancel", label: "AI: Cancel current request", default_shortcut: "", scope: Global, action: Action::AiCancel },
@@ -894,7 +898,7 @@ impl EditorApp {
                     extension_id,
                     command,
                 } => {
-                    let _ = self.run_extension_command(&extension_id, &command);
+                    self.dispatch_extension_command(&extension_id, &command);
                 }
                 PaletteCommand::ExtensionSnippet { extension_id, body } => {
                     if self.insert_snippet(&body) {
@@ -919,10 +923,10 @@ impl EditorApp {
                 }
                 Action::Completion => self.request_lsp_completion(),
                 Action::Hover => {
-                    self.lsp.request_hover(self.lsp_cursor_position());
+                    self.request_hover_with_providers(self.lsp_cursor_position(), false);
                 }
                 Action::SignatureHelp => {
-                    self.lsp.request_signature_help(self.lsp_cursor_position());
+                    self.request_signature_help_with_providers(self.lsp_cursor_position());
                 }
                 Action::ToggleWrap => {
                     self.toggle_word_wrap();
@@ -981,15 +985,39 @@ impl EditorApp {
                 Action::AutoImport | Action::QuickFix => self.request_editor_action(false),
                 Action::Rename => self.open_rename(),
                 Action::References => {
-                    if self.lsp.request_references(self.lsp_cursor_position()) {
+                    if self.request_references_with_providers(self.lsp_cursor_position()) {
                         self.status = "Finding references...".into();
                     } else {
                         self.status = "Find references requires an active language server".into();
                     }
                 }
                 Action::Definition => {
-                    if !self.lsp.request_definition(self.lsp_cursor_position()) {
+                    if !self.request_definition_with_providers(self.lsp_cursor_position()) {
                         self.status = "Go to definition requires an active language server".into();
+                    }
+                }
+                Action::Declaration => {
+                    if !self.request_navigation_with_providers(
+                        lsp::NavigationKind::Declaration,
+                        self.lsp_cursor_position(),
+                    ) {
+                        self.status = "Go to declaration requires an active language server or provider".into();
+                    }
+                }
+                Action::Implementation => {
+                    if !self.request_navigation_with_providers(
+                        lsp::NavigationKind::Implementation,
+                        self.lsp_cursor_position(),
+                    ) {
+                        self.status = "Go to implementation requires an active language server or provider".into();
+                    }
+                }
+                Action::TypeDefinition => {
+                    if !self.request_navigation_with_providers(
+                        lsp::NavigationKind::TypeDefinition,
+                        self.lsp_cursor_position(),
+                    ) {
+                        self.status = "Go to type definition requires an active language server or provider".into();
                     }
                 }
                 Action::DocumentSymbols => self.open_document_symbols(),
@@ -999,7 +1027,6 @@ impl EditorApp {
                 Action::MoveLineDown => self.move_selected_lines(1),
                 Action::ToggleComment => self.toggle_comment(),
                 Action::Welcome => self.welcome_open = true,
-                Action::MarkdownPreview => self.toggle_markdown_preview(),
                 Action::SplitEditor => self.toggle_split_editor(),
                 Action::AiChat => self.toggle_ai_chat(),
                 Action::AiCancel => {
@@ -1337,6 +1364,9 @@ impl EditorApp {
                     | Action::Rename
                     | Action::References
                     | Action::Definition
+                    | Action::Declaration
+                    | Action::Implementation
+                    | Action::TypeDefinition
                     | Action::DocumentSymbols
                     | Action::OpenDocumentLink
                     | Action::RunCodeLens
@@ -1516,7 +1546,7 @@ impl EditorApp {
                     extension_id,
                     command,
                 } => {
-                    let _ = self.run_extension_command(&extension_id, &command);
+                    self.dispatch_extension_command(&extension_id, &command);
                 }
                 PaletteCommand::ExtensionSnippet { extension_id, body } => {
                     if self.insert_snippet(&body) {

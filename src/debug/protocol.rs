@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
+    net::TcpStream,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     time::{Duration, Instant},
@@ -70,8 +71,7 @@ impl DapClient {
         }
     }
 
-    #[cfg(test)]
-    pub fn in_memory() -> (Self, Receiver<Value>, Sender<Result<Value, String>>) {
+    pub(crate) fn inline_pair() -> (Self, Receiver<Value>, Sender<Result<Value, String>>) {
         let (out_tx, out_rx) = mpsc::channel();
         let (in_tx, in_rx) = mpsc::channel();
         let (_log_tx, log_rx) = mpsc::channel();
@@ -80,6 +80,95 @@ impl DapClient {
             out_rx,
             in_tx,
         )
+    }
+
+    #[cfg(test)]
+    pub fn in_memory() -> (Self, Receiver<Value>, Sender<Result<Value, String>>) {
+        Self::inline_pair()
+    }
+
+    pub(crate) fn connect(host: &str, port: u16) -> Result<Self, String> {
+        let stream = TcpStream::connect((host, port))
+            .map_err(|error| format!("Failed to connect to debug adapter at {host}:{port}: {error}"))?;
+        let _ = stream.set_nodelay(true);
+        let mut writer = stream
+            .try_clone()
+            .map_err(|error| format!("Failed to clone debug adapter socket: {error}"))?;
+        let mut reader = BufReader::new(stream);
+        let (out_tx, out_rx) = mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            while let Ok(message) = out_rx.recv() {
+                if write_message(&mut writer, &message).is_err() {
+                    break;
+                }
+            }
+        });
+        let (in_tx, in_rx) = mpsc::channel::<Result<Value, String>>();
+        std::thread::spawn(move || loop {
+            match read_message(&mut reader) {
+                Ok(Some(message)) => {
+                    if in_tx.send(Ok(message)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    let _ = in_tx.send(Err("Debug adapter closed the connection".into()));
+                    break;
+                }
+                Err(error) => {
+                    let _ = in_tx.send(Err(format!("Debug adapter protocol error: {error}")));
+                    break;
+                }
+            }
+        });
+        let (_log_tx, log_rx) = mpsc::channel::<String>();
+        Ok(Self::new(out_tx, in_rx, log_rx, None))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn connect_named_pipe(path: &str) -> Result<Self, String> {
+        let stream = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|error| format!("Failed to connect to debug adapter named pipe {path}: {error}"))?;
+        let mut writer = stream
+            .try_clone()
+            .map_err(|error| format!("Failed to clone debug adapter named pipe {path}: {error}"))?;
+        let mut reader = BufReader::new(stream);
+        let (out_tx, out_rx) = mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            while let Ok(message) = out_rx.recv() {
+                if write_message(&mut writer, &message).is_err() {
+                    break;
+                }
+            }
+        });
+        let (in_tx, in_rx) = mpsc::channel::<Result<Value, String>>();
+        std::thread::spawn(move || loop {
+            match read_message(&mut reader) {
+                Ok(Some(message)) => {
+                    if in_tx.send(Ok(message)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    let _ = in_tx.send(Err("Debug adapter closed the connection".into()));
+                    break;
+                }
+                Err(error) => {
+                    let _ = in_tx.send(Err(format!("Debug adapter protocol error: {error}")));
+                    break;
+                }
+            }
+        });
+        let (_log_tx, log_rx) = mpsc::channel::<String>();
+        Ok(Self::new(out_tx, in_rx, log_rx, None))
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn connect_named_pipe(_path: &str) -> Result<Self, String> {
+        Err("Debug adapter named pipes are only supported on Windows".into())
     }
 
     pub fn spawn(

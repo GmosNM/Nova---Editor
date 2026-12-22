@@ -54,6 +54,10 @@ fn merge_capabilities(target: &mut ServerCapabilities, source: &ServerCapabiliti
     target.completion |= source.completion;
     target.hover |= source.hover;
     target.definition |= source.definition;
+    target.declaration |= source.declaration;
+    target.implementation |= source.implementation;
+    target.type_definition |= source.type_definition;
+    target.document_highlights |= source.document_highlights;
     target.references |= source.references;
     target.rename |= source.rename;
     target.document_symbols |= source.document_symbols;
@@ -155,6 +159,7 @@ impl Default for LspClient {
             completion_prefix: String::new(),
             diagnostics: Vec::new(),
             extension_diagnostics: None,
+            js_diagnostics: Vec::new(),
             workspace_diagnostics: HashMap::new(),
             diagnostic_revision: 0,
             diagnostics_token: 0,
@@ -165,6 +170,9 @@ impl Default for LspClient {
             signature_token: 0,
             signature_active: false,
             definition: None,
+            navigation: None,
+            document_highlights_token: 0,
+            document_highlights: Vec::new(),
             references_token: 0,
             rename_token: 0,
             references: None,
@@ -964,6 +972,7 @@ impl LspClient {
         self.code_lens_token = self.code_lens_token.wrapping_add(1);
         self.folding_ranges_token = self.folding_ranges_token.wrapping_add(1);
         self.document_links_token = self.document_links_token.wrapping_add(1);
+        self.document_highlights_token = self.document_highlights_token.wrapping_add(1);
         self.selection_ranges_token = self.selection_ranges_token.wrapping_add(1);
         self.call_hierarchy_token = self.call_hierarchy_token.wrapping_add(1);
         self.type_hierarchy_token = self.type_hierarchy_token.wrapping_add(1);
@@ -1031,17 +1040,63 @@ impl LspClient {
         self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
     }
 
-    pub fn extension_diagnostics_for_path(&self, path: &Path) -> &[Diagnostic] {
-        self.extension_diagnostics
+    pub fn extension_diagnostics_for_path(&self, path: &Path) -> Vec<Diagnostic> {
+        let mut items: Vec<Diagnostic> = self
+            .extension_diagnostics
             .as_ref()
             .filter(|(cached, _)| paths_match(cached, path))
-            .map(|(_, items)| items.as_slice())
-            .unwrap_or(&[])
+            .map(|(_, items)| items.clone())
+            .unwrap_or_default();
+        for (cached, cached_items) in &self.js_diagnostics {
+            if paths_match(cached, path) {
+                items.extend(cached_items.iter().cloned());
+            }
+        }
+        items
+    }
+
+    pub fn set_js_diagnostics(&mut self, mut entries: Vec<(PathBuf, Vec<Diagnostic>)>) {
+        for (_, items) in &mut entries {
+            items.retain(|item| !item.message.trim().is_empty());
+            items.sort_by(|left, right| {
+                left.line
+                    .cmp(&right.line)
+                    .then(left.start.cmp(&right.start))
+                    .then(left.severity.cmp(&right.severity))
+                    .then_with(|| left.message.cmp(&right.message))
+            });
+        }
+        entries.retain(|(_, items)| !items.is_empty());
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        let unchanged = self.js_diagnostics.len() == entries.len()
+            && self
+                .js_diagnostics
+                .iter()
+                .zip(entries.iter())
+                .all(|((left_path, left_items), (right_path, right_items))| {
+                    paths_match(left_path, right_path)
+                        && left_items.len() == right_items.len()
+                        && left_items.iter().zip(right_items.iter()).all(|(left, right)| {
+                            left.line == right.line
+                                && left.end_line == right.end_line
+                                && left.start == right.start
+                                && left.end == right.end
+                                && left.severity == right.severity
+                                && left.message == right.message
+                                && left.raw == right.raw
+                        })
+                });
+        if unchanged {
+            return;
+        }
+        self.js_diagnostics = entries;
+        self.diagnostic_revision = self.diagnostic_revision.wrapping_add(1);
     }
 
     pub fn clear_diagnostics(&mut self) {
         self.diagnostics.clear();
         self.extension_diagnostics = None;
+        self.js_diagnostics.clear();
         self.workspace_diagnostics.clear();
         for peer in &mut self.peers {
             peer.active_diagnostics.clear();
@@ -1221,6 +1276,9 @@ impl LspClient {
         self.hover_definition = None;
         self.clear_signature_help();
         self.definition = None;
+        self.navigation = None;
+        self.document_highlights_token += 1;
+        self.document_highlights.clear();
         self.references_token += 1;
         self.rename_token += 1;
         self.references = None;
@@ -1332,6 +1390,8 @@ impl LspClient {
         self.code_lenses.clear();
         self.folding_ranges.clear();
         self.document_links.clear();
+        self.document_highlights_token += 1;
+        self.document_highlights.clear();
         self.selection_ranges.clear();
         self.workspace_symbol_cache.clear();
         self.send_to_all(ClientCommand::Change {
@@ -1395,6 +1455,40 @@ impl LspClient {
         };
         self.definition = None;
         self.send_to(target, ClientCommand::Definition(position));
+        true
+    }
+
+    pub fn request_navigation(&mut self, kind: NavigationKind, position: Position) -> bool {
+        if self.uri.is_none() || !self.has_any_sender() {
+            return false;
+        }
+        let Some(target) = self.target_for_feature(kind.feature()) else {
+            return false;
+        };
+        self.navigation = None;
+        self.send_to(target, ClientCommand::Navigation { kind, position });
+        true
+    }
+
+    pub fn request_document_highlights(&mut self, position: Position) -> bool {
+        if self.uri.is_none() || !self.has_any_sender() {
+            return false;
+        }
+        let Some(target) = self.target_for_feature("document_highlights") else {
+            return false;
+        };
+        self.document_highlights_token += 1;
+        self.document_highlights.clear();
+        let token = self.document_highlights_token;
+        let version = self.version;
+        self.send_to(
+            target,
+            ClientCommand::DocumentHighlights {
+                token,
+                version,
+                position,
+            },
+        );
         true
     }
 
@@ -2403,6 +2497,34 @@ impl LspClient {
                 {
                     self.definition = location;
                 }
+                Ok(ClientEvent::Navigation { uri, kind, location })
+                    if self
+                        .uri
+                        .as_deref()
+                        .is_some_and(|active_uri| same_uri(active_uri, &uri)) =>
+                {
+                    if let Some(location) = location {
+                        self.navigation = Some((kind, location));
+                    }
+                }
+                Ok(ClientEvent::DocumentHighlights {
+                    uri,
+                    token,
+                    version,
+                    result,
+                }) if self
+                    .uri
+                    .as_deref()
+                    .is_some_and(|active| same_uri(active, &uri))
+                    && token == self.document_highlights_token =>
+                {
+                    if version == self.version {
+                        self.document_highlights = result.unwrap_or_default();
+                    } else {
+                        self.document_highlights.clear();
+                    }
+                }
+                Ok(ClientEvent::DocumentHighlights { .. }) => {}
                 Ok(ClientEvent::References {
                     uri,
                     token,
@@ -2776,7 +2898,7 @@ impl LspClient {
 
     pub fn diagnostics_for_path(&self, path: &Path) -> Vec<Diagnostic> {
         let mut items = self.lsp_diagnostics_for_path(path);
-        items.extend(self.extension_diagnostics_for_path(path).iter().cloned());
+        items.extend(self.extension_diagnostics_for_path(path));
         items
     }
 
@@ -2852,12 +2974,22 @@ impl LspClient {
                 }
             }
         }
+        for (cached, items) in &self.js_diagnostics {
+            let in_roots = roots.iter().any(|root| path_is_within(cached, root));
+            let is_active = active.is_some_and(|active| paths_match(cached, active));
+            if in_roots && !is_active {
+                counts.add_all(items);
+            }
+            if is_active {
+                // Added to counts below via extension_diagnostics_for_path.
+            }
+        }
         let Some(active) = active else {
             return counts;
         };
-        if !self.extension_diagnostics_for_path(active).is_empty() {
-            counts
-                .add_all(self.extension_diagnostics_for_path(active));
+        let extension_items = self.extension_diagnostics_for_path(active);
+        if !extension_items.is_empty() {
+            counts.add_all(&extension_items);
         }
         if active_found {
             counts.add_counts(active_counts);
@@ -2932,6 +3064,11 @@ impl LspClient {
         {
             results.extend(items.iter().cloned().map(|item| (path.clone(), item)));
         }
+        for (path, items) in &self.js_diagnostics {
+            if roots.iter().any(|root| path_is_within(path, root)) {
+                results.extend(items.iter().cloned().map(|item| (path.clone(), item)));
+            }
+        }
         let maps = std::iter::once(&self.workspace_diagnostics)
             .chain(self.peers.iter().map(|peer| &peer.workspace_diagnostics));
         for map in maps {
@@ -3005,6 +3142,19 @@ impl LspClient {
         self.definition.take()
     }
 
+    pub fn take_navigation(&mut self) -> Option<(NavigationKind, Location)> {
+        self.navigation.take()
+    }
+
+    pub fn document_highlights(&self) -> &[DocumentHighlight] {
+        &self.document_highlights
+    }
+
+    pub fn clear_document_highlights(&mut self) {
+        self.document_highlights_token += 1;
+        self.document_highlights.clear();
+    }
+
     pub fn take_references(&mut self) -> Option<Result<Vec<Location>, String>> {
         self.references.take()
     }
@@ -3029,6 +3179,115 @@ impl LspClient {
     pub fn take_workspace_symbols(&mut self) -> Option<Result<Vec<SymbolItem>, String>> {
         self.workspace_symbols.take()
     }
+    pub fn inject_completions(&mut self, items: Vec<CompletionItem>, prefix: &str) {
+        self.completion_token += 1;
+        self.completion_prefix = prefix.to_owned();
+        self.completions = filter_completions(items, prefix);
+        self.completion_open = !self.completions.is_empty();
+    }
+
+    pub fn inject_hover(&mut self, contents: Option<String>) {
+        self.hover_token += 1;
+        self.hover = contents;
+        self.hover_definition = None;
+    }
+
+    pub fn inject_signature_help(&mut self, help: Option<SignatureHelp>) {
+        self.signature_token += 1;
+        self.signature_active = help.is_some();
+        self.signature_help = help;
+    }
+
+    pub fn inject_definition(&mut self, location: Option<Location>) {
+        self.definition = location;
+    }
+
+    pub fn inject_navigation(&mut self, kind: NavigationKind, location: Option<Location>) {
+        self.navigation = location.map(|location| (kind, location));
+    }
+
+    pub fn inject_document_highlights(&mut self, items: Vec<DocumentHighlight>) {
+        self.document_highlights_token += 1;
+        self.document_highlights = items;
+    }
+
+    pub fn inject_references(&mut self, result: Result<Vec<Location>, String>) {
+        self.references_token += 1;
+        self.references = Some(result);
+    }
+
+    pub fn inject_rename(&mut self, result: Result<Vec<DocumentEdit>, String>) {
+        self.rename_token += 1;
+        self.rename = Some(result);
+    }
+
+    pub fn inject_format(&mut self, result: Result<Vec<DocumentEdit>, String>) {
+        self.action_token += 1;
+        self.format_result = Some(result);
+    }
+
+    pub fn inject_organize_imports(&mut self, result: Result<Vec<CodeAction>, String>) {
+        self.action_token += 1;
+        self.organize_imports_result = Some(result);
+    }
+
+    pub fn inject_quick_fix(&mut self, result: Result<Vec<CodeAction>, String>) {
+        self.action_token += 1;
+        self.quick_fix_result = Some(result);
+    }
+
+    pub fn inject_code_action_resolved(&mut self, result: Result<Vec<DocumentEdit>, String>) {
+        self.action_token += 1;
+        self.code_action_resolved = Some(result);
+    }
+
+    pub fn inject_document_symbols(&mut self, result: Result<Vec<SymbolItem>, String>) {
+        self.document_symbols_token += 1;
+        self.document_symbols = Some(result);
+    }
+
+    pub fn inject_workspace_symbols(&mut self, result: Result<Vec<SymbolItem>, String>) {
+        self.workspace_symbols_token += 1;
+        if let Ok(symbols) = &result {
+            if self.workspace_symbol_cache.len() >= 64 {
+                self.workspace_symbol_cache.clear();
+            }
+            self.workspace_symbol_cache
+                .insert(self.workspace_symbol_query.clone(), symbols.clone());
+        }
+        self.workspace_symbols = Some(result);
+    }
+
+    pub fn inject_inlay_hints(&mut self, items: Vec<InlayHint>) {
+        self.inlay_token += 1;
+        self.inlay_hints = items;
+    }
+
+    pub fn inject_semantic_tokens(&mut self, items: Vec<SemanticToken>) {
+        self.semantic_tokens_token += 1;
+        self.semantic_tokens = items;
+    }
+
+    pub fn inject_code_lenses(&mut self, items: Vec<CodeLensItem>) {
+        self.code_lens_token += 1;
+        self.code_lenses = items;
+    }
+
+    pub fn inject_folding_ranges(&mut self, items: Vec<FoldingRangeItem>) {
+        self.folding_ranges_token += 1;
+        self.folding_ranges = items;
+    }
+
+    pub fn inject_document_links(&mut self, items: Vec<DocumentLinkItem>) {
+        self.document_links_token += 1;
+        self.document_links = items;
+    }
+
+    pub fn inject_selection_ranges(&mut self, items: Vec<SelectionRangeItem>) {
+        self.selection_ranges_token += 1;
+        self.selection_ranges = items;
+    }
+
     pub fn document_version_matches(&self, uri: &str, version: i32) -> bool {
         self.document_versions
             .iter()

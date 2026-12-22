@@ -1,0 +1,231 @@
+{
+  "name": "python",
+  "publisher": "nova",
+  "displayName": "Python Tools",
+  "description": "Python workflows for Nova. Run the active file or selection, run pytest, create virtual environments, install requirements, open a REPL, format with Ruff or Black, and get builtin hover help and Python snippets.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "icon": "assets/icon.svg",
+  "screenshots": [
+    "assets/screenshot.svg"
+  ],
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Snippets"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:python",
+    "onCommand:nova.python.showActions",
+    "onCommand:nova.python.runFile",
+    "onCommand:nova.python.runSelection",
+    "onCommand:nova.python.runTests",
+    "onCommand:nova.python.createVenv",
+    "onCommand:nova.python.installRequirements",
+    "onCommand:nova.python.openRepl",
+    "onCommand:nova.python.format"
+  ],
+  "capabilities": [
+    "ui",
+    "process"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "nova.python.showActions",
+        "title": "Show Actions",
+        "category": "Python"
+      },
+      {
+        "command": "nova.python.runFile",
+        "title": "Run Python File",
+        "category": "Python"
+      },
+      {
+        "command": "nova.python.runSelection",
+        "title": "Run Selection in Python",
+        "category": "Python"
+      },
+      {
+        "command": "nova.python.runTests",
+        "title": "Run Pytest",
+        "category": "Python"
+      },
+      {
+        "command": "nova.python.createVenv",
+        "title": "Create Virtual Environment",
+        "category": "Python"
+      },
+      {
+        "command": "nova.python.installRequirements",
+        "title": "Install requirements.txt",
+        "category": "Python"
+      },
+      {
+        "command": "nova.python.openRepl",
+        "title": "Open Python REPL",
+        "category": "Python"
+      },
+      {
+        "command": "nova.python.format",
+        "title": "Format Python File",
+        "category": "Python"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "nova.python.showActions",
+        "key": "ctrl+alt+shift+p",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "nova.python.runFile",
+        "key": "ctrl+alt+shift+r",
+        "when": "editorTextFocus && resourceLanguage == python"
+      }
+    ],
+    "menus": [
+      {
+        "command": "nova.python.showActions",
+        "menu": "editor/context",
+        "when": "resourceLanguage == python",
+        "group": "python@1"
+      },
+      {
+        "command": "nova.python.runFile",
+        "menu": "editor/context",
+        "when": "resourceLanguage == python",
+        "group": "python@2"
+      },
+      {
+        "command": "nova.python.runSelection",
+        "menu": "editor/context",
+        "when": "resourceLanguage == python",
+        "group": "python@3"
+      },
+      {
+        "command": "nova.python.format",
+        "menu": "editor/context",
+        "when": "resourceLanguage == python",
+        "group": "python@4"
+      }
+    ],
+    "configuration": {
+      "title": "Python Tools",
+      "properties": {
+        "nova.python.interpreterPath": {
+          "type": "string",
+          "default": "python",
+          "description": "Python interpreter name or path (for example python, py, or .venv/Scripts/python.exe)."
+        },
+        "nova.python.runArgs": {
+          "type": "string",
+          "default": "",
+          "description": "Extra arguments passed when running the active Python file."
+        },
+        "nova.python.testArgs": {
+          "type": "string",
+          "default": "",
+          "description": "Extra arguments appended to python -m pytest."
+        },
+        "nova.python.formatter": {
+          "type": "string",
+          "default": "ruff",
+          "enum": [
+            "ruff",
+            "black"
+          ],
+          "description": "Python formatter module used by Format Python File."
+        },
+        "nova.python.formatOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Format the active Python file with the configured formatter whenever it is saved."
+        }
+      }
+    },
+    "snippets": [
+      {
+        "language": "python",
+        "prefix": "main",
+        "body": [
+          "if __name__ == \"__main__\":",
+          "    $0"
+        ],
+        "description": "Insert the Python main guard"
+      },
+      {
+        "language": "python",
+        "prefix": "def",
+        "body": [
+          "def ${1:name}(${2:args}) -> ${3:None}:",
+          "    $0"
+        ],
+        "description": "Define a typed Python function"
+      },
+      {
+        "language": "python",
+        "prefix": "class",
+        "body": [
+          "class ${1:Name}:",
+          "    def __init__(self, ${2:args}) -> None:",
+          "        $0"
+        ],
+        "description": "Define a Python class with an initializer"
+      },
+      {
+        "language": "python",
+        "prefix": "dataclass",
+        "body": [
+          "from dataclasses import dataclass",
+          "",
+          "",
+          "@dataclass",
+          "class ${1:Name}:",
+          "    ${2:field}: ${3:str}",
+          "$0"
+        ],
+        "description": "Create a dataclass"
+      },
+      {
+        "language": "python",
+        "prefix": "try",
+        "body": [
+          "try:",
+          "    $1",
+          "except ${2:Exception} as error:",
+          "    $0"
+        ],
+        "description": "Try/except block"
+      },
+      {
+        "language": "python",
+        "prefix": "with",
+        "body": [
+          "with open(${1:\"file.txt\"}, ${2:\"r\"}, encoding=\"utf-8\") as handle:",
+          "    $0"
+        ],
+        "description": "Open a file with a context manager"
+      },
+      {
+        "language": "python",
+        "prefix": "pytest",
+        "body": [
+          "def test_${1:name}() -> None:",
+          "    assert $0"
+        ],
+        "description": "Create a pytest test function"
+      },
+      {
+        "language": "python",
+        "prefix": "printf",
+        "body": [
+          "print(f\"${1:value} = {${2:value}}\")"
+        ],
+        "description": "Print an f-string debug value"
+      }
+    ]
+  }
+}

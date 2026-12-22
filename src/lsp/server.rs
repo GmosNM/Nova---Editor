@@ -880,6 +880,45 @@ pub(super) fn run_lsp_worker(
                     &events,
                 );
             }
+            Ok(ClientCommand::Navigation { kind, position }) => {
+                let id = next_id;
+                next_id += 1;
+                let method = match kind {
+                    NavigationKind::Declaration => "textDocument/declaration",
+                    NavigationKind::Implementation => "textDocument/implementation",
+                    NavigationKind::TypeDefinition => "textDocument/typeDefinition",
+                };
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    method,
+                    text_document_position(&active_uri, position, None),
+                    PendingRequest::Navigation(active_uri.clone(), kind),
+                    None,
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
+            Ok(ClientCommand::DocumentHighlights {
+                token,
+                version,
+                position,
+            }) => {
+                let id = next_id;
+                next_id += 1;
+                send_tracked_request(
+                    &mut stdin,
+                    id,
+                    "textDocument/documentHighlight",
+                    text_document_position(&active_uri, position, None),
+                    PendingRequest::DocumentHighlights(active_uri.clone(), token, version),
+                    Some("document_highlights"),
+                    &mut pending,
+                    &mut pending_meta,
+                    &events,
+                );
+            }
             Ok(ClientCommand::References {
                 token,
                 version,

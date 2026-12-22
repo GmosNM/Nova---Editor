@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{TITLE}}</title>
+  <meta name="description" content="{{DESCRIPTION}}">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M7 24V8l9 10 9-10v16" stroke="#07111f" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div>
+          <p class="eyebrow">Nova Editor</p>
+          <h1>{{TITLE}}</h1>
+        </div>
+      </div>
+      <p class="lede">{{DESCRIPTION}}</p>
+      <div class="hero-actions">
+        <a class="pill primary" href="extensions/index.json">Open catalog JSON</a>
+        <a class="pill" href="https://github.com/{{REPOSITORY}}/releases/tag/{{RELEASE_TAG}}">GitHub Releases</a>
+        <a class="pill" href="https://github.com/{{REPOSITORY}}">Nova repository</a>
+      </div>
+      <div class="stats">
+        <div class="stat"><strong>{{EXTENSION_COUNT}}</strong><span>extensions published</span></div>
+        <div class="stat"><strong id="stat-downloads">{{TOTAL_DOWNLOADS}}</strong><span>release downloads reported</span></div>
+        <div class="stat"><strong>{{RELEASE_TAG}}</strong><span>current release tag</span></div>
+        <div class="stat"><strong>{{UPDATED}}</strong><span>catalog updated (UTC)</span></div>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="section-head">
+      <h2>Available extensions</h2>
+      <p>Catalog URL: <code>{{CATALOG_URL}}</code></p>
+    </div>
+    <section class="grid" aria-label="Extensions">
+      {{CARDS}}
+    </section>
+
+    <section class="note">
+      <h2>Install in Nova</h2>
+      <ol>
+        <li>Open <strong>Extensions &rarr; Marketplace</strong> in Nova.</li>
+        <li>Open the <strong>Marketplace</strong> tab and use the host-backed <strong>Nova catalog (GitHub Pages)</strong>.</li>
+        <li>Select an extension and choose <strong>Download &amp; Review</strong>. Nova verifies the catalog SHA256 checksum before extracting the <code>.novaext</code> package.</li>
+        <li>JavaScript-hosted extensions such as Rust Tools and Python Tools require Node.js on <code>PATH</code> (or <code>NOVA_NODE</code>) and a trusted workspace.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>Nova Extensions &middot; hosted on GitHub Pages &amp; GitHub Releases</span>
+      <span>Download counts refresh live from the GitHub Releases API.</span>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const nodes = Array.from(document.querySelectorAll("[data-download-asset]"));
+      if (!nodes.length) return;
+      const repo = "{{REPOSITORY}}";
+      fetch("https://api.github.com/repos/" + repo + "/releases?per_page=100", {
+        headers: { Accept: "application/vnd.github+json" }
+      })
+        .then(function (response) { return response.ok ? response.json() : Promise.reject(response.status); })
+        .then(function (releases) {
+          const counts = {};
+          releases.forEach(function (release) {
+            const tag = release && release.tag_name ? release.tag_name : "";
+            (release.assets || []).forEach(function (asset) {
+              counts[tag + "/" + asset.name] = Number(asset.download_count) || 0;
+            });
+          });
+          let total = 0;
+          nodes.forEach(function (node) {
+            const key = node.getAttribute("data-download-tag") + "/" + node.getAttribute("data-download-asset");
+            if (Object.prototype.hasOwnProperty.call(counts, key)) {
+              const count = counts[key];
+              total += count;
+              node.textContent = count.toLocaleString() + (count === 1 ? " download" : " downloads");
+            }
+          });
+          const totalNode = document.getElementById("stat-downloads");
+          if (totalNode) totalNode.textContent = total.toLocaleString();
+        })
+        .catch(function () {});
+    })();
+  </script>
+</body>
+</html>

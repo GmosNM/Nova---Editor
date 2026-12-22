@@ -3,6 +3,8 @@ use std::{
     time::Instant,
 };
 
+use serde_json::Value;
+
 use super::{
     breakpoints::{BreakpointState, SourceBreakpoint, same_path},
     config::{
@@ -28,6 +30,7 @@ pub struct DebugManager {
     pub pending_install: Option<AdapterDiscovery>,
     pub sidebar_open: bool,
     pub active_file: Option<PathBuf>,
+    start_discovery_override: Option<AdapterDiscovery>,
 }
 
 impl Default for DebugManager {
@@ -54,6 +57,7 @@ impl DebugManager {
             pending_install: None,
             sidebar_open: false,
             active_file: None,
+            start_discovery_override: None,
         }
     }
 
@@ -234,21 +238,50 @@ impl DebugManager {
 
     pub fn cancel_pending_safety(&mut self) {
         self.pending_safety = None;
+        self.start_discovery_override = None;
         if self.sessions.is_empty() {
             self.feedback = None;
         }
     }
 
+    pub fn set_start_discovery_override(&mut self, discovery: Option<AdapterDiscovery>) {
+        self.start_discovery_override = discovery;
+    }
+
+    pub fn drain_inline_outbound(&mut self) -> Vec<(u64, String, Value)> {
+        let mut messages = Vec::new();
+        for session in &mut self.sessions {
+            let Some(extension_id) = session.inline_extension().map(str::to_string) else {
+                continue;
+            };
+            for message in session.drain_inline_outbound() {
+                messages.push((session.id, extension_id.clone(), message));
+            }
+        }
+        messages
+    }
+
+    pub fn deliver_inline_message(&mut self, session_id: u64, result: Result<Value, String>) -> bool {
+        self.sessions
+            .iter_mut()
+            .find(|session| session.id == session_id)
+            .is_some_and(|session| session.deliver_inline_message(result))
+    }
+
     pub fn start_configuration(&mut self, config: &LaunchConfiguration) -> Result<u64, String> {
-        let path_env = std::env::var("PATH").unwrap_or_default();
-        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-        let discovery = self.discover_for(
-            &config.adapter,
-            &config.adapter_args,
-            &path_env,
-            &pathext,
-            self.workspace_root.as_deref(),
-        );
+        let discovery = if let Some(discovery) = self.start_discovery_override.take() {
+            discovery
+        } else {
+            let path_env = std::env::var("PATH").unwrap_or_default();
+            let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            self.discover_for(
+                &config.adapter,
+                &config.adapter_args,
+                &path_env,
+                &pathext,
+                self.workspace_root.as_deref(),
+            )
+        };
         if let Some(existing) = self
             .discoveries
             .iter_mut()

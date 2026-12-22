@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<?ifndef BundledNode ?>
+  <?define BundledNode = "0" ?>
+<?endif?>
   <Package
     Name="Nova"
     Manufacturer="Gmos"
@@ -21,11 +24,15 @@
 
     <?if $(var.Scope) = "perUser" ?>
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="INSTALLFOLDER" Name="Nova" />
+      <Directory Id="INSTALLFOLDER" Name="Nova">
+        <Directory Id="NodeFolder" Name="node" />
+      </Directory>
     </StandardDirectory>
     <?else?>
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Nova" />
+      <Directory Id="INSTALLFOLDER" Name="Nova">
+        <Directory Id="NodeFolder" Name="node" />
+      </Directory>
     </StandardDirectory>
     <?endif?>
 
@@ -35,6 +42,9 @@
 
     <Feature Id="Main" Title="Nova" Level="1">
       <ComponentRef Id="NovaExecutable" />
+      <?if $(var.BundledNode) = "1" ?>
+      <ComponentRef Id="BundledNode" />
+      <?endif?>
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="ShellIntegration" />
     </Feature>
@@ -43,6 +53,12 @@
       <File Id="NovaExe" Source="$(var.ExePath)" KeyPath="yes" />
       <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
     </Component>
+
+    <?if $(var.BundledNode) = "1" ?>
+    <Component Id="BundledNode" Directory="NodeFolder" Guid="*">
+      <File Id="BundledNodeExe" Source="$(var.NodeExe)" KeyPath="yes" />
+    </Component>
+    <?endif?>
 
     <Component Id="StartMenuShortcut" Directory="INSTALLFOLDER" Guid="*">
       <Shortcut

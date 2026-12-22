@@ -1,6 +1,6 @@
 use super::*;
 use crate::extensions::manifest::{
-    ConfigPropertySchema, ExtensionManifest, LanguageContribution, PackageFormat, StatusAlignment,
+    ConfigPropertySchema, ExtensionManifest, LanguageContribution, StatusAlignment,
 };
 use crate::extensions::marketplace::{RemoteExtension, RemoteSearchResult};
 use crate::extensions::registry::{MarketplaceScan, PackageReview};
@@ -47,6 +47,11 @@ pub(super) struct ExtensionsUiState {
     pub remote_downloading: Option<String>,
     pub remote_staging: Option<PathBuf>,
     pub category_filter: String,
+    pub remote_catalog_url: String,
+    pub remote_warnings: Vec<String>,
+    pub remote_media: extension_media::MarketplaceMedia,
+    pub remote_show_media: bool,
+    pub remote_review_source: String,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +108,32 @@ impl EditorApp {
             }
             ctx.request_repaint_after(Duration::from_millis(750));
         }
+        let workspace_root = self.workspace.root().map(Path::to_path_buf);
+        let workspace_trusted = self.workspace_trusted();
+        let focused = ctx.input(|input| input.viewport().focused != Some(false));
+        self.sync_extension_bridge(focused);
+        let extensions = &mut self.extensions;
+        let terminal = &mut self.terminal;
+        let extensions_bridge = &mut self.extensions_bridge;
+        extensions.poll_js_hosts_with_pump(
+            workspace_root.as_deref(),
+            workspace_trusted,
+            &mut |manager| {
+                EditorApp::pump_js_terminal(manager, terminal, extensions_bridge);
+            },
+        );
+        self.drain_extension_command_results();
+        self.sync_extension_bridge_diagnostics();
+        self.process_extension_bridge_requests();
+        self.apply_extension_reveals_and_selections();
+        self.drain_extension_notifications();
+        if self.extensions.has_js_hosts() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        self.extensions_ui.remote_media.poll(ctx);
+        if self.extensions_ui.remote_media.has_pending() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
         if self.extensions_ui.remote_job.is_some() {
             let outcome = self
                 .extensions_ui
@@ -111,7 +142,7 @@ impl EditorApp {
                 .and_then(|receiver| match receiver.try_recv() {
                     Ok(message) => Some(Ok(message)),
                     Err(mpsc::TryRecvError::Disconnected) => Some(Err(
-                        "VS Marketplace background task stopped unexpectedly".to_string(),
+                        "Extension marketplace background task stopped unexpectedly".to_string(),
                     )),
                     Err(mpsc::TryRecvError::Empty) => None,
                 });
@@ -124,7 +155,7 @@ impl EditorApp {
                     self.extensions_ui.remote_job = None;
                     self.extensions_ui.remote_downloading = None;
                     self.extensions_ui.remote_error = Some(error.clone());
-                    self.status = format!("VS Marketplace task failed: {error}");
+                    self.status = format!("Extension marketplace task failed: {error}");
                 }
                 None => ctx.request_repaint_after(Duration::from_millis(80)),
             }
@@ -155,9 +186,16 @@ impl EditorApp {
         }
         let query = query.trim().to_string();
         let thread_query = query.clone();
+        let configured_url = self.extensions_ui.remote_catalog_url.trim().to_string();
+        let catalog_url = if configured_url.is_empty() {
+            crate::extensions::catalog::configured_catalog_url()
+        } else {
+            configured_url
+        };
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = crate::extensions::marketplace::search(
+            let result = crate::extensions::catalog::search(
+                &catalog_url,
                 &thread_query,
                 page,
                 REMOTE_PAGE_SIZE,
@@ -173,13 +211,14 @@ impl EditorApp {
             self.extensions_ui.remote_total = 0;
             self.extensions_ui.remote_page = 0;
             self.extensions_ui.remote_has_more = false;
+            self.extensions_ui.remote_warnings.clear();
         }
         self.status = if append {
-            "Loading more VS Marketplace extensions...".to_string()
+            "Loading more Nova catalog extensions...".to_string()
         } else if query.is_empty() {
-            "Loading popular VS Marketplace extensions...".to_string()
+            "Loading Nova catalog extensions...".to_string()
         } else {
-            format!("Searching VS Marketplace for \"{query}\"...")
+            format!("Searching Nova catalog for \"{query}\"...")
         };
         ctx.request_repaint();
     }
@@ -213,9 +252,12 @@ impl EditorApp {
         self.extensions_ui.remote_job = Some(receiver);
         self.extensions_ui.remote_downloading = Some(entry.id.clone());
         self.extensions_ui.remote_error = None;
+        self.extensions_ui.remote_review_source = entry.source_label().to_string();
         self.status = format!(
-            "Downloading {} v{} from VS Marketplace...",
-            entry.display_name, entry.version
+            "Downloading {} v{} from {}...",
+            entry.display_name,
+            entry.version,
+            entry.source_label()
         );
         ctx.request_repaint();
     }
@@ -224,11 +266,17 @@ impl EditorApp {
         match message {
             RemoteJobMessage::Search { page, result } => match result {
                 Ok(result) => {
-                    let page_nonempty = !result.entries.is_empty();
+                    let RemoteSearchResult {
+                        total,
+                        entries,
+                        has_more,
+                        warnings,
+                    } = result;
+                    let page_nonempty = !entries.is_empty();
                     if page <= 1 {
-                        self.extensions_ui.remote_results = result.entries;
+                        self.extensions_ui.remote_results = entries;
                     } else {
-                        for entry in result.entries {
+                        for entry in entries {
                             if !self
                                 .extensions_ui
                                 .remote_results
@@ -239,27 +287,25 @@ impl EditorApp {
                             }
                         }
                     }
-                    let total = result
-                        .total
-                        .max(self.extensions_ui.remote_results.len() as u64);
+                    let total = total.max(self.extensions_ui.remote_results.len() as u64);
                     self.extensions_ui.remote_total = total;
                     self.extensions_ui.remote_page = page;
-                    self.extensions_ui.remote_has_more = page_nonempty
-                        && u64::from(page.saturating_mul(REMOTE_PAGE_SIZE)) < total;
+                    self.extensions_ui.remote_has_more = has_more && page_nonempty;
+                    self.extensions_ui.remote_warnings = warnings;
                     self.extensions_ui.remote_error = None;
                     let count = self.extensions_ui.remote_results.len();
                     self.status = if count == 0 {
-                        "VS Marketplace search returned no compatible packages.".to_string()
+                        "Nova catalog search returned no compatible packages.".to_string()
                     } else {
                         format!(
-                            "VS Marketplace: {count} extension(s) shown ({} total)",
+                            "Nova catalog: {count} extension(s) shown ({} total)",
                             self.extensions_ui.remote_total
                         )
                     };
                 }
                 Err(error) => {
                     self.extensions_ui.remote_error = Some(error.clone());
-                    self.status = format!("VS Marketplace search failed: {error}");
+                    self.status = format!("Marketplace search failed: {error}");
                 }
             },
             RemoteJobMessage::Download {
@@ -276,8 +322,18 @@ impl EditorApp {
                             self.extensions_ui.trust_signer = false;
                             self.extensions_ui.remote_staging = Some(path);
                             self.extensions_ui.remote_error = None;
+                            let origin = if self
+                                .extensions_ui
+                                .remote_review_source
+                                .trim()
+                                .is_empty()
+                            {
+                                "the remote catalog".to_string()
+                            } else {
+                                self.extensions_ui.remote_review_source.clone()
+                            };
                             self.status = format!(
-                                "Downloaded {display_name} v{version} from VS Marketplace. Review before installing."
+                                "Downloaded {display_name} v{version} from {origin}. Review before installing."
                             );
                         }
                         Err(error) => {
@@ -294,7 +350,7 @@ impl EditorApp {
                             format!("{extension_id}: {error}")
                         };
                         self.extensions_ui.remote_error = Some(message.clone());
-                        self.status = format!("VS Marketplace download failed: {message}");
+                        self.status = format!("Extension download failed: {message}");
                     }
                 }
             }
@@ -510,73 +566,82 @@ impl EditorApp {
                 });
             }
         }
+        for item in self.extensions.dynamic_status_items() {
+            let qualified = format!("{}:{}", item.extension_id, item.id);
+            if item.text.trim().is_empty()
+                || hidden.contains(&item.id)
+                || hidden.contains(&qualified)
+            {
+                continue;
+            }
+            items.push(ExtensionStatusItem {
+                extension_id: item.extension_id,
+                id: item.id,
+                text: item.text,
+                tooltip: item.tooltip,
+                alignment: item.alignment,
+                command: item.command,
+                priority: item.priority,
+            });
+        }
         items.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
         items
     }
 
-    fn has_external_formatters(&self, extension_id: &str) -> bool {
-        self.active_extension_manifests()
-            .into_iter()
-            .any(|manifest| {
-                manifest.id() == extension_id && !manifest.contributes.external_formatters.is_empty()
-            })
+    pub(super) fn drain_extension_notifications(&mut self) {
+        let notifications = self.extensions.take_js_notifications();
+        for notification in notifications {
+            let text = match notification.level.as_str() {
+                "warning" | "error" => format!("{}: {}", notification.extension_id, notification.message),
+                _ => notification.message,
+            };
+            self.status = text.clone();
+            self.announce(text);
+        }
     }
 
-    fn run_native_extension_command(
-        &mut self,
-        extension_id: &str,
-        command: &str,
-    ) -> Option<Result<String, String>> {
-        if command == "prettier.forceFormatDocument" && self.has_external_formatters(extension_id) {
-            let result = self
-                .format_active_document_with_extension(Some(extension_id))
-                .map(|_| self.status.clone());
-            return Some(result);
+    pub(super) fn dispatch_extension_command(&mut self, extension_id: &str, command: &str) {
+        let root = self.workspace.root().map(Path::to_path_buf);
+        let trusted = self.workspace_trusted();
+        match self.extensions.start_js_command(
+            extension_id,
+            command,
+            root.as_deref(),
+            trusted,
+        ) {
+            Ok(true) => {
+                self.status = format!("Running {command}");
+                self.extensions.status_message = Some(self.status.clone());
+                self.extensions.last_error = None;
+            }
+            Ok(false) => {
+                let _ = self.run_extension_command(extension_id, command);
+            }
+            Err(error) => {
+                self.status = format!("Extension command failed: {error}");
+                self.extensions.last_error = Some(error);
+            }
         }
-        if command == "prettier.createConfigFile" && self.has_external_formatters(extension_id) {
-            return Some(self.create_prettier_config());
-        }
-        None
     }
 
-    fn create_prettier_config(&mut self) -> Result<String, String> {
-        let folder = self
-            .workspace
-            .root()
-            .map(Path::to_path_buf)
-            .or_else(|| {
-                self.file
-                    .as_deref()
-                    .and_then(Path::parent)
-                    .map(Path::to_path_buf)
-            })
-            .ok_or_else(|| "Open a workspace or file before creating a Prettier config".to_owned())?;
-        let target = folder.join(".prettierrc");
-        let existed = target.exists();
-        if !existed {
-            use std::io::Write as _;
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)
-            {
-                Ok(mut file) => file
-                    .write_all(b"{ \"tabWidth\": 2, \"useTabs\": false }")
-                    .map_err(|error| {
-                        format!("Could not write {}: {error}", target.display())
-                    })?,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+    pub(super) fn drain_extension_command_results(&mut self) {
+        for (_extension_id, _command, result) in self.extensions.take_js_command_results() {
+            match result {
+                Ok(output) => {
+                    let trimmed = output.trim();
+                    if !trimmed.is_empty() {
+                        self.status = trimmed.lines().next().unwrap_or(trimmed).to_owned();
+                        self.extensions.status_message = Some(self.status.clone());
+                    }
+                    self.extensions.last_error = None;
+                }
                 Err(error) => {
-                    return Err(format!("Could not create {}: {error}", target.display()));
+                    self.status = format!("Extension command failed: {error}");
+                    self.extensions.last_error = Some(error);
                 }
             }
         }
-        self.open_path(target.clone());
-        Ok(if existed {
-            format!("Opened {}", target.display())
-        } else {
-            format!("Created {}", target.display())
-        })
+        self.drain_extension_notifications();
     }
 
     pub(super) fn run_extension_command(
@@ -584,14 +649,11 @@ impl EditorApp {
         extension_id: &str,
         command: &str,
     ) -> Result<String, String> {
-        let result = if let Some(result) = self.run_native_extension_command(extension_id, command) {
-            result
-        } else {
-            let root = self.workspace.root().map(Path::to_path_buf);
-            let trusted = self.workspace_trusted();
-            self.extensions
-                .run_command(extension_id, command, root.as_deref(), trusted)
-        };
+        let root = self.workspace.root().map(Path::to_path_buf);
+        let trusted = self.workspace_trusted();
+        let result = self
+            .extensions
+            .run_command(extension_id, command, root.as_deref(), trusted);
         match &result {
             Ok(output) => {
                 let trimmed = output.trim();
@@ -608,6 +670,7 @@ impl EditorApp {
                 self.extensions.last_error = Some(error.clone());
             }
         }
+        self.drain_extension_notifications();
         result
     }
 
@@ -620,9 +683,7 @@ impl EditorApp {
             };
             return;
         }
-        if let Err(error) = self.run_extension_command(&item.extension_id, &item.command) {
-            self.status = format!("{}: {error}", item.extension_id);
-        }
+        self.dispatch_extension_command(&item.extension_id, &item.command);
     }
 
     pub(super) fn extension_templates(&self) -> Vec<(String, String, String, String)> {
@@ -874,12 +935,12 @@ impl EditorApp {
             } else if job_active {
                 "Searching..."
             } else {
-                "Search VS Marketplace"
+                "Search marketplace"
             };
             let button = ui.add_enabled(!job_active, egui::Button::new(button_label));
             if button
                 .on_hover_text(
-                    "Search the public Visual Studio Marketplace. Leave the search box empty to list popular extensions.",
+                    "Search the configured Nova extension catalog. Leave the search box empty to browse available extensions.",
                 )
                 .clicked()
                 || (enter && !job_active)
@@ -890,6 +951,38 @@ impl EditorApp {
                 RichText::new(format!("Registry: {}", registry_root.display()))
                     .color(self.palette.muted),
             );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Catalog URL");
+            let edit = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.extensions_ui.remote_catalog_url)
+                        .id(egui::Id::unique("extensions_catalog_url"))
+                        .desired_width(380.0),
+                )
+                .on_hover_text(
+                    "HTTPS JSON catalog hosted on GitHub Pages. Override with NOVA_EXTENSION_CATALOG_URL.",
+                );
+            if edit.changed() {
+                self.base_config.extensions.catalog_url =
+                    self.extensions_ui.remote_catalog_url.trim().to_string();
+            }
+            if edit.lost_focus() {
+                self.save_base_config();
+            }
+            if ui.button("Use default").clicked() {
+                self.extensions_ui.remote_catalog_url =
+                    crate::settings::DEFAULT_EXTENSION_CATALOG_URL.to_string();
+                self.base_config.extensions.catalog_url =
+                    self.extensions_ui.remote_catalog_url.clone();
+                self.save_base_config();
+            }
+            let mut show_media = self.extensions_ui.remote_show_media;
+            if ui.checkbox(&mut show_media, "Show images").changed() {
+                self.extensions_ui.remote_show_media = show_media;
+                self.base_config.extensions.show_media = show_media;
+                self.save_base_config();
+            }
         });
         let mut offline_pick = false;
         let mut categories: Vec<String> = Vec::new();
@@ -974,6 +1067,16 @@ impl EditorApp {
         let remote_query = self.extensions_ui.remote_query.clone();
         let remote_total = self.extensions_ui.remote_total;
         let remote_has_more = self.extensions_ui.remote_has_more;
+        let remote_warnings = self.extensions_ui.remote_warnings.clone();
+        let remote_show_media = self.extensions_ui.remote_show_media;
+        let remote_catalog_url = {
+            let configured = self.extensions_ui.remote_catalog_url.trim();
+            if configured.is_empty() {
+                crate::extensions::catalog::configured_catalog_url()
+            } else {
+                configured.to_string()
+            }
+        };
         let mut review_request: Option<PackageReview> = None;
         let mut install_request: Option<(PathBuf, bool)> = None;
         let mut remote_download_request: Option<RemoteExtension> = None;
@@ -1014,7 +1117,32 @@ impl EditorApp {
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
+                            let local_icon = if remote_show_media {
+                                extension_media::package_asset_path(
+                                    &entry.path,
+                                    &entry.manifest.icon,
+                                )
+                                .and_then(|path| {
+                                    self.extensions_ui.remote_media.local_texture(
+                                        ui.ctx(),
+                                        &path,
+                                        64,
+                                    )
+                                })
+                            } else {
+                                None
+                            };
                             ui.horizontal(|ui| {
+                                if let Some(texture) = &local_icon {
+                                    let size = egui::vec2(32.0, 32.0);
+                                    ui.add(
+                                        egui::Image::new(egui::load::SizedTexture::new(
+                                            texture.id(),
+                                            size,
+                                        ))
+                                        .corner_radius(CornerRadius::same(6)),
+                                    );
+                                }
                                 ui.label(
                                     RichText::new(format!(
                                         "{} v{}",
@@ -1027,11 +1155,7 @@ impl EditorApp {
                                     RichText::new(format!("by {}", entry.manifest.publisher))
                                         .color(self.palette.muted),
                                 );
-                                let format = match entry.format {
-                                    PackageFormat::Nova => "Nova",
-                                    PackageFormat::VsCode => "VS Code declarative",
-                                };
-                                ui.label(RichText::new(format).color(self.palette.accent));
+                                ui.label(RichText::new("Nova extension").color(self.palette.accent));
                                 if self.extensions.registry().update_available(entry) {
                                     ui.label(
                                         RichText::new("Update available").color(self.palette.warning),
@@ -1042,6 +1166,38 @@ impl EditorApp {
                             });
                             if !entry.manifest.description.trim().is_empty() {
                                 ui.label(&entry.manifest.description);
+                            }
+                            if remote_show_media && !entry.manifest.screenshots.is_empty() {
+                                ui.horizontal(|ui| {
+                                    for shot in entry.manifest.screenshots.iter().take(3) {
+                                        if let Some(path) = extension_media::package_asset_path(
+                                            &entry.path,
+                                            shot,
+                                        ) && let Some(texture) =
+                                            self.extensions_ui.remote_media.local_texture(
+                                                ui.ctx(),
+                                                &path,
+                                                512,
+                                            )
+                                        {
+                                            let [width, height] = texture.resolution();
+                                            let scale = 96.0 / height.max(1) as f32;
+                                            let size = egui::vec2(
+                                                (width as f32 * scale).min(260.0).max(1.0),
+                                                96.0,
+                                            );
+                                            ui.add(
+                                                egui::Image::new(
+                                                    egui::load::SizedTexture::new(
+                                                        texture.id(),
+                                                        size,
+                                                    ),
+                                                )
+                                                .corner_radius(CornerRadius::same(6)),
+                                            );
+                                        }
+                                    }
+                                });
                             }
                             if !entry.manifest.categories.is_empty() {
                                 ui.label(
@@ -1115,7 +1271,12 @@ impl EditorApp {
             ui.separator();
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("VS Marketplace").strong().size(14.0));
+                ui.label(RichText::new("Remote catalog").strong().size(14.0));
+                ui.label(
+                    RichText::new("Nova catalog")
+                        .size(11.0)
+                        .color(self.palette.accent),
+                );
                 if job_active && remote_downloading.is_none() {
                     ui.label(RichText::new("Searching...").color(self.palette.accent));
                 } else if remote_total > 0 {
@@ -1126,17 +1287,29 @@ impl EditorApp {
             });
             ui.label(
                 RichText::new(
-                    "Remote catalog: downloads VSIX packages on demand from Visual Studio Marketplace. Nova imports declarative contributions and sandboxed WASM/Nova opt-ins only; JavaScript entry points are never executed.",
+                    "Remote catalog: downloads Nova extension packages on demand from the Nova catalog (GitHub Pages + GitHub Releases, SHA256 verified). Nova installs declarative contributions, sandboxed WASM extensions, and runs JavaScript entry points through the @nova/api host (Node.js and workspace trust required).",
                 )
                 .size(11.0)
                 .color(self.palette.muted),
             );
+            ui.label(
+                RichText::new(format!("Catalog: {remote_catalog_url}"))
+                    .size(11.0)
+                    .color(self.palette.muted),
+            );
+            for warning in &remote_warnings {
+                ui.label(
+                    RichText::new(format!("Warning: {warning}"))
+                        .size(11.0)
+                        .color(self.palette.warning),
+                );
+            }
             if let Some(error) = &remote_error {
                 ui.label(RichText::new(error).color(self.palette.error));
             }
             if let Some(downloading) = &remote_downloading {
                 ui.label(
-                    RichText::new(format!("Downloading {downloading} from VS Marketplace..."))
+                    RichText::new(format!("Downloading {downloading}..."))
                         .size(11.0)
                         .color(self.palette.accent),
                 );
@@ -1144,20 +1317,20 @@ impl EditorApp {
             if remote_entries.is_empty() {
                 if job_active {
                     ui.label(
-                        RichText::new("Loading VS Marketplace catalog...")
+                        RichText::new("Loading remote marketplace...")
                             .color(self.palette.muted),
                     );
                 } else if !remote_query.is_empty() && remote_error.is_none() {
                     ui.label(
                         RichText::new(format!(
-                            "No VS Marketplace results for \"{remote_query}\"."
+                            "No Nova catalog results for \"{remote_query}\"."
                         ))
                         .color(self.palette.muted),
                     );
                 } else if remote_error.is_none() {
                     ui.label(
                         RichText::new(
-                            "Search VS Marketplace, or leave the search box empty to browse popular extensions.",
+                            "Search the Nova catalog, or leave the search box empty to browse available extensions.",
                         )
                         .color(self.palette.muted),
                     );
@@ -1186,33 +1359,99 @@ impl EditorApp {
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
+                        let icon_texture = if remote_show_media {
+                            entry.icon_url.as_deref().and_then(|url| {
+                                self.extensions_ui.remote_media.remote_texture(
+                                    ui.ctx(),
+                                    url,
+                                    &remote_catalog_url,
+                                )
+                            })
+                        } else {
+                            None
+                        };
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} v{}",
-                                    entry.display_name, entry.version
-                                ))
-                                .strong(),
-                            );
-                            ui.label(
-                                RichText::new(format!("by {}", entry.publisher_display))
-                                    .color(self.palette.muted),
-                            );
-                            if entry.verified {
-                                ui.label(RichText::new("Verified").color(self.palette.accent));
+                            if remote_show_media {
+                                if let Some(texture) = &icon_texture {
+                                    let size = egui::vec2(40.0, 40.0);
+                                    ui.add(
+                                        egui::Image::new(egui::load::SizedTexture::new(
+                                            texture.id(),
+                                            size,
+                                        ))
+                                        .corner_radius(CornerRadius::same(6)),
+                                    );
+                                } else {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(40.0, 40.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        CornerRadius::same(6),
+                                        self.palette.border,
+                                    );
+                                    ui.painter().text(
+                                        rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        entry
+                                            .display_name
+                                            .chars()
+                                            .next()
+                                            .unwrap_or('?')
+                                            .to_ascii_uppercase()
+                                            .to_string(),
+                                        FontId::proportional(18.0),
+                                        self.palette.muted,
+                                    );
+                                }
                             }
-                            if update_available {
-                                ui.label(
-                                    RichText::new("Update available").color(self.palette.warning),
-                                );
-                            } else if installed.is_some() {
-                                ui.label(RichText::new("Installed").color(self.palette.insert));
-                            }
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} v{}",
+                                            entry.display_name, entry.version
+                                        ))
+                                        .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("by {}", entry.publisher_display))
+                                            .color(self.palette.muted),
+                                    );
+                                    ui.label(
+                                        RichText::new(entry.source_label())
+                                            .size(11.0)
+                                            .color(self.palette.accent),
+                                    );
+                                    if entry.verified {
+                                        ui.label(
+                                            RichText::new("Verified").color(self.palette.accent),
+                                        );
+                                    }
+                                    if update_available {
+                                        ui.label(
+                                            RichText::new("Update available")
+                                                .color(self.palette.warning),
+                                        );
+                                    } else if installed.is_some() {
+                                        ui.label(
+                                            RichText::new("Installed").color(self.palette.insert),
+                                        );
+                                    }
+                                });
+                                if !entry.description.is_empty() {
+                                    ui.label(RichText::new(&entry.description).size(12.0));
+                                }
+                            });
                         });
-                        if !entry.description.is_empty() {
-                            ui.label(RichText::new(&entry.description).size(12.0));
-                        }
                         let mut metadata = Vec::new();
+                        if entry.downloads > 0 {
+                            metadata.push(format!(
+                                "{} downloads",
+                                format_marketplace_count(entry.downloads)
+                            ));
+                        }
                         if entry.installs > 0 {
                             metadata.push(format!(
                                 "{} installs",
@@ -1226,7 +1465,7 @@ impl EditorApp {
                                 format_marketplace_count(entry.rating_count)
                             ));
                         }
-                        metadata.push("VSIX · declarative/WASM only".to_string());
+                        metadata.push(format!("Nova extension · {}", entry.source_label()));
                         if !entry.categories.is_empty() {
                             metadata.push(entry.categories.join(", "));
                         }
@@ -1235,6 +1474,43 @@ impl EditorApp {
                                 .size(11.0)
                                 .color(self.palette.muted),
                         );
+                        if remote_show_media && !entry.screenshots.is_empty() {
+                            egui::ScrollArea::horizontal()
+                                .id_salt(("extensions_remote_shots", &entry.id))
+                                .max_height(112.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for url in &entry.screenshots {
+                                            if let Some(texture) = self
+                                                .extensions_ui
+                                                .remote_media
+                                                .remote_texture(
+                                                    ui.ctx(),
+                                                    url,
+                                                    &remote_catalog_url,
+                                                )
+                                            {
+                                                let [width, height] = texture.resolution();
+                                                let scale = 100.0 / height.max(1) as f32;
+                                                let size = egui::vec2(
+                                                    (width as f32 * scale)
+                                                        .clamp(20.0, 260.0),
+                                                    100.0,
+                                                );
+                                                ui.add(
+                                                    egui::Image::new(
+                                                        egui::load::SizedTexture::new(
+                                                            texture.id(),
+                                                            size,
+                                                        ),
+                                                    )
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                );
+                                            }
+                                        }
+                                    });
+                                });
+                        }
                         ui.horizontal(|ui| {
                             let is_downloading =
                                 remote_downloading.as_deref() == Some(entry.id.as_str());
@@ -1351,6 +1627,26 @@ impl EditorApp {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.label(RichText::new(crate::extensions::package_summary(&review)).strong());
+                        if self.extensions_ui.remote_show_media {
+                            if let Some(icon) = extension_media::package_asset_path(
+                                &review.path,
+                                &review.manifest.icon,
+                            )
+                            .and_then(|path| {
+                                self.extensions_ui
+                                    .remote_media
+                                    .local_texture(ui.ctx(), &path, 96)
+                            }) {
+                                let size = egui::vec2(56.0, 56.0);
+                                ui.add(
+                                    egui::Image::new(egui::load::SizedTexture::new(
+                                        icon.id(),
+                                        size,
+                                    ))
+                                    .corner_radius(CornerRadius::same(8)),
+                                );
+                            }
+                        }
                         ui.label(review.path.display().to_string());
                         if !review.manifest.categories.is_empty() {
                             ui.label(
@@ -1363,13 +1659,60 @@ impl EditorApp {
                             );
                         }
                         if remote_review {
+                            let origin = if self
+                                .extensions_ui
+                                .remote_review_source
+                                .trim()
+                                .is_empty()
+                            {
+                                "the remote catalog"
+                            } else {
+                                self.extensions_ui.remote_review_source.as_str()
+                            };
                             ui.label(
-                                RichText::new(
-                                    "Downloaded from VS Marketplace. Only declarative contributions and explicit Nova/WASM hooks are imported; JavaScript entry points are not executed.",
-                                )
+                                RichText::new(format!(
+                                    "Downloaded from {origin}. Declarative contributions and explicit Nova/WASM hooks are imported, and present JavaScript entry points run in the Node.js extension host when Node.js is available and the workspace is trusted."
+                                ))
                                 .size(11.0)
                                 .color(self.palette.accent),
                             );
+                        }
+                        if self.extensions_ui.remote_show_media
+                            && !review.manifest.screenshots.is_empty()
+                        {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("extensions_review_shots")
+                                .max_height(140.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for shot in &review.manifest.screenshots {
+                                            if let Some(path) = extension_media::package_asset_path(
+                                                &review.path,
+                                                shot,
+                                            ) && let Some(texture) = self
+                                                .extensions_ui
+                                                .remote_media
+                                                .local_texture(ui.ctx(), &path, 512)
+                                            {
+                                                let [width, height] = texture.resolution();
+                                                let scale = 120.0 / height.max(1) as f32;
+                                                let size = egui::vec2(
+                                                    (width as f32 * scale).clamp(20.0, 300.0),
+                                                    120.0,
+                                                );
+                                                ui.add(
+                                                    egui::Image::new(
+                                                        egui::load::SizedTexture::new(
+                                                            texture.id(),
+                                                            size,
+                                                        ),
+                                                    )
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                );
+                                            }
+                                        }
+                                    });
+                                });
                         }
                         ui.add_space(4.0);
                         ui.label(RichText::new("Signature").strong());

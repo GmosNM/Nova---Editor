@@ -2,7 +2,8 @@
 param(
     [string]$Version = "",
     [string]$ExePath = "",
-    [string]$OutputDir = ""
+    [string]$OutputDir = "",
+    [string]$NodePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,6 +45,18 @@ if (-not (Test-Path -LiteralPath $readme -PathType Leaf)) {
     throw "Portable README not found: $readme"
 }
 
+$nodeExe = $null
+if (-not [string]::IsNullOrWhiteSpace($NodePath)) {
+    $resolvedNode = (Resolve-Path -LiteralPath $NodePath).Path
+    if (Test-Path -LiteralPath $resolvedNode -PathType Container) {
+        $resolvedNode = Join-Path $resolvedNode "node.exe"
+    }
+    if (-not (Test-Path -LiteralPath $resolvedNode -PathType Leaf)) {
+        throw "Node executable not found: $resolvedNode"
+    }
+    $nodeExe = $resolvedNode
+}
+
 $stageName = "Nova-$Version-x64-portable"
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("nova-portable-" + [guid]::NewGuid().ToString("N"))
 $stageRoot = Join-Path $stage $stageName
@@ -54,6 +67,11 @@ try {
     New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stageRoot "Nova.exe")
     Copy-Item -LiteralPath $readme -Destination (Join-Path $stageRoot "README.txt")
+    if ($nodeExe) {
+        $nodeDir = Join-Path $stageRoot "node"
+        New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
+        Copy-Item -LiteralPath $nodeExe -Destination (Join-Path $nodeDir "node.exe")
+    }
     $marker = "Nova portable build $Version`r`nRemove this file to use the standard per-user data directory.`r`n"
     [System.IO.File]::WriteAllText(
         (Join-Path $stageRoot "Nova.portable"),
@@ -76,6 +94,9 @@ try {
 
     Write-Host "Built $zipPath"
     Write-Host "Built $standalonePath"
+    if (-not $nodeExe) {
+        Write-Host "No Node.js runtime bundled; pass -NodePath <node.exe> to include node\node.exe (standalone exe always uses system Node.js or NOVA_NODE)."
+    }
 } finally {
     if (Test-Path -LiteralPath $stage) {
         Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue

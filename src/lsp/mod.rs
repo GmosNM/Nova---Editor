@@ -44,6 +44,10 @@ pub fn server_capability_labels(capabilities: &ServerCapabilities) -> Vec<&'stat
     push(capabilities.completion, "completion");
     push(capabilities.hover, "hover");
     push(capabilities.definition, "definition");
+    push(capabilities.declaration, "declaration");
+    push(capabilities.implementation, "implementation");
+    push(capabilities.type_definition, "type definition");
+    push(capabilities.document_highlights, "document highlights");
     push(capabilities.references, "references");
     push(capabilities.rename, "rename");
     push(capabilities.document_symbols, "document symbols");
@@ -131,6 +135,8 @@ enum PendingRequest {
     Hover(u64),
     HoverDefinition(u64),
     Definition(String),
+    Navigation(String, NavigationKind),
+    DocumentHighlights(String, u64, i32),
     References(String, u64, i32),
     Rename(String, u64, i32),
     Format(String, u64, i32),
@@ -257,6 +263,7 @@ pub struct LspClient {
     completion_prefix: String,
     diagnostics: Vec<Diagnostic>,
     extension_diagnostics: Option<(PathBuf, Vec<Diagnostic>)>,
+    js_diagnostics: Vec<(PathBuf, Vec<Diagnostic>)>,
     workspace_diagnostics: HashMap<(Option<PathBuf>, String), WorkspaceDiagnosticEntry>,
     diagnostic_revision: u64,
     diagnostics_token: u64,
@@ -267,6 +274,9 @@ pub struct LspClient {
     signature_token: u64,
     signature_active: bool,
     definition: Option<Location>,
+    navigation: Option<(NavigationKind, Location)>,
+    document_highlights_token: u64,
+    document_highlights: Vec<DocumentHighlight>,
     references_token: u64,
     rename_token: u64,
     references: Option<Result<Vec<Location>, String>>,

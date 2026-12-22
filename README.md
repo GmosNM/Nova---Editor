@@ -131,7 +131,7 @@ commands.
 - Syntax highlighting powered by Tree-sitter
 - Breadcrumbs, outline sidebar, bookmarks and temporary landmarks
 - Find and replace, search editor with multiline regex and capture replacement, go to line, Quick Open (`:` line, `@` symbols, `#` workspace symbols), and a searchable command palette
-- Markdown preview with tables, task lists, fenced code, footnotes, and reference links
+- Markdown preview provided by the bundled `nova.markdown-preview` extension via the JavaScript host and webview panels (tables, task lists, fenced code, blockquotes, safe HTML subset)
 - Built-in welcome guide and configurable shortcuts
 
 ### Work with projects
@@ -313,14 +313,15 @@ for the extension contract.
 - `src/lsp/`: language-server client, protocol, lifecycle, and diagnostics
 - `src/git/`: repository inspection, history, branches, remotes, stash, worktrees, and operations
 - `src/debug/`, `src/testing/`: debug adapter client and test explorer/coverage/JUnit support
-- `src/extensions/`: declarative manifests, WASM sandbox, signing, marketplace, and external tools
+- `src/extensions/`: declarative manifests, WASM sandbox, signing, marketplace, remote Nova catalog, and external tools
+- `extension-catalog/`: catalog metadata, gallery assets, and GitHub Pages landing-page template for first-party extensions
 - `src/ai/`: provider CLI/HTTP integration, chat threads, workspace indexing, and patches
 - `src/platform/`: Windows integration, filesystem helpers, CLI, shell integration, crash/diagnostics, logging, and updater
 - `src/i18n.rs`: localization catalogs and locale/RTL helpers
 - `src/syntax.rs`, `src/markdown.rs`, `src/search.rs`, `src/tabs.rs`: highlighting, preview, search, and tab models
 - `src/language.rs`, `src/app/*_tests.rs`: language helpers and domain-focused test suites
 - `packaging/`: WiX MSI source and portable README
-- `scripts/`: release, signing, custom setup, installer, portable, SBOM, benchmark, soak, update manifest, and checksum helpers
+- `scripts/`: release, signing, custom setup, installer, portable, SBOM, benchmark, soak, update manifest, checksum, and extension catalog packaging helpers
 - `services/uninstall-feedback/`: optional Cloudflare Worker relay that creates GitHub issues from uninstaller feedback server-side
-- `.github/workflows/`: CI and release pipelines
+- `.github/workflows/`: CI, release, and extensions catalog (GitHub Pages + Releases) pipelines
 - `docs/`: user guide, tutorials, troubleshooting, FAQ, architecture, migrations, release notes, rc checklist, security, release, threat model, accessibility, dependency audit, quality gates, and extension API documentation

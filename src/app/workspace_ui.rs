@@ -226,8 +226,37 @@ impl Default for WorkspaceState {
     }
 }
 
+fn simplify_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 pub(super) fn canonical_or_self(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    let simplified = simplify_windows_verbatim(path);
+    fs::canonicalize(&simplified).unwrap_or(simplified)
+}
+
+fn trust_paths_equal(left: &Path, right: &Path) -> bool {
+    let left = canonical_or_self(left);
+    let right = canonical_or_self(right);
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 pub(super) fn trim_long(mut text: String, max: usize) -> String {
@@ -241,11 +270,10 @@ impl EditorApp {
     // Trust -----------------------------------------------------------------
 
     pub(super) fn root_trusted(&self, root: &Path) -> bool {
-        let canonical = canonical_or_self(root);
         self.workspace_state
             .trusted_workspaces
             .iter()
-            .any(|trusted| canonical_or_self(trusted) == canonical)
+            .any(|trusted| trust_paths_equal(trusted, root))
     }
 
     pub(super) fn workspace_trusted(&self) -> bool {
@@ -265,7 +293,7 @@ impl EditorApp {
         } else {
             self.workspace_state
                 .trusted_workspaces
-                .retain(|item| canonical_or_self(item) != canonical);
+                .retain(|item| !trust_paths_equal(item, root));
         }
         if trusted {
             self.status = format!("Trusted workspace folder {}", root.display());
@@ -290,7 +318,7 @@ impl EditorApp {
                 .workspace_state
                 .trusted_workspaces
                 .iter()
-                .any(|trusted| canonical_or_self(trusted) == canonical)
+                .any(|trusted| trust_paths_equal(trusted, root))
             {
                 self.workspace_state.trusted_workspaces.push(canonical);
             }
@@ -304,10 +332,9 @@ impl EditorApp {
     pub(super) fn revoke_workspace_trust(&mut self) {
         let roots = self.workspace.roots().to_vec();
         for root in &roots {
-            let canonical = canonical_or_self(root);
             self.workspace_state
                 .trusted_workspaces
-                .retain(|trusted| canonical_or_self(trusted) != canonical);
+                .retain(|trusted| !trust_paths_equal(trusted, root));
         }
         if !roots.is_empty() {
             self.status = "Workspace is now in restricted mode".to_owned();

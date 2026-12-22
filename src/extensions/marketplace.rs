@@ -6,24 +6,26 @@ use std::thread;
 
 use crc32fast::Hasher;
 use flate2::read::DeflateDecoder;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-const MARKETPLACE_QUERY_URL: &str =
-    "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery";
-const VSIX_ASSET_TYPE: &str = "Microsoft.VisualStudio.Services.VSIXPackage";
-const MAX_SEARCH_RESPONSE: usize = 8 * 1024 * 1024;
-const MAX_VSIX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_STDERR_BYTES: u64 = 64 * 1024;
 const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 16 * 1024 * 1024;
-const SEARCH_TIMEOUT_SECS: u64 = 20;
 const DOWNLOAD_TIMEOUT_SECS: u64 = 120;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoteExtensionSource {
+    #[default]
+    NovaCatalog,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RemoteSearchResult {
     pub total: u64,
     pub entries: Vec<RemoteExtension>,
+    pub has_more: bool,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,12 +38,22 @@ pub struct RemoteExtension {
     pub description: String,
     pub version: String,
     pub installs: u64,
+    pub downloads: u64,
     pub rating: f32,
     pub rating_count: u64,
     pub verified: bool,
     pub categories: Vec<String>,
     pub download_url: String,
     pub sha256: Option<String>,
+    pub icon_url: Option<String>,
+    pub screenshots: Vec<String>,
+    pub source: RemoteExtensionSource,
+}
+
+impl RemoteExtension {
+    pub fn source_label(&self) -> &'static str {
+        "Nova catalog"
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,325 +77,10 @@ impl Default for ZipLimits {
     }
 }
 
-#[derive(Deserialize, Default)]
-struct QueryResponse {
-    #[serde(default)]
-    results: Vec<QueryResult>,
-}
-
-#[derive(Deserialize, Default)]
-struct QueryResult {
-    #[serde(default)]
-    extensions: Vec<RawExtension>,
-    #[serde(default, rename = "resultMetadata")]
-    result_metadata: Vec<RawMetadata>,
-}
-
-#[derive(Deserialize, Default)]
-struct RawExtension {
-    #[serde(default)]
-    publisher: RawPublisher,
-    #[serde(default, rename = "extensionName")]
-    extension_name: String,
-    #[serde(default, rename = "displayName")]
-    display_name: String,
-    #[serde(default, rename = "shortDescription")]
-    short_description: String,
-    #[serde(default)]
-    versions: Vec<RawVersion>,
-    #[serde(default)]
-    statistics: Vec<RawStatistic>,
-    #[serde(default)]
-    tags: Vec<String>,
-}
-
-#[derive(Deserialize, Default)]
-struct RawPublisher {
-    #[serde(default, rename = "publisherName")]
-    publisher_name: String,
-    #[serde(default, rename = "displayName")]
-    display_name: String,
-    #[serde(default)]
-    flags: String,
-    #[serde(default, rename = "isDomainVerified")]
-    is_domain_verified: bool,
-}
-
-#[derive(Deserialize, Default)]
-struct RawVersion {
-    #[serde(default)]
-    version: String,
-    #[serde(default)]
-    files: Vec<RawFile>,
-    #[serde(default)]
-    properties: Vec<RawProperty>,
-}
-
-#[derive(Deserialize, Default)]
-struct RawFile {
-    #[serde(default, rename = "assetType")]
-    asset_type: String,
-    #[serde(default)]
-    source: String,
-}
-
-#[derive(Deserialize, Default)]
-struct RawProperty {
-    #[serde(default)]
-    key: String,
-    #[serde(default)]
-    value: String,
-}
-
-#[derive(Deserialize, Default)]
-struct RawStatistic {
-    #[serde(default, rename = "statisticName")]
-    statistic_name: String,
-    #[serde(default)]
-    value: f64,
-}
-
-#[derive(Deserialize, Default)]
-struct RawMetadata {
-    #[serde(default, rename = "metadataType")]
-    metadata_type: String,
-    #[serde(default, rename = "metadataItems")]
-    metadata_items: Vec<RawMetadataItem>,
-}
-
-#[derive(Deserialize, Default)]
-struct RawMetadataItem {
-    #[serde(default)]
-    count: u64,
-}
-
-pub fn search(query: &str, page: u32, page_size: u32) -> Result<RemoteSearchResult, String> {
-    let page = page.max(1);
-    let page_size = page_size.clamp(1, 50);
-    let body = search_request_json(query, page, page_size);
-    let args = vec![
-        "-sS".to_string(),
-        "-f".to_string(),
-        "--proto".to_string(),
-        "=https".to_string(),
-        "--connect-timeout".to_string(),
-        CONNECT_TIMEOUT_SECS.to_string(),
-        "--max-time".to_string(),
-        SEARCH_TIMEOUT_SECS.to_string(),
-        "-X".to_string(),
-        "POST".to_string(),
-        "-H".to_string(),
-        "Accept: application/json;api-version=7.2-preview.1".to_string(),
-        "-H".to_string(),
-        "Content-Type: application/json".to_string(),
-        "-H".to_string(),
-        "User-Agent: Nova/0.1".to_string(),
-        "--data-binary".to_string(),
-        "@-".to_string(),
-        MARKETPLACE_QUERY_URL.to_string(),
-    ];
-    let bytes = run_curl(&args, Some(body.as_bytes()), MAX_SEARCH_RESPONSE)?;
-    parse_search_response(&bytes)
-}
-
-fn search_request_json(query: &str, page: u32, page_size: u32) -> String {
-    let query = query.trim();
-    let mut criteria = Vec::new();
-    if !query.is_empty() {
-        criteria.push(serde_json::json!({ "filterType": 10, "value": query }));
-    }
-    criteria.push(serde_json::json!({ "filterType": 8, "value": "Microsoft.VisualStudio.Code" }));
-    let sort_by = if query.is_empty() { 4 } else { 0 };
-    serde_json::json!({
-        "filters": [{
-            "criteria": criteria,
-            "pageNumber": page,
-            "pageSize": page_size,
-            "sortBy": sort_by,
-            "sortOrder": 0
-        }],
-        "assetTypes": [VSIX_ASSET_TYPE],
-        "flags": 914
-    })
-    .to_string()
-}
-
-fn parse_search_response(bytes: &[u8]) -> Result<RemoteSearchResult, String> {
-    let response: QueryResponse = serde_json::from_slice(bytes)
-        .map_err(|error| format!("VS Marketplace returned an invalid response: {error}"))?;
-    let Some(result) = response.results.first() else {
-        return Ok(RemoteSearchResult::default());
-    };
-    let mut entries = Vec::new();
-    for raw in &result.extensions {
-        let publisher = raw.publisher.publisher_name.trim().to_ascii_lowercase();
-        let name = raw.extension_name.trim().to_ascii_lowercase();
-        if publisher.is_empty() || name.is_empty() {
-            continue;
-        }
-        let id = format!("{publisher}.{name}");
-        if !safe_remote_id(&id) {
-            continue;
-        }
-        let Some((version, download_url, sha256)) = pick_version(&raw.versions) else {
-            continue;
-        };
-        let installs = raw
-            .statistics
-            .iter()
-            .find(|stat| stat.statistic_name.eq_ignore_ascii_case("install"))
-            .map(|stat| stat.value.max(0.0) as u64)
-            .unwrap_or(0);
-        let rating = raw
-            .statistics
-            .iter()
-            .find(|stat| stat.statistic_name.eq_ignore_ascii_case("averagerating"))
-            .map(|stat| stat.value.clamp(0.0, 5.0) as f32)
-            .unwrap_or(0.0);
-        let rating_count = raw
-            .statistics
-            .iter()
-            .find(|stat| stat.statistic_name.eq_ignore_ascii_case("ratingcount"))
-            .map(|stat| stat.value.max(0.0) as u64)
-            .unwrap_or(0);
-        let display_name = if raw.display_name.trim().is_empty() {
-            raw.extension_name.trim().to_string()
-        } else {
-            raw.display_name.trim().to_string()
-        };
-        let publisher_display = if raw.publisher.display_name.trim().is_empty() {
-            raw.publisher.publisher_name.trim().to_string()
-        } else {
-            raw.publisher.display_name.trim().to_string()
-        };
-        let verified = raw.publisher.is_domain_verified
-            || raw
-                .publisher
-                .flags
-                .split(',')
-                .any(|flag| flag.trim().eq_ignore_ascii_case("verified"));
-        let categories = parse_categories(&raw, &version);
-        entries.push(RemoteExtension {
-            id,
-            publisher: raw.publisher.publisher_name.trim().to_string(),
-            publisher_display,
-            name: raw.extension_name.trim().to_string(),
-            display_name,
-            description: raw.short_description.trim().to_string(),
-            version,
-            installs,
-            rating,
-            rating_count,
-            verified,
-            categories,
-            download_url,
-            sha256,
-        });
-    }
-    let total = result
-        .result_metadata
-        .iter()
-        .find(|metadata| metadata.metadata_type.eq_ignore_ascii_case("ResultCount"))
-        .and_then(|metadata| metadata.metadata_items.first())
-        .map(|item| item.count)
-        .filter(|count| *count > 0)
-        .unwrap_or(entries.len() as u64);
-    Ok(RemoteSearchResult { total, entries })
-}
-
-fn parse_categories(raw: &RawExtension, version_label: &str) -> Vec<String> {
-    let mut categories = Vec::new();
-    let mut push = |value: &str| {
-        let trimmed = value.trim();
-        if !trimmed.is_empty()
-            && trimmed.len() <= 64
-            && !trimmed.starts_with("__")
-            && !categories
-                .iter()
-                .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
-        {
-            categories.push(trimmed.to_owned());
-        }
-    };
-    for tag in &raw.tags {
-        push(tag);
-    }
-    if let Some(version) = raw
-        .versions
-        .iter()
-        .find(|version| version.version.trim() == version_label)
-    {
-        for property in &version.properties {
-            if !property.key.to_ascii_lowercase().contains("categories") {
-                continue;
-            }
-            let value = property.value.trim();
-            if let Ok(serde_json::Value::Array(items)) =
-                serde_json::from_str::<serde_json::Value>(value)
-            {
-                for item in items {
-                    if let Some(item) = item.as_str() {
-                        push(item);
-                    }
-                }
-            } else {
-                for item in value.split(',') {
-                    push(item);
-                }
-            }
-        }
-    }
-    categories.truncate(8);
-    categories
-}
-
-fn pick_version(versions: &[RawVersion]) -> Option<(String, String, Option<String>)> {
-    let mut fallback = None;
-    for version in versions {
-        let value = version.version.trim();
-        if !safe_version_label(value) {
-            continue;
-        }
-        let Some(file) = version.files.iter().find(|file| {
-            file.asset_type == VSIX_ASSET_TYPE && is_allowed_download_url(file.source.trim())
-        }) else {
-            continue;
-        };
-        let sha256 = version
-            .properties
-            .iter()
-            .find(|property| {
-                property
-                    .key
-                    .eq_ignore_ascii_case("Microsoft.VisualStudio.Services.VsixSha256")
-            })
-            .map(|property| property.value.trim().to_ascii_lowercase())
-            .filter(|value| value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit()));
-        let prerelease = version.properties.iter().any(|property| {
-            property
-                .key
-                .eq_ignore_ascii_case("Microsoft.VisualStudio.Code.PreRelease")
-                && property.value.trim().eq_ignore_ascii_case("true")
-        });
-        let candidate = (
-            value.to_string(),
-            file.source.trim().to_string(),
-            sha256,
-        );
-        if prerelease {
-            if fallback.is_none() {
-                fallback = Some(candidate);
-            }
-        } else {
-            return Some(candidate);
-        }
-    }
-    fallback
-}
-
 fn safe_remote_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 120
+        && id.contains('.')
         && !id.contains("..")
         && id
             .chars()
@@ -398,34 +95,82 @@ fn safe_version_label(version: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-fn is_allowed_download_url(url: &str) -> bool {
+pub(crate) fn https_host(url: &str) -> Option<String> {
     if url.len() > 2048 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
+        return None;
     }
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let authority = rest.split('/').next().unwrap_or_default();
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() || authority.contains('@') || authority.contains(':') {
-        return false;
+        return None;
     }
     let host = authority.to_ascii_lowercase();
-    if host
-        .chars()
-        .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-')))
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-')))
         || host.contains("..")
+        || host.starts_with('.')
+        || host.ends_with('.')
     {
+        return None;
+    }
+    Some(host)
+}
+
+pub(crate) fn is_github_pages_host(host: &str) -> bool {
+    let Some(prefix) = host.strip_suffix(".github.io") else {
+        return false;
+    };
+    !prefix.is_empty()
+        && !prefix.starts_with('.')
+        && !prefix.ends_with('.')
+        && !prefix.contains("..")
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
+pub(crate) fn is_allowed_github_pages_url(url: &str) -> bool {
+    https_host(url).is_some_and(|host| is_github_pages_host(&host))
+}
+
+pub(crate) fn is_allowed_github_release_url(url: &str) -> bool {
+    let Some(host) = https_host(url) else {
+        return false;
+    };
+    if host != "github.com" {
         return false;
     }
-    if host == "marketplace.visualstudio.com" {
-        return true;
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .unwrap_or_default();
+    if rest.is_empty() || rest.contains(['?', '#']) {
+        return false;
     }
-    for suffix in [".gallerycdn.vsassets.io", ".gallery.vsassets.io"] {
-        if let Some(prefix) = host.strip_suffix(suffix) {
-            return !prefix.is_empty() && !prefix.starts_with('.') && !prefix.ends_with('.');
-        }
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments.len() < 6 {
+        return false;
     }
-    false
+    let safe_segment = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 128
+            && value != "."
+            && value != ".."
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    safe_segment(segments[0])
+        && safe_segment(segments[1])
+        && segments[2] == "releases"
+        && segments[3] == "download"
+        && safe_segment(segments[4])
+        && segments[5..].iter().all(|segment| safe_segment(segment))
+}
+
+pub(crate) fn is_allowed_catalog_download_url(url: &str) -> bool {
+    is_allowed_github_release_url(url) || is_allowed_github_pages_url(url)
 }
 
 fn command_with_window_hidden(program: &str) -> Command {
@@ -438,7 +183,12 @@ fn command_with_window_hidden(program: &str) -> Command {
     command
 }
 
-fn run_curl(args: &[String], body: Option<&[u8]>, max_output: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn run_curl(
+    args: &[String],
+    body: Option<&[u8]>,
+    max_output: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
     let mut command = command_with_window_hidden("curl");
     command
         .args(args)
@@ -451,28 +201,28 @@ fn run_curl(args: &[String], body: Option<&[u8]>, max_output: usize) -> Result<V
         .stderr(Stdio::piped());
     let mut child = command
         .spawn()
-        .map_err(|error| format!("could not start curl for VS Marketplace: {error}"))?;
+        .map_err(|error| format!("could not start curl for {label}: {error}"))?;
     if let Some(body) = body {
         let Some(mut stdin) = child.stdin.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("VS Marketplace request stdin was unavailable".to_string());
+            return Err(format!("{label} request stdin was unavailable"));
         };
         if let Err(error) = stdin.write_all(body) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("could not send VS Marketplace request: {error}"));
+            return Err(format!("could not send {label} request: {error}"));
         }
     }
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("VS Marketplace response stdout was unavailable".to_string());
+        return Err(format!("{label} response stdout was unavailable"));
     };
     let Some(stderr) = child.stderr.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("VS Marketplace response stderr was unavailable".to_string());
+        return Err(format!("{label} response stderr was unavailable"));
     };
     let stderr_reader = thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -487,24 +237,24 @@ fn run_curl(args: &[String], body: Option<&[u8]>, max_output: usize) -> Result<V
         let _ = child.kill();
         let _ = child.wait();
         let _ = stderr_reader.join();
-        return Err(format!("could not read VS Marketplace response: {error}"));
+        return Err(format!("could not read {label} response: {error}"));
     }
     if output.len() > max_output {
         let _ = child.kill();
         let _ = child.wait();
         let _ = stderr_reader.join();
-        return Err("VS Marketplace response exceeded the size limit".to_string());
+        return Err(format!("{label} response exceeded the size limit"));
     }
     let status = child
         .wait()
-        .map_err(|error| format!("waiting for VS Marketplace request failed: {error}"))?;
+        .map_err(|error| format!("waiting for {label} request failed: {error}"))?;
     let stderr = stderr_reader.join().unwrap_or_default();
     if !status.success() {
         let detail = String::from_utf8_lossy(&stderr).trim().to_string();
         return Err(if detail.is_empty() {
-            format!("VS Marketplace request failed with {status}")
+            format!("{label} request failed with {status}")
         } else {
-            format!("VS Marketplace request failed: {detail}")
+            format!("{label} request failed: {detail}")
         });
     }
     Ok(output)
@@ -530,7 +280,7 @@ pub fn download_and_extract(
 ) -> Result<PathBuf, String> {
     if !safe_remote_id(&extension.id) {
         return Err(format!(
-            "VS Marketplace package id `{}` is not a safe extension id",
+            "package id `{}` is not a safe extension id",
             extension.id
         ));
     }
@@ -540,36 +290,42 @@ pub fn download_and_extract(
             extension.id, extension.version
         ));
     }
-    if !is_allowed_download_url(&extension.download_url) {
+    if !is_allowed_catalog_download_url(&extension.download_url) {
         return Err(format!(
-            "{}: download URL is not an allowed VS Marketplace HTTPS host",
+            "{}: download URL must be hosted on GitHub Releases or a GitHub Pages host",
             extension.id
         ));
     }
+    let Some(expected_sha256) = extension.sha256.as_deref() else {
+        return Err(format!(
+            "{}: catalog package is missing a SHA256 checksum",
+            extension.id
+        ));
+    };
     let downloads = registry_root.join("downloads");
     fs::create_dir_all(&downloads)
         .map_err(|error| format!("could not create extension download directory: {error}"))?;
     let suffix = format!("{}-{}", extension.id, extension.version);
     let staging = downloads.join(format!("{suffix}-{}", std::process::id()));
-    let archive = downloads.join(format!(".nova-{suffix}-{}.vsix", std::process::id()));
+    let archive = downloads.join(format!(".nova-{suffix}-{}.novaext", std::process::id()));
     let _ = fs::remove_dir_all(&staging);
     let _ = fs::remove_file(&archive);
     fs::create_dir_all(&staging)
         .map_err(|error| format!("could not create extension staging directory: {error}"))?;
     let result = (|| -> Result<(), String> {
-        download_vsix(
+        download_package(
             &extension.download_url,
             &archive,
-            extension.sha256.as_deref(),
-            MAX_VSIX_BYTES,
+            expected_sha256,
+            MAX_PACKAGE_BYTES,
         )?;
         let mut file = File::open(&archive)
-            .map_err(|error| format!("could not open downloaded VSIX: {error}"))?;
-        extract_vsix(&mut file, &staging, &ZipLimits::default())
-            .map_err(|error| format!("{}: invalid VSIX package: {error}", extension.id))?;
-        if !staging.join("extension.json").is_file() && !staging.join("package.json").is_file() {
+            .map_err(|error| format!("could not open downloaded extension package: {error}"))?;
+        extract_package(&mut file, &staging, &ZipLimits::default())
+            .map_err(|error| format!("{}: invalid extension package: {error}", extension.id))?;
+        if !staging.join("extension.json").is_file() {
             return Err(format!(
-                "{}: downloaded VSIX did not contain extension.json or package.json at the package root",
+                "{}: downloaded package did not contain extension.json at the package root",
                 extension.id
             ));
         }
@@ -583,17 +339,17 @@ pub fn download_and_extract(
     Ok(staging)
 }
 
-fn download_vsix(
+fn download_package(
     url: &str,
     destination: &Path,
-    expected_sha256: Option<&str>,
+    expected_sha256: &str,
     max_bytes: u64,
 ) -> Result<(), String> {
-    if !is_allowed_download_url(url) {
-        return Err("download URL is not an allowed VS Marketplace HTTPS host".to_string());
+    if !is_allowed_catalog_download_url(url) {
+        return Err("download URL must be hosted on GitHub Releases or a GitHub Pages host".to_string());
     }
     let mut output = File::create(destination)
-        .map_err(|error| format!("could not create VSIX download file: {error}"))?;
+        .map_err(|error| format!("could not create extension package download file: {error}"))?;
     let args = vec![
         "-sS".to_string(),
         "-f".to_string(),
@@ -615,20 +371,20 @@ fn download_vsix(
         Ok(child) => child,
         Err(error) => {
             let _ = fs::remove_file(destination);
-            return Err(format!("could not start curl for VSIX download: {error}"));
+            return Err(format!("could not start curl for extension package download: {error}"));
         }
     };
     let Some(mut stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
         let _ = fs::remove_file(destination);
-        return Err("VSIX download stdout was unavailable".to_string());
+        return Err("extension package download stdout was unavailable".to_string());
     };
     let Some(stderr) = child.stderr.take() else {
         let _ = child.kill();
         let _ = child.wait();
         let _ = fs::remove_file(destination);
-        return Err("VSIX download stderr was unavailable".to_string());
+        return Err("extension package download stderr was unavailable".to_string());
     };
     let stderr_reader = thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -646,17 +402,17 @@ fn download_vsix(
             Ok(count) => {
                 total += count as u64;
                 if total > max_bytes {
-                    failure = Some("VSIX download exceeded the 128 MiB limit".to_string());
+                    failure = Some("extension package download exceeded the 128 MiB limit".to_string());
                     break;
                 }
                 hasher.update(&buffer[..count]);
                 if let Err(error) = output.write_all(&buffer[..count]) {
-                    failure = Some(format!("could not write VSIX download: {error}"));
+                    failure = Some(format!("could not write extension package download: {error}"));
                     break;
                 }
             }
             Err(error) => {
-                failure = Some(format!("could not read VSIX download: {error}"));
+                failure = Some(format!("could not read extension package download: {error}"));
                 break;
             }
         }
@@ -675,31 +431,28 @@ fn download_vsix(
         Ok(status) => status,
         Err(error) => {
             let _ = fs::remove_file(destination);
-            return Err(format!("waiting for VSIX download failed: {error}"));
+            return Err(format!("waiting for extension package download failed: {error}"));
         }
     };
     if !status.success() {
         let _ = fs::remove_file(destination);
         let detail = String::from_utf8_lossy(&stderr).trim().to_string();
         return Err(if detail.is_empty() {
-            format!("VSIX download failed with {status}")
+            format!("extension package download failed with {status}")
         } else {
-            format!("VSIX download failed: {detail}")
+            format!("extension package download failed: {detail}")
         });
     }
     if total == 0 {
         let _ = fs::remove_file(destination);
-        return Err("VSIX download was empty".to_string());
+        return Err("extension package download was empty".to_string());
     }
-    if let Some(expected) = expected_sha256 {
-        let actual = hasher.finalize();
-        let actual_hex = hex_encode(actual.as_slice());
-        if !actual_hex.eq_ignore_ascii_case(expected) {
-            let _ = fs::remove_file(destination);
-            return Err(format!(
-                "VSIX checksum mismatch (expected {expected}, got {actual_hex})"
-            ));
-        }
+    let actual_hex = hex_encode(hasher.finalize().as_slice());
+    if !actual_hex.eq_ignore_ascii_case(expected_sha256) {
+        let _ = fs::remove_file(destination);
+        return Err(format!(
+            "extension package checksum mismatch (expected {expected_sha256}, got {actual_hex})"
+        ));
     }
     Ok(())
 }
@@ -774,34 +527,18 @@ fn is_windows_reserved_name(component: &str) -> bool {
 
 fn relative_extract_path(
     name: &str,
-    strip_extension_dir: bool,
     max_path_bytes: usize,
 ) -> Result<Option<PathBuf>, String> {
     if name.ends_with('/') {
         return Ok(None);
     }
-    let relative = if strip_extension_dir {
-        let Some(rest) = name.strip_prefix("extension/") else {
-            return Ok(None);
-        };
-        if rest.is_empty() || rest.ends_with('/') {
-            return Ok(None);
-        }
-        rest
-    } else {
-        if matches!(name, "extension.vsixmanifest" | "[Content_Types].xml")
-            || name.starts_with("_rels/")
-        {
-            return Ok(None);
-        }
-        name
-    };
+    let relative = name;
     if relative.len() > max_path_bytes {
         return Err(format!("archive entry path is too long: `{name}`"));
     }
     let mut path = PathBuf::new();
     for component in relative.split('/') {
-        if component == "node_modules" || component == ".git" || component == "target" {
+        if component == ".git" || component == "target" {
             return Ok(None);
         }
         if component.is_empty()
@@ -826,20 +563,20 @@ fn skip_ignored_path(path: &Path) -> bool {
     path.components().any(|component| match component {
         std::path::Component::Normal(name) => {
             let name = name.to_string_lossy();
-            matches!(name.as_ref(), "node_modules" | ".git" | "target")
+            matches!(name.as_ref(), ".git" | "target")
         }
         _ => false,
     })
 }
 
-pub fn extract_vsix<R: Read + Seek>(
+pub fn extract_package<R: Read + Seek>(
     reader: &mut R,
     destination: &Path,
     limits: &ZipLimits,
 ) -> Result<(), String> {
     let file_len = reader
         .seek(SeekFrom::End(0))
-        .map_err(|error| format!("could not measure VSIX: {error}"))?;
+        .map_err(|error| format!("could not measure package archive: {error}"))?;
     if file_len < 22 {
         return Err("file is not a ZIP archive".to_string());
     }
@@ -847,11 +584,11 @@ pub fn extract_vsix<R: Read + Seek>(
     let tail_start = file_len - tail_len as u64;
     reader
         .seek(SeekFrom::Start(tail_start))
-        .map_err(|error| format!("could not seek VSIX: {error}"))?;
+        .map_err(|error| format!("could not seek package archive: {error}"))?;
     let mut tail = vec![0u8; tail_len];
     reader
         .read_exact(&mut tail)
-        .map_err(|error| format!("could not read VSIX: {error}"))?;
+        .map_err(|error| format!("could not read package archive: {error}"))?;
     let mut eocd_offset = None;
     for index in (0..=tail.len() - 22).rev() {
         if le_u32(&tail, index) == Some(0x0605_4b50) {
@@ -895,11 +632,11 @@ pub fn extract_vsix<R: Read + Seek>(
     }
     reader
         .seek(SeekFrom::Start(cd_offset))
-        .map_err(|error| format!("could not seek VSIX central directory: {error}"))?;
+        .map_err(|error| format!("could not seek package archive central directory: {error}"))?;
     let mut central = vec![0u8; cd_size as usize];
     reader
         .read_exact(&mut central)
-        .map_err(|error| format!("could not read VSIX central directory: {error}"))?;
+        .map_err(|error| format!("could not read package archive central directory: {error}"))?;
     let mut entries = Vec::with_capacity(entries_total);
     let mut cursor = 0usize;
     for _ in 0..entries_total {
@@ -960,9 +697,6 @@ pub fn extract_vsix<R: Read + Seek>(
     if cursor != central.len() {
         return Err("unexpected trailing data in ZIP central directory".to_string());
     }
-    let strip_extension_dir = entries
-        .iter()
-        .any(|entry| matches!(entry.name.as_str(), "extension/package.json" | "extension/extension.json"));
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
     for entry in &entries {
@@ -970,11 +704,7 @@ pub fn extract_vsix<R: Read + Seek>(
         if file_type == 0o120000 {
             return Err(format!("symbolic link entries are not allowed: `{}`", entry.name));
         }
-        let Some(relative) = relative_extract_path(
-            &entry.name,
-            strip_extension_dir,
-            limits.max_path_bytes,
-        )? else {
+        let Some(relative) = relative_extract_path(&entry.name, limits.max_path_bytes)? else {
             continue;
         };
         if file_type != 0 && file_type != 0o100000 {
@@ -1148,139 +878,18 @@ mod tests {
     }
 
     #[test]
-    fn search_request_includes_query_and_target() {
-        let value: serde_json::Value =
-            serde_json::from_str(&search_request_json("  prettier ", 2, 24)).unwrap();
-        let filter = &value["filters"][0];
-        assert_eq!(filter["pageNumber"], 2);
-        assert_eq!(filter["pageSize"], 24);
-        assert_eq!(filter["sortBy"], 0);
-        let criteria = filter["criteria"].as_array().unwrap();
-        assert!(criteria.iter().any(|item| item["filterType"] == 10 && item["value"] == "prettier"));
-        assert!(criteria.iter().any(|item| item["filterType"] == 8 && item["value"] == "Microsoft.VisualStudio.Code"));
-        assert_eq!(value["assetTypes"][0], VSIX_ASSET_TYPE);
-
-        let popular: serde_json::Value =
-            serde_json::from_str(&search_request_json("", 1, 24)).unwrap();
-        assert_eq!(popular["filters"][0]["sortBy"], 4);
-        assert!(!popular["filters"][0]["criteria"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["filterType"] == 10));
-    }
-
-    #[test]
-    fn parse_search_response_selects_stable_vsix_and_metadata() {
-        let sha = "ab".repeat(32);
-        let fixture = serde_json::json!({
-            "results": [{
-                "extensions": [
-                    {
-                        "publisher": {
-                            "publisherName": "EsbenP",
-                            "displayName": "Prettier",
-                            "flags": "verified",
-                            "isDomainVerified": false
-                        },
-                        "extensionName": "prettier-vscode",
-                        "displayName": "Prettier - Code formatter",
-                        "shortDescription": "Code formatter using prettier",
-                        "statistics": [
-                            { "statisticName": "install", "value": 123456.0 },
-                            { "statisticName": "averagerating", "value": 4.5 },
-                            { "statisticName": "ratingcount", "value": 987.0 }
-                        ],
-                        "versions": [
-                            {
-                                "version": "13.0.0",
-                                "properties": [
-                                    { "key": "Microsoft.VisualStudio.Code.PreRelease", "value": "true" }
-                                ],
-                                "files": [
-                                    {
-                                        "assetType": VSIX_ASSET_TYPE,
-                                        "source": "https://esbenp.gallerycdn.vsassets.io/extensions/esbenp/prettier-vscode/13.0.0/1/Microsoft.VisualStudio.Services.VSIXPackage"
-                                    }
-                                ]
-                            },
-                            {
-                                "version": "12.4.0",
-                                "properties": [
-                                    { "key": "Microsoft.VisualStudio.Services.VsixSha256", "value": sha },
-                                    { "key": "Microsoft.VisualStudio.Code.Categories", "value": "[\"Programming Languages\",\"Formatters\"]" }
-                                ],
-                                "files": [
-                                    {
-                                        "assetType": VSIX_ASSET_TYPE,
-                                        "source": "https://esbenp.gallerycdn.vsassets.io/extensions/esbenp/prettier-vscode/12.4.0/2/Microsoft.VisualStudio.Services.VSIXPackage"
-                                    }
-                                ]
-                            }
-                        ]
-                    },
-                    {
-                        "publisher": { "publisherName": "evil", "flags": "" },
-                        "extensionName": "bad-url",
-                        "versions": [
-                            {
-                                "version": "1.0.0",
-                                "files": [
-                                    { "assetType": VSIX_ASSET_TYPE, "source": "https://evil.example.com/pkg.vsix" }
-                                ]
-                            }
-                        ]
-                    }
-                ],
-                "resultMetadata": [
-                    {
-                        "metadataType": "ResultCount",
-                        "metadataItems": [{ "name": "TotalCount", "count": 42 }]
-                    }
-                ]
-            }]
-        });
-        let parsed = parse_search_response(fixture.to_string().as_bytes()).unwrap();
-        assert_eq!(parsed.total, 42);
-        assert_eq!(parsed.entries.len(), 1);
-        let entry = &parsed.entries[0];
-        assert_eq!(entry.id, "esbenp.prettier-vscode");
-        assert_eq!(entry.publisher_display, "Prettier");
-        assert_eq!(entry.display_name, "Prettier - Code formatter");
-        assert_eq!(entry.version, "12.4.0");
-        assert_eq!(
-            entry.categories,
-            vec!["Programming Languages".to_string(), "Formatters".to_string()]
-        );
-        assert_eq!(entry.installs, 123456);
-        assert!((entry.rating - 4.5).abs() < 0.001);
-        assert_eq!(entry.rating_count, 987);
-        assert!(entry.verified);
-        assert_eq!(entry.sha256.as_deref(), Some(sha.as_str()));
-        assert_eq!(
-            entry.download_url,
-            "https://esbenp.gallerycdn.vsassets.io/extensions/esbenp/prettier-vscode/12.4.0/2/Microsoft.VisualStudio.Services.VSIXPackage"
-        );
-    }
-
-    #[test]
     fn download_url_allowlist_rejects_untrusted_hosts_and_http() {
-        assert!(is_allowed_download_url(
-            "https://esbenp.gallerycdn.vsassets.io/extensions/esbenp/prettier-vscode/12.4.0/1/Microsoft.VisualStudio.Services.VSIXPackage"
+        assert!(is_allowed_catalog_download_url(
+            "https://github.com/GmosNM/Nova---Editor/releases/download/extensions-v1/nova.rust-1.0.0.novaext"
         ));
-        assert!(is_allowed_download_url(
-            "https://esbenp.gallery.vsassets.io/_apis/public/gallery/publisher/esbenp/extension/prettier-vscode/12.4.0/assetbyname/Microsoft.VisualStudio.Services.VSIXPackage"
+        assert!(is_allowed_catalog_download_url(
+            "https://gmosnm.github.io/Nova---Editor/extensions/nova.rust-1.0.0.novaext"
         ));
-        assert!(is_allowed_download_url(
-            "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/x/vsextensions/y/1.0.0/vspackage"
-        ));
-        assert!(!is_allowed_download_url("http://esbenp.gallerycdn.vsassets.io/x"));
-        assert!(!is_allowed_download_url("https://evil.example.com/x"));
-        assert!(!is_allowed_download_url("https://gallerycdn.vsassets.io.evil.com/x"));
-        assert!(!is_allowed_download_url("https://user@esbenp.gallerycdn.vsassets.io/x"));
-        assert!(!is_allowed_download_url("https://esbenp.gallerycdn.vsassets.io:443/x"));
-        assert!(!is_allowed_download_url("ftp://marketplace.visualstudio.com/x"));
-        assert!(!is_allowed_download_url("https://.gallerycdn.vsassets.io/x"));
+        assert!(!is_allowed_catalog_download_url("http://github.com/a/b/releases/download/t/x.novaext"));
+        assert!(!is_allowed_catalog_download_url("https://evil.example.com/x.novaext"));
+        assert!(!is_allowed_catalog_download_url("https://user@github.com/a/b/releases/download/t/x.novaext"));
+        assert!(!is_allowed_catalog_download_url("https://github.com:443/a/b/releases/download/t/x.novaext"));
+        assert!(!is_allowed_catalog_download_url("ftp://github.com/a/b/releases/download/t/x.novaext"));
     }
 
     #[test]
@@ -1292,113 +901,145 @@ mod tests {
     }
 
     #[test]
-    fn extract_vsix_strips_extension_prefix_and_skips_node_modules() {
+    fn download_rejects_untrusted_or_unchecksummed_packages() {
+        let root = TempDir::new("download-reject");
+        let mut entry = RemoteExtension {
+            id: "acme.demo".into(),
+            publisher: "acme".into(),
+            publisher_display: "acme".into(),
+            name: "demo".into(),
+            display_name: "Demo".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            installs: 0,
+            downloads: 0,
+            rating: 0.0,
+            rating_count: 0,
+            verified: false,
+            categories: Vec::new(),
+            download_url: "https://evil.example.com/demo.novaext".into(),
+            sha256: Some("ab".repeat(32)),
+            icon_url: None,
+            screenshots: Vec::new(),
+            source: RemoteExtensionSource::NovaCatalog,
+        };
+        let error = download_and_extract(&entry, root.path()).unwrap_err();
+        assert!(error.contains("GitHub Releases"), "{error}");
+        entry.download_url =
+            "https://github.com/GmosNM/Nova---Editor/releases/download/extensions-v1/acme.demo-1.0.0.novaext"
+                .into();
+        entry.sha256 = None;
+        let error = download_and_extract(&entry, root.path()).unwrap_err();
+        assert!(error.contains("SHA256"), "{error}");
+    }
+
+    #[test]
+    fn extract_package_preserves_root_files_and_node_modules() {
         let directory = TempDir::new("extract-ok");
         let zip = build_zip(&[
-            ("[Content_Types].xml", b"<Types/>", false, 0),
-            ("extension/package.json", br#"{"name":"demo"}"#, false, 0),
-            ("extension/themes/dark.json", b"{\"colors\":{}}", true, 0),
-            ("extension/node_modules/pkg/index.js", b"module.exports = 1;", false, 0),
+            ("extension.json", br#"{"name":"demo"}"#, false, 0),
+            ("themes/dark.json", b"{\"colors\":{}}", true, 0),
+            ("node_modules/pkg/index.js", b"module.exports = 1;", false, 0),
+            (".git/config", b"ignored", false, 0),
+            ("target/debug/out", b"ignored", false, 0),
         ]);
         let mut cursor = Cursor::new(zip);
-        extract_vsix(&mut cursor, directory.path(), &ZipLimits::default()).unwrap();
+        extract_package(&mut cursor, directory.path(), &ZipLimits::default()).unwrap();
         assert_eq!(
-            fs::read_to_string(directory.path().join("package.json")).unwrap(),
+            fs::read_to_string(directory.path().join("extension.json")).unwrap(),
             r#"{"name":"demo"}"#
         );
         assert_eq!(
             fs::read_to_string(directory.path().join("themes/dark.json")).unwrap(),
             "{\"colors\":{}}"
         );
-        assert!(!directory.path().join("node_modules").exists());
-        assert!(!directory.path().join("[Content_Types].xml").exists());
-        assert!(!directory.path().join("extension").exists());
+        assert_eq!(
+            fs::read_to_string(directory.path().join("node_modules/pkg/index.js")).unwrap(),
+            "module.exports = 1;"
+        );
+        assert!(!directory.path().join(".git").exists());
+        assert!(!directory.path().join("target").exists());
     }
 
     #[test]
-    fn extract_vsix_rejects_traversal_and_symlinks() {
+    fn extract_package_rejects_traversal_and_symlinks() {
         let directory = TempDir::new("extract-unsafe");
         let traversal = build_zip(&[
-            ("extension/package.json", b"{}", false, 0),
-            ("extension/../evil.txt", b"evil", false, 0),
+            ("extension.json", b"{}", false, 0),
+            ("../evil.txt", b"evil", false, 0),
         ]);
         let mut cursor = Cursor::new(traversal);
-        let error = extract_vsix(&mut cursor, directory.path(), &ZipLimits::default()).unwrap_err();
+        let error = extract_package(&mut cursor, directory.path(), &ZipLimits::default()).unwrap_err();
         assert!(error.contains("unsafe archive entry path"), "{error}");
         assert!(!directory.path().join("evil.txt").exists());
         assert!(!directory.path().parent().unwrap().join("evil.txt").exists());
 
         let symlink_dir = TempDir::new("extract-symlink");
-        let symlink = build_zip(&[(
-            "extension/link",
-            b"target",
-            false,
-            (0o120777u32) << 16,
-        )]);
+        let symlink = build_zip(&[("link", b"target", false, (0o120777u32) << 16)]);
         let mut cursor = Cursor::new(symlink);
-        let error = extract_vsix(&mut cursor, symlink_dir.path(), &ZipLimits::default()).unwrap_err();
+        let error = extract_package(&mut cursor, symlink_dir.path(), &ZipLimits::default()).unwrap_err();
         assert!(error.contains("symbolic link"), "{error}");
     }
 
     #[test]
-    fn extract_vsix_enforces_file_and_archive_limits() {
+    fn extract_package_enforces_file_and_archive_limits() {
         let directory = TempDir::new("extract-limit");
         let zip = build_zip(&[
-            ("extension/package.json", b"{}", false, 0),
-            ("extension/big.txt", b"0123456789", false, 0),
+            ("extension.json", b"{}", false, 0),
+            ("big.txt", b"0123456789", false, 0),
         ]);
         let limits = ZipLimits {
             max_file_bytes: 4,
             ..ZipLimits::default()
         };
         let mut cursor = Cursor::new(zip);
-        let error = extract_vsix(&mut cursor, directory.path(), &limits).unwrap_err();
+        let error = extract_package(&mut cursor, directory.path(), &limits).unwrap_err();
         assert!(error.contains("per-file size limit"), "{error}");
 
         let limit_dir = TempDir::new("extract-count-limit");
-        let zip = build_zip(&[
-            ("extension/a.txt", b"a", false, 0),
-            ("extension/b.txt", b"b", false, 0),
-        ]);
+        let zip = build_zip(&[("a.txt", b"a", false, 0), ("b.txt", b"b", false, 0)]);
         let limits = ZipLimits {
             max_files: 1,
             ..ZipLimits::default()
         };
         let mut cursor = Cursor::new(zip);
-        let error = extract_vsix(&mut cursor, limit_dir.path(), &limits).unwrap_err();
+        let error = extract_package(&mut cursor, limit_dir.path(), &limits).unwrap_err();
         assert!(error.contains("more than 1 files"), "{error}");
     }
 
     #[test]
-    fn extracted_vsix_reviews_and_installs_as_declarative_package() {
+    fn extracted_novaext_reviews_and_installs_as_native_package() {
         let root = TempDir::new("remote-install");
         let manifest = r#"{
             "name": "remote-demo",
             "publisher": "acme",
             "displayName": "Remote Demo",
-            "description": "Downloaded from the marketplace",
+            "description": "Downloaded from the Nova catalog",
             "version": "1.2.3",
+            "apiVersion": 2,
             "main": "./out/extension.js",
+            "capabilities": ["workspaceRead", "ui"],
             "activationEvents": ["onCommand:acme.hello"],
             "contributes": {
                 "commands": [{ "command": "acme.hello", "title": "Hello" }]
             }
         }"#;
         let zip = build_zip(&[
-            ("extension/package.json", manifest.as_bytes(), true, 0),
-            ("extension/out/extension.js", b"throw new Error('must not run');", false, 0),
+            ("extension.json", manifest.as_bytes(), true, 0),
+            ("out/extension.js", b"throw new Error('must not run');", false, 0),
         ]);
         let staging = root.path().join("staging");
         fs::create_dir_all(&staging).unwrap();
         let mut cursor = Cursor::new(zip);
-        extract_vsix(&mut cursor, &staging, &ZipLimits::default()).unwrap();
+        extract_package(&mut cursor, &staging, &ZipLimits::default()).unwrap();
         let mut registry =
             crate::extensions::registry::ExtensionRegistry::new(root.path().join("extensions"));
         registry.load();
         let review = registry.review_package(&staging).unwrap();
         assert_eq!(review.manifest.id(), "acme.remote-demo");
-        assert!(review.warnings.iter().any(|warning| warning.contains("JavaScript")));
-        assert!(review.manifest.main.is_none());
+        assert_eq!(review.manifest.main.as_deref(), Some("./out/extension.js"));
+        assert!(review.manifest.has_capability(crate::extensions::manifest::Capability::WorkspaceRead));
+        assert!(review.manifest.has_capability(crate::extensions::manifest::Capability::Ui));
         assert!(
             review
                 .manifest

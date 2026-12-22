@@ -4084,7 +4084,7 @@ impl EditorApp {
         add_text_edit_context_menu(&response, ui.ctx(), &self.settings_draft.custom_icons);
         ui.label(
             RichText::new(
-                "Patterns match exact names, extensions, or globs. Badges are drawn as 1-3 character labels; extension icon themes are merged after custom mappings. VS Code icon themes with SVG, PNG, or font icons are rendered from the extension package. Built-in icons cover source code, web, data/config, lockfiles, Docker/Makefiles, docs, images, media, archives, fonts, binaries and shell scripts.",
+                "Patterns match exact names, extensions, or globs. Badges are drawn as 1-3 character labels; extension icon themes are merged after custom mappings. Extension icon themes with SVG, PNG, or font icons are rendered from the extension package. Built-in icons cover source code, web, data/config, lockfiles, Docker/Makefiles, docs, images, media, archives, fonts, binaries and shell scripts.",
             )
             .small()
             .color(self.palette.muted),
@@ -4400,9 +4400,10 @@ impl EditorApp {
         self.format_on_save_pending = None;
         let sent = if format {
             let tab_size = self.active_tab_size().clamp(1, 16) as u32;
-            self.lsp.request_format_with_tab_size(tab_size)
+            self.request_format_with_providers(tab_size)
         } else {
-            self.lsp.request_quick_fix(self.lsp_cursor_position())
+            self.request_code_actions_with_providers(self.lsp_cursor_position(), None)
+                || self.lsp.request_quick_fix(self.lsp_cursor_position())
         };
         if sent {
             self.status = if format {
@@ -4428,11 +4429,11 @@ impl EditorApp {
     pub(super) fn request_organize_imports(&mut self) {
         self.action_snapshot = Some(self.document_snapshot());
         self.format_on_save_pending = None;
-        if self.lsp.request_organize_imports() {
+        if self.request_organize_imports_with_providers() || self.lsp.request_organize_imports() {
             self.status = "Organizing imports...".to_owned();
         } else {
             self.action_snapshot = None;
-            self.status = "Organize imports requires an active language server".to_owned();
+            self.status = "Organize imports requires an active language server or provider".to_owned();
         }
     }
 
