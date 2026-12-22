@@ -11,7 +11,6 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::syntax::language_for_path;
 
 mod client;
 mod config;
@@ -20,18 +19,8 @@ mod python;
 mod server;
 mod uri;
 
-pub fn install_command_for_language(language: &str) -> Option<&'static str> {
-    install_command(language)
-}
-
-pub fn server_installed_program(language: &str) -> Option<PathBuf> {
-    let (_, candidates, _) = server_spec(language)?;
-    find_server(candidates).map(|(path, _, _)| path)
-}
-
-pub fn server_setup_hint(language: &str) -> Option<(&'static str, Option<&'static str>)> {
-    let (_, _, hint) = server_spec(language)?;
-    Some((hint, install_command(language)))
+pub fn find_program(command: &str) -> Option<PathBuf> {
+    server::find_executable(command)
 }
 
 pub fn server_capability_labels(capabilities: &ServerCapabilities) -> Vec<&'static str> {
@@ -116,20 +105,6 @@ impl LspStatus {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct LanguageServerGuide {
-    pub server: &'static str,
-    pub install_command: Option<&'static str>,
-}
-
-pub fn language_server_guide(language: &str) -> Option<LanguageServerGuide> {
-    let (_, _, server) = server_spec(language)?;
-    Some(LanguageServerGuide {
-        server,
-        install_command: server::install_command(language),
-    })
-}
-
 enum PendingRequest {
     Completion(u64, String, i32),
     Hover(u64),
@@ -196,10 +171,12 @@ pub struct WorkspaceDiagnosticEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionLspServer {
     pub language: String,
+    pub language_id: String,
     pub program: String,
     pub args: Vec<String>,
     pub name: String,
     pub install_hint: String,
+    pub install_command: String,
     pub file_extensions: Vec<String>,
 }
 

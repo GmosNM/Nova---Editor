@@ -1,0 +1,515 @@
+{
+  "name": "systems",
+  "publisher": "nova",
+  "displayName": "Systems & JVM Languages",
+  "description": "Language support for C, C++, C#, Java, Go, Dart, Kotlin, and Swift with grammars, editing metadata, and extension-contributed language servers.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Language Server"
+  ],
+  "activationEvents": [],
+  "capabilities": [
+    "process"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "c",
+        "label": "C",
+        "extensions": [
+          ".c",
+          ".h"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "clang-format"
+      },
+      {
+        "id": "cpp",
+        "label": "C++",
+        "extensions": [
+          ".cpp",
+          ".cc",
+          ".cxx",
+          ".c++",
+          ".hpp",
+          ".hh",
+          ".hxx"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "clang-format"
+      },
+      {
+        "id": "csharp",
+        "label": "C#",
+        "extensions": [
+          ".cs"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "dotnet format"
+      },
+      {
+        "id": "java",
+        "label": "Java",
+        "extensions": [
+          ".java"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "google-java-format"
+      },
+      {
+        "id": "go",
+        "label": "Go",
+        "extensions": [
+          ".go"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": true,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "gofmt"
+      },
+      {
+        "id": "dart",
+        "label": "Dart",
+        "extensions": [
+          ".dart"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 2,
+        "indentSize": 2,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "dart format"
+      },
+      {
+        "id": "kotlin",
+        "label": "Kotlin",
+        "extensions": [
+          ".kt",
+          ".kts"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "ktfmt"
+      },
+      {
+        "id": "swift",
+        "label": "Swift",
+        "extensions": [
+          ".swift"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "swift-format"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "c",
+        "scopeName": "source.c",
+        "path": "grammars/c.json"
+      },
+      {
+        "language": "cpp",
+        "scopeName": "source.cpp",
+        "path": "grammars/cpp.json"
+      },
+      {
+        "language": "csharp",
+        "scopeName": "source.csharp",
+        "path": "grammars/csharp.json"
+      },
+      {
+        "language": "java",
+        "scopeName": "source.java",
+        "path": "grammars/java.json"
+      },
+      {
+        "language": "go",
+        "scopeName": "source.go",
+        "path": "grammars/go.json"
+      },
+      {
+        "language": "dart",
+        "scopeName": "source.dart",
+        "path": "grammars/dart.json"
+      },
+      {
+        "language": "kotlin",
+        "scopeName": "source.kotlin",
+        "path": "grammars/kotlin.json"
+      },
+      {
+        "language": "swift",
+        "scopeName": "source.swift",
+        "path": "grammars/swift.json"
+      }
+    ],
+    "lsp": [
+      {
+        "language": "c",
+        "name": "clangd",
+        "command": "clangd.exe",
+        "args": [],
+        "languageId": "c",
+        "fileExtensions": [
+          ".c",
+          ".h"
+        ],
+        "installHint": "clangd",
+        "installCommand": "winget install LLVM.LLVM"
+      },
+      {
+        "language": "cpp",
+        "name": "clangd",
+        "command": "clangd.exe",
+        "args": [],
+        "languageId": "cpp",
+        "fileExtensions": [
+          ".cpp",
+          ".cc",
+          ".cxx",
+          ".c++",
+          ".hpp",
+          ".hh",
+          ".hxx",
+          ".h"
+        ],
+        "installHint": "clangd",
+        "installCommand": "winget install LLVM.LLVM"
+      },
+      {
+        "language": "csharp",
+        "name": "csharp-ls",
+        "command": "csharp-ls.exe",
+        "args": [],
+        "languageId": "csharp",
+        "fileExtensions": [
+          ".cs"
+        ],
+        "installHint": "csharp-ls or OmniSharp",
+        "installCommand": "dotnet tool install --global csharp-ls"
+      },
+      {
+        "language": "java",
+        "name": "jdtls",
+        "command": "jdtls.cmd",
+        "args": [],
+        "languageId": "java",
+        "fileExtensions": [
+          ".java"
+        ],
+        "installHint": "Eclipse JDT Language Server (jdtls)",
+        "installCommand": ""
+      },
+      {
+        "language": "go",
+        "name": "gopls",
+        "command": "gopls.exe",
+        "args": [
+          "serve"
+        ],
+        "languageId": "go",
+        "fileExtensions": [
+          ".go"
+        ],
+        "installHint": "gopls",
+        "installCommand": "go install golang.org/x/tools/gopls@latest"
+      },
+      {
+        "language": "dart",
+        "name": "dart-analyzer",
+        "command": "dart.exe",
+        "args": [
+          "language-server",
+          "--protocol=lsp"
+        ],
+        "languageId": "dart",
+        "fileExtensions": [
+          ".dart"
+        ],
+        "installHint": "Dart SDK",
+        "installCommand": ""
+      },
+      {
+        "language": "kotlin",
+        "name": "kotlin-language-server",
+        "command": "kotlin-language-server.bat",
+        "args": [],
+        "languageId": "kotlin",
+        "fileExtensions": [
+          ".kt",
+          ".kts"
+        ],
+        "installHint": "kotlin-language-server",
+        "installCommand": ""
+      },
+      {
+        "language": "swift",
+        "name": "sourcekit-lsp",
+        "command": "sourcekit-lsp.exe",
+        "args": [],
+        "languageId": "swift",
+        "fileExtensions": [
+          ".swift"
+        ],
+        "installHint": "SourceKit-LSP",
+        "installCommand": ""
+      }
+    ]
+  },
+  "icon": "assets/icon.svg",
+  "screenshots": [
+    "assets/screenshot.svg"
+  ]
+}

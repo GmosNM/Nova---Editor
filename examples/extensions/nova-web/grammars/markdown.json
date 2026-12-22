@@ -1,0 +1,39 @@
+{
+  "scopeName": "text.html.markdown",
+  "patterns": [
+    {
+      "match": "^#{1,6}\\s.*$",
+      "name": "markup.heading"
+    },
+    {
+      "match": "^>\\s?.*$",
+      "name": "markup.quote"
+    },
+    {
+      "begin": "```",
+      "end": "```",
+      "name": "markup.code.fenced"
+    },
+    {
+      "begin": "`",
+      "end": "`",
+      "name": "markup.code.inline"
+    },
+    {
+      "match": "\\*\\*[^*\\n]+\\*\\*",
+      "name": "markup.bold"
+    },
+    {
+      "match": "!\\[[^\\]]*\\]\\([^)]*\\)",
+      "name": "markup.image"
+    },
+    {
+      "match": "\\[[^\\]]+\\]\\([^)]*\\)",
+      "name": "markup.link"
+    },
+    {
+      "match": "^\\s*(?:[-*+]|\\d+[.)])\\s+",
+      "name": "punctuation.list"
+    }
+  ]
+}

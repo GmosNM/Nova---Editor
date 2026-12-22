@@ -15,4 +15,4 @@ First-party Rust workflow extension for Nova, built on Nova's Node.js extension 
 
 - Rust toolchain (`cargo`) on `PATH` or configured through `nova.rust.cargoPath`.
 - Node.js for the JavaScript extension host and a trusted workspace.
-- Nova's built-in Rust language support and tree-sitter parsing remain available independently of this extension.
+- This package also contributes the Rust language profile, TextMate grammar, and `rust-analyzer` LSP declaration; disabling or uninstalling it removes Rust language support from Nova.

@@ -1,0 +1,52 @@
+{
+  "scopeName": "source.dart",
+  "patterns": [
+    {
+      "match": "//.*$",
+      "name": "comment.line"
+    },
+    {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block"
+    },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double"
+    },
+    {
+      "begin": "'",
+      "end": "'",
+      "name": "string.quoted.single"
+    },
+    {
+      "match": "\\b(?:0x[0-9A-Fa-f]+|0b[01]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "name": "constant.numeric"
+    },
+    {
+      "match": "\\b(true|false|null)\\b",
+      "name": "constant.language"
+    },
+    {
+      "match": "\\b(abstract|as|assert|async|await|base|break|case|catch|class|const|continue|covariant|default|deferred|do|dynamic|else|enum|export|extends|extension|external|factory|false|final|finally|for|Function|get|hide|if|implements|import|in|interface|is|late|library|mixin|new|null|on|operator|part|required|rethrow|return|sealed|set|show|static|super|switch|sync|this|throw|true|try|typedef|var|void|when|while|with|yield)\\b",
+      "name": "keyword.control"
+    },
+    {
+      "match": "\\b(bool|double|int|num|String|List|Map|Set|Future|Stream|Iterable|Object)\\b",
+      "name": "support.type"
+    },
+    {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function"
+        }
+      }
+    },
+    {
+      "match": "@[A-Za-z_][A-Za-z0-9_.]*",
+      "name": "attribute"
+    }
+  ]
+}

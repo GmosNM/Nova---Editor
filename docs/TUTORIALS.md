@@ -36,9 +36,13 @@ trust prompt has been approved.
 
 ## 3. Get language intelligence for your language
 
-1. Install the language server (for example `rust-analyzer` for Rust,
-   `pyright`/`pylsp` for Python, `typescript-language-server` for
-   TypeScript, `gopls` for Go, or `jdtls` for Java) and make sure it is on
+1. Enable the extension that declares support for your language (the bundled
+   `nova-rust`, `nova-python`, `nova-web`, `nova-systems`, and
+   `nova-scripting` packages cover the built-in language profiles and LSP
+   declarations) or install a language extension from the Marketplace, then
+   install the server executable it declares (for example `rust-analyzer` for
+   Rust, `pyright-langserver`/`pylsp` for Python, `typescript-language-server`
+   for TypeScript, `gopls` for Go, or `jdtls` for Java) and make sure it is on
    `PATH`.
 2. Open a file inside the workspace. Click the **LSP status** at the bottom
    left to see server state, errors, and setup hints.

@@ -1801,7 +1801,7 @@ impl EditorApp {
                             &self.palette,
                         )
                         .on_hover_text(format!(
-                            "Tree-sitter statistics\nParsed documents: {}\nCache hits: {}\nLarge documents skipped: {}\nLast parse: {:.1} ms",
+                            "Syntax highlighting statistics\nParsed documents: {}\nCache hits: {}\nLarge documents skipped: {}\nLast parse: {:.1} ms",
                             self.syntax_stats.parsed_documents,
                             self.syntax_stats.cache_hits,
                             self.syntax_stats.skipped_large_documents,

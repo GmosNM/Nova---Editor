@@ -1048,12 +1048,11 @@ impl EditorApp {
         let server_name = self.lsp.server_name_label();
         let server_program = self.lsp.server_program_label();
         let active_file = self.file.as_ref().map(|path| path.display().to_string());
-        let language = self
-            .file
-            .as_ref()
-            .and_then(|path| syntax::language_for_path(path));
+        let language = self.editor_language_id();
         let language_name = language.as_deref().map(language_display_name);
-        let guide = language.as_deref().and_then(lsp::language_server_guide);
+        let guide = language
+            .as_deref()
+            .and_then(|language| self.extension_lsp_info_for_language(language));
         let show_diagnostics = matches!(
             state,
             LspStatus::Connected | LspStatus::Indexing | LspStatus::Warning
@@ -1205,7 +1204,7 @@ impl EditorApp {
                             );
                             let server_row = server_name
                                 .as_deref()
-                                .or_else(|| guide.map(|guide| guide.server))
+                                .or_else(|| guide.as_ref().map(|guide| guide.server.as_str()))
                                 .unwrap_or("No server configured");
                             dialog_detail_row(ui, "Server", server_row, &palette);
                             if let Some(program) = server_program.as_deref() {
@@ -1305,7 +1304,7 @@ impl EditorApp {
                                 },
                             );
                             ui.add_space(5.0);
-                            if let (Some(lang), Some(guide)) = (language_name.as_deref(), guide) {
+                            if let (Some(lang), Some(guide)) = (language_name.as_deref(), guide.as_ref()) {
                                 if connected {
                                     ui.add(
                                         egui::Label::new(
@@ -1313,7 +1312,7 @@ impl EditorApp {
                                                 "{} is connected for {} files. Diagnostics, completion, and navigation are available.",
                                                 server_name
                                                     .as_deref()
-                                                    .unwrap_or(guide.server),
+                                                    .unwrap_or(guide.server.as_str()),
                                                 lang
                                             ))
                                             .size(12.5)
@@ -1344,7 +1343,7 @@ impl EditorApp {
                                         )
                                         .wrap(),
                                     );
-                                    if let Some(command) = guide.install_command {
+                                    if let Some(command) = guide.install_command.as_deref() {
                                         ui.add_space(8.0);
                                         ui.horizontal(|ui| {
                                             dialog_caps(ui, "INSTALL COMMAND", palette.muted);
@@ -1399,7 +1398,7 @@ impl EditorApp {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(format!(
-                                            "{lang} files are open, but Nova has no built-in language server mapping for this language."
+                                            "{lang} files are open, but no enabled extension contributes a language server for this language."
                                         ))
                                         .size(12.5)
                                         .color(palette.text),
@@ -1409,7 +1408,7 @@ impl EditorApp {
                                 ui.add_space(4.0);
                                 lsp_tip(
                                     ui,
-                                    "Open Settings to review language server configuration.",
+                                    "Enable or install an extension that declares a language server for this language.",
                                     &palette,
                                 );
                             } else {

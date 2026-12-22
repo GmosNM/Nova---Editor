@@ -1,0 +1,57 @@
+{
+  "scopeName": "source.powershell",
+  "patterns": [
+    {
+      "match": "#.*$",
+      "name": "comment.line"
+    },
+    {
+      "begin": "<#",
+      "end": "#>",
+      "name": "comment.block"
+    },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double"
+    },
+    {
+      "begin": "'",
+      "end": "'",
+      "name": "string.quoted.single"
+    },
+    {
+      "match": "\\b(?:0x[0-9A-Fa-f]+|0b[01]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "name": "constant.numeric"
+    },
+    {
+      "match": "\\b($true|$false|$null)\\b",
+      "name": "constant.language"
+    },
+    {
+      "match": "\\b(begin|break|catch|class|continue|data|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|from|function|hidden|if|in|param|process|return|static|switch|throw|trap|try|until|using|var|while)\\b",
+      "name": "keyword.control"
+    },
+    {
+      "match": "\\b(Write-Host|Write-Output|Get-ChildItem|Get-Content|Set-Content|Get-Item|New-Item|Remove-Item|Invoke-Command|Invoke-WebRequest|Select-Object|Where-Object|ForEach-Object)\\b",
+      "name": "support.type"
+    },
+    {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function"
+        }
+      }
+    },
+    {
+      "match": "\\$[A-Za-z_][A-Za-z0-9_:]*",
+      "name": "variable.other"
+    },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double"
+    }
+  ]
+}

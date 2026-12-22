@@ -1,0 +1,56 @@
+{
+  "scopeName": "source.php",
+  "patterns": [
+    {
+      "match": "//.*$",
+      "name": "comment.line"
+    },
+    {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block"
+    },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double"
+    },
+    {
+      "begin": "'",
+      "end": "'",
+      "name": "string.quoted.single"
+    },
+    {
+      "match": "\\b(?:0x[0-9A-Fa-f]+|0b[01]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "name": "constant.numeric"
+    },
+    {
+      "match": "\\b(true|false|null)\\b",
+      "name": "constant.language"
+    },
+    {
+      "match": "\\b(abstract|and|array|as|break|callable|case|catch|class|clone|const|continue|declare|default|do|echo|else|elseif|empty|enddeclare|endfor|endforeach|endif|endswitch|endwhile|enum|extends|final|finally|fn|for|foreach|function|global|goto|if|implements|include|include_once|instanceof|insteadof|interface|isset|list|match|namespace|new|or|print|private|protected|public|readonly|require|require_once|return|static|switch|throw|trait|try|unset|use|var|while|xor|yield)\\b",
+      "name": "keyword.control"
+    },
+    {
+      "match": "\\b(int|float|string|bool|void|mixed|array|object|never|iterable|callable|self|parent|static)\\b",
+      "name": "support.type"
+    },
+    {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function"
+        }
+      }
+    },
+    {
+      "match": "<\\?php|\\?>",
+      "name": "keyword.control.php-tag"
+    },
+    {
+      "match": "\\$[A-Za-z_][A-Za-z0-9_]*",
+      "name": "variable.other"
+    }
+  ]
+}

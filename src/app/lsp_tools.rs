@@ -534,27 +534,67 @@ impl EditorApp {
         }
     }
 
+    pub(super) fn extension_lsp_info_for_language(
+        &self,
+        language: &str,
+    ) -> Option<ExtensionLspInfo> {
+        let mut info = ExtensionLspInfo {
+            server: String::new(),
+            install_command: None,
+            install_hint: String::new(),
+            programs: Vec::new(),
+        };
+        for manifest in self.extensions.enabled_manifests() {
+            for server in &manifest.contributes.lsp {
+                if !server.language.trim().eq_ignore_ascii_case(language.trim()) {
+                    continue;
+                }
+                let name = if server.name.trim().is_empty() {
+                    manifest.display_name()
+                } else {
+                    server.name.trim().to_owned()
+                };
+                if info.server.is_empty() {
+                    info.server = name.clone();
+                } else if !info.server.split(" or ").any(|item| item == name) {
+                    info.server.push_str(" or ");
+                    info.server.push_str(&name);
+                }
+                if info.install_hint.is_empty() && !server.install_hint.trim().is_empty() {
+                    info.install_hint = server.install_hint.trim().to_owned();
+                }
+                if info.install_command.is_none() && !server.install_command.trim().is_empty() {
+                    info.install_command = Some(server.install_command.trim().to_owned());
+                }
+                if !server.command.trim().is_empty() {
+                    info.programs.push(server.command.trim().to_owned());
+                }
+            }
+        }
+        if info.server.is_empty() {
+            return None;
+        }
+        Some(info)
+    }
+
     pub(super) fn refresh_install_plan(&mut self) {
-        let Some(language) = self
-            .file
-            .as_ref()
-            .and_then(|path| syntax::language_for_path(path))
-        else {
+        let Some(language) = self.editor_language_id() else {
             self.lsp_tools.install_plan = None;
             return;
         };
-        let Some((server, _)) = lsp::server_setup_hint(&language) else {
+        let Some(info) = self.extension_lsp_info_for_language(&language) else {
             self.lsp_tools.install_plan = None;
             return;
         };
-        let command = lsp::install_command_for_language(&language).map(str::to_owned);
+        let command = info.install_command.clone();
         #[cfg(test)]
-        let installed_program = match &self.lsp_tools.install_probe_override {
+        let probed = match &self.lsp_tools.install_probe_override {
             Some(installed) => installed.clone(),
-            None => lsp::server_installed_program(&language),
+            None => info.programs.iter().find_map(|program| lsp::find_program(program)),
         };
         #[cfg(not(test))]
-        let installed_program = lsp::server_installed_program(&language);
+        let probed = info.programs.iter().find_map(|program| lsp::find_program(program));
+        let installed_program = probed;
         let approved = self
             .base_config
             .lsp
@@ -563,7 +603,7 @@ impl EditorApp {
             .any(|item| item.eq_ignore_ascii_case(&language));
         self.lsp_tools.install_plan = Some(InstallPlan {
             language,
-            server: server.to_owned(),
+            server: info.server,
             command,
             installed_program,
             approved,
@@ -969,25 +1009,22 @@ impl EditorApp {
         let logs = self.lsp.server_logs().to_vec();
         let trace = self.lsp.trace_entries();
         let active_file = self.file.as_ref().map(|path| path.display().to_string());
-        let language = self
-            .file
-            .as_ref()
-            .and_then(|path| syntax::language_for_path(path));
+        let language = self.editor_language_id();
         let language_label = language
             .as_deref()
             .map(dialogs::language_display_name)
             .unwrap_or_else(|| "Not detected".to_owned());
-        let profile = crate::language::profile_for_path(self.file.as_deref());
+        let profile = self.language_profile_for_path(self.file.as_deref());
         let profile_line = format!(
             "{} · formatter {} · {} · {} profiles available",
             profile.label,
-            profile.formatter.unwrap_or("none"),
+            profile.formatter.as_deref().unwrap_or("none"),
             if profile.prefer_tabs {
                 "tabs"
             } else {
                 "spaces"
             },
-            crate::language::ALL_PROFILES.len()
+            self.language_profile_count()
         );
         self.refresh_install_plan();
         let plan = self.lsp_tools.install_plan.as_ref().map(|plan| {
@@ -1194,7 +1231,7 @@ impl EditorApp {
                                 ui.label(message);
                             }
                         } else {
-                            ui.label("No built-in server mapping for the active language.");
+                            ui.label("No extension-contributed language server for the active language.");
                         }
                         ui.separator();
                         ui.horizontal(|ui| {

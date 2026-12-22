@@ -1,0 +1,64 @@
+{
+  "scopeName": "source.rust",
+  "patterns": [
+    {
+      "match": "//.*$",
+      "name": "comment.line"
+    },
+    {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block"
+    },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double"
+    },
+    {
+      "begin": "'",
+      "end": "'",
+      "name": "string.quoted.single"
+    },
+    {
+      "match": "\\b(?:0x[0-9A-Fa-f]+|0b[01]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "name": "constant.numeric"
+    },
+    {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language"
+    },
+    {
+      "match": "\\b(fn|let|mut|pub|use|mod|impl|trait|struct|enum|match|if|else|for|while|loop|return|break|continue|async|await|move|ref|where|const|static|unsafe|extern|crate|super|self|Self|as|in|dyn|type|macro_rules)\\b",
+      "name": "keyword.control"
+    },
+    {
+      "match": "\\b(i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|usize|isize|f32|f64|bool|char|str|String|Vec|Option|Result|Box|Rc|Arc|HashMap|HashSet)\\b",
+      "name": "support.type"
+    },
+    {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function"
+        }
+      }
+    },
+    {
+      "match": "#!?\\[[^\\]]*\\]",
+      "name": "attribute"
+    },
+    {
+      "match": "'[A-Za-z_][A-Za-z0-9_]*",
+      "name": "constant.character"
+    },
+    {
+      "match": "::",
+      "name": "punctuation"
+    },
+    {
+      "match": "=>|->",
+      "name": "operator"
+    }
+  ]
+}

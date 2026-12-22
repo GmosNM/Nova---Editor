@@ -117,12 +117,15 @@ command palette, and `Esc` to dismiss overlays or clear extra cursors.
   family fallbacks, ligatures, line height, per-language font sizes, and
   reduced-motion controls.
 - Markdown preview is provided by the bundled `nova.markdown-preview`
-  extension through Nova's JavaScript host and webview panels (`Markdown:
-  Open Preview`, `Markdown: Open Preview to the Side`, `Markdown: Toggle
-  Preview` with `Ctrl+Shift+V`, and `Markdown: Refresh Preview`). It renders a
-  safe HTML subset with headings, lists (including task lists), tables, fenced
-  and indented code, blockquotes, links, images, and autolinks; footnotes,
-  reference-style links, scripts, and remote resources are not supported.
+  extension through Nova's JavaScript host and interactive webview panels
+  (`Markdown: Open Preview`, `Markdown: Open Preview to the Side`, `Markdown:
+  Toggle Preview` with `Ctrl+Shift+V`, and `Markdown: Refresh Preview`). It
+  renders Preview/Outline/Source tabs with a safe HTML subset: headings with
+  an outline filter and jump-to-heading navigation, lists (including task-list
+  checkboxes that edit the source), aligned tables, fenced and indented code
+  with language labels, blockquotes, links, images, and autolinks, plus
+  document stats and Refresh. Footnotes, reference-style links, scripts, and
+  remote resources are not supported.
 - Encodings: UTF-8, UTF-8 with BOM, UTF-16 LE/BE, and Latin-1 fallback with
   explicit decoding/re-encoding and status indication.
 - Large files: files above the large-file threshold (default 64 MB, Settings)
@@ -175,20 +178,28 @@ The trust boundary is documented in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ## Language intelligence (LSP)
 
-Nova runs external language servers and shows status in the lower-left **LSP**
-control. Install the server you need and ensure it is on `PATH`, then open a
-folder/file and check the LSP status panel for setup guidance and status.
-Features include completion, hover, signature help, diagnostics, formatting,
-code actions/quick fixes, rename preview, references, definitions, and
-document/workspace symbols. Semantic tokens, code lenses, folding ranges, and
-document links from the server render in the editor (toggle them under
-**Settings > Language servers > Document features**; use **Language: Open
-document link at cursor** or Ctrl+Click and **Language: Run code lens at
-cursor**). Concurrent extension-configured servers per language are merged
-with capability union, merged diagnostics, and preferred-server routing.
-Diagnostics also appear as clickable `path:line:column` links in the terminal;
-optional auto-fix proposals open AI chat with a reviewable change. LSP
-server-specific initialization options can be configured via
+Language support is extension-driven: enabled extensions declare language
+profiles, editing metadata, TextMate grammars, and LSP server declarations,
+and Nova core has no built-in language parsers or LSP server map. Bundled
+first-party extensions cover Rust (`nova-rust`), Python (`nova-python`), web
+and markup/data languages (`nova-web`), systems/JVM languages (`nova-systems`),
+and scripting/data languages (`nova-scripting`); install or author extension
+packages to add languages.
+
+Nova runs external language servers declared by enabled extensions and shows
+status in the lower-left **LSP** control. Install the server executable named
+in the LSP status panel's setup guidance and ensure it is on `PATH`, then open
+a folder/file. Features include completion, hover, signature help,
+diagnostics, formatting, code actions/quick fixes, rename preview, references,
+definitions, and document/workspace symbols. Semantic tokens, code lenses,
+folding ranges, and document links from the server render in the editor
+(toggle them under **Settings > Language servers > Document features**; use
+**Language: Open document link at cursor** or Ctrl+Click and **Language: Run
+code lens at cursor**). Concurrent extension-configured servers per language
+are merged with capability union, merged diagnostics, and preferred-server
+routing. Diagnostics also appear as clickable `path:line:column` links in the
+terminal; optional auto-fix proposals open AI chat with a reviewable change.
+LSP server-specific initialization options can be configured via
 `lsp.server_settings` in settings.
 
 ## Git

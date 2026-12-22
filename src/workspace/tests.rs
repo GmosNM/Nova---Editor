@@ -128,13 +128,13 @@ fn parallel_search_preserves_order_and_unicode_columns() {
 fn listings_skip_internal_cache_and_build_directories() {
     let root = temp_dir();
     fs::create_dir_all(root.join("src")).unwrap();
-    fs::create_dir_all(root.join(".nova").join("cache").join("tree-sitter")).unwrap();
+    fs::create_dir_all(root.join(".nova").join("cache").join("syntax")).unwrap();
     fs::create_dir_all(root.join("target").join("debug")).unwrap();
     fs::write(root.join("src").join("main.rs"), "needle").unwrap();
     fs::write(
         root.join(".nova")
             .join("cache")
-            .join("tree-sitter")
+            .join("syntax")
             .join("main.json"),
         "needle",
     )

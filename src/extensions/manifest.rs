@@ -237,6 +237,14 @@ pub struct LanguageContribution {
     pub tab_size: Option<usize>,
     #[serde(alias = "indent_size")]
     pub indent_size: Option<usize>,
+    #[serde(alias = "indent_style")]
+    pub indent_style: Option<String>,
+    #[serde(alias = "prefer_tabs")]
+    pub prefer_tabs: Option<bool>,
+    #[serde(alias = "bracket_pairs")]
+    pub bracket_pairs: Option<Vec<(String, String)>>,
+    #[serde(alias = "extra_word_chars", alias = "wordChars")]
+    pub extra_word_chars: Vec<String>,
     pub formatter: Option<String>,
 }
 
@@ -253,12 +261,17 @@ pub struct GrammarContribution {
 #[serde(default, rename_all = "camelCase")]
 pub struct LspContribution {
     pub language: String,
+    pub name: String,
     pub command: String,
     pub args: Vec<String>,
+    #[serde(alias = "language_id")]
+    pub language_id: Option<String>,
     #[serde(alias = "file_extensions")]
     pub file_extensions: Vec<String>,
     #[serde(alias = "install_hint")]
     pub install_hint: String,
+    #[serde(alias = "install_command")]
+    pub install_command: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -679,13 +692,66 @@ impl ExtensionManifest {
                     language.id
                 ));
             }
+            if language
+                .indent_size
+                .is_some_and(|size| !(1..=16).contains(&size))
+            {
+                errors.push(format!(
+                    "language '{}' indent size must be between 1 and 16",
+                    language.id
+                ));
+            }
+            if let Some(style) = &language.indent_style
+                && !matches!(
+                    style.trim().to_ascii_lowercase().as_str(),
+                    "braces" | "python" | "shell" | "ruby" | "yaml" | "sql" | "markup" | "none"
+                )
+            {
+                errors.push(format!(
+                    "language '{}' indent style must be braces, python, shell, ruby, yaml, sql, markup or none",
+                    language.id
+                ));
+            }
+            if let Some(pairs) = &language.bracket_pairs {
+                let invalid = pairs.iter().any(|(open, close)| {
+                    open.chars().count() != 1
+                        || close.chars().count() != 1
+                        || open.chars().any(char::is_whitespace)
+                        || close.chars().any(char::is_whitespace)
+                });
+                if invalid {
+                    errors.push(format!(
+                        "language '{}' bracket pairs must contain single non-whitespace characters",
+                        language.id
+                    ));
+                }
+            }
+            if language.extra_word_chars.iter().any(|chars| {
+                chars.chars().count() != 1
+                    || chars.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            }) {
+                errors.push(format!(
+                    "language '{}' extra word characters must be single non-whitespace characters",
+                    language.id
+                ));
+            }
         }
         for lsp in &self.contributes.lsp {
             if lsp.language.trim().is_empty() || lsp.command.trim().is_empty() {
                 errors.push("LSP contributions need language and command".to_owned());
             }
-            if lsp.command.contains(['\n', '\r']) || lsp.args.iter().any(|arg| arg.contains('\0')) {
+            if lsp.command.contains(['\n', '\r', '\0'])
+                || lsp.args.iter().any(|arg| arg.contains('\0'))
+                || lsp.install_command.contains(['\n', '\r', '\0'])
+            {
                 errors.push("LSP command or arguments contain invalid characters".to_owned());
+            }
+            if lsp
+                .language_id
+                .as_deref()
+                .is_some_and(|id| id.chars().any(|ch| ch.is_whitespace() || ch.is_control()))
+            {
+                errors.push("LSP languageId must not contain whitespace".to_owned());
             }
         }
         if (!self.contributes.lsp.is_empty() || self.contributes.languages.iter().any(|l| l.formatter.as_deref().is_some_and(|f| !f.eq_ignore_ascii_case("lsp") && !f.eq_ignore_ascii_case("extension"))))

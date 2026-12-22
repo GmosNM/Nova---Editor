@@ -226,6 +226,103 @@
         ],
         "description": "Print an f-string debug value"
       }
+    ],
+    "languages": [
+      {
+        "id": "python",
+        "label": "Python",
+        "extensions": [
+          ".py",
+          ".pyi",
+          ".pyw"
+        ],
+        "filenames": [],
+        "lineComment": "#",
+        "blockComment": null,
+        "indentStyle": "python",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "ruff format"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "python",
+        "scopeName": "source.python",
+        "path": "grammars/python.json"
+      }
+    ],
+    "lsp": [
+      {
+        "language": "python",
+        "name": "pyright",
+        "command": "pyright-langserver.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "python",
+        "fileExtensions": [
+          ".py",
+          ".pyi",
+          ".pyw"
+        ],
+        "installHint": "pyright or python-lsp-server",
+        "installCommand": "npm install -g pyright"
+      },
+      {
+        "language": "python",
+        "name": "basedpyright",
+        "command": "basedpyright-langserver.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "python",
+        "fileExtensions": [
+          ".py",
+          ".pyi",
+          ".pyw"
+        ],
+        "installHint": "basedpyright",
+        "installCommand": "npm install -g basedpyright"
+      },
+      {
+        "language": "python",
+        "name": "pylsp",
+        "command": "pylsp.exe",
+        "args": [],
+        "languageId": "python",
+        "fileExtensions": [
+          ".py",
+          ".pyi",
+          ".pyw"
+        ],
+        "installHint": "python-lsp-server",
+        "installCommand": "pip install python-lsp-server"
+      }
     ]
   }
 }

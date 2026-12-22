@@ -1,0 +1,29 @@
+{
+  "scopeName": "text.xml",
+  "patterns": [
+    {
+      "begin": "<!--",
+      "end": "-->",
+      "name": "comment.block.xml"
+    },
+    {
+      "begin": "<!\\[CDATA\\[",
+      "end": "\\]\\]>",
+      "name": "string.unquoted.cdata"
+    },
+    {
+      "match": "</?[A-Za-z_][A-Za-z0-9_.:-]*",
+      "name": "entity.name.tag"
+    },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double"
+    },
+    {
+      "begin": "'",
+      "end": "'",
+      "name": "string.quoted.single"
+    }
+  ]
+}

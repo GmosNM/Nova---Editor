@@ -161,13 +161,18 @@ error and keeps your file intact for manual repair.
 
 ## Which languages does Nova support?
 
-Built-in syntax highlighting and editing conveniences cover many common
-languages via Tree-sitter and language metadata. Rich intelligence (completion,
-diagnostics, navigation, formatting) comes from external LSP servers you
-install, plus extension-contributed TextMate grammars and formatters. Nova
+Language support is extension-driven. Enabled extensions declare language
+profiles, editing metadata (comments, indentation, bracket pairs, word
+characters, preferred formatter), TextMate grammars for syntax highlighting
+and folding, and LSP server launch/install declarations; Nova core has no
+built-in language parsers or built-in LSP server map. Bundled first-party
+extensions cover 29 language profiles across Rust, Python, web/data/markup,
+systems, and scripting languages, and marketplace extensions can add more.
+Rich intelligence (completion, diagnostics, navigation, formatting) comes from
+the external LSP servers declared by those extensions once you install the
+server executable on `PATH`, plus extension-contributed formatters. Nova also
 detects tasks/tests/debug configurations for Cargo, npm/pnpm/yarn/bun, Python,
-Go, Maven, Gradle, .NET, CMake, and Make, with extension-contributed
-formatters available where configured.
+Go, Maven, Gradle, .NET, CMake, and Make.
 
 ## How accessible is Nova?
 

@@ -648,7 +648,7 @@ impl EditorApp {
         let (start, end) = self.selected_line_range();
         let anchor = self.selection_anchor;
         let indent_size = self.active_tab_size().clamp(1, 8);
-        let profile = language::profile_for_path(self.file.as_deref());
+        let profile = self.language_profile_for_path(self.file.as_deref());
         let indent = profile.indent_unit(indent_size);
         let indent_width = indent.chars().count();
         let current_delta = if dedent {
@@ -764,7 +764,7 @@ impl EditorApp {
             && self.selection_range().is_none()
         {
             let ch = text.chars().next().unwrap();
-            let profile = language::profile_for_path(self.file.as_deref());
+            let profile = self.language_profile_for_path(self.file.as_deref());
             let closing = profile.closing_for(ch);
             if let Some(closing) = closing {
                 self.record_undo();
@@ -807,7 +807,7 @@ impl EditorApp {
             .take_while(|ch| *ch == ' ' || *ch == '\t')
             .collect();
         let index = self.byte_index(self.row, self.col);
-        let profile = language::profile_for_path(self.file.as_deref());
+        let profile = self.language_profile_for_path(self.file.as_deref());
         let (opens_block, closes_block) =
             profile.newline_indent(&self.lines[self.row][..index], &self.lines[self.row][index..]);
         let mut indent = base_indent.clone();
@@ -1092,7 +1092,7 @@ impl EditorApp {
     }
 
     pub(super) fn move_word(&mut self, forward: bool) {
-        let profile = language::profile_for_path(self.file.as_deref());
+        let profile = self.language_profile_for_path(self.file.as_deref());
         let chars: Vec<char> = self.lines[self.row].chars().collect();
         if forward {
             let mut index = self.col;

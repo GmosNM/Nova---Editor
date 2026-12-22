@@ -1342,7 +1342,7 @@ impl EditorApp {
             .file_name()
             .map(|name| name.to_string_lossy().to_owned())
             .unwrap_or_else(|| "Untitled".into());
-        let language = language::profile_for_path(Some(path)).label.to_owned();
+        let language = self.language_profile_for_path(Some(path)).label;
         let prefix = self.lines[..self.row].join("\n");
         let current_line = &self.lines[self.row];
         let split = self.byte_index(self.row, self.col);

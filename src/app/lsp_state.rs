@@ -65,6 +65,13 @@ impl Default for HierarchyState {
     }
 }
 
+pub(super) struct ExtensionLspInfo {
+    pub server: String,
+    pub install_command: Option<String>,
+    pub install_hint: String,
+    pub programs: Vec<String>,
+}
+
 pub(super) struct InstallPlan {
     pub language: String,
     pub server: String,

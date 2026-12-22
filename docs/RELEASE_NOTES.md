@@ -19,6 +19,18 @@ recorded as complete.
   Pages and GitHub Releases.
 - First-party Rust Tools, Python Tools, Markdown Preview, and Nova Samples
   packages were migrated to the native API and publishable catalog assets.
+- Language support is now fully extension-driven: Nova's built-in language
+  profiles, built-in parser integration, and built-in LSP server maps were
+  removed. Bundled `nova-rust`, `nova-python`, `nova-web`, `nova-systems`, and
+  `nova-scripting` packages contribute language metadata, TextMate grammars,
+  and LSP launch/install declarations through the native API.
+- Webviews gained an interactive HTML contract (`data-nova-message`, tabs and
+  panels, named inputs/checkboxes, toolbars, jump-to-tab/scroll actions, and
+  disabled states) with host-to-extension `webview/receiveMessage` and
+  `webviewView/receiveMessage` delivery through `@nova/api` event emitters.
+- Markdown Preview was refined with Preview/Outline/Source tabs, heading
+  filtering and outline navigation, task-list checkboxes that edit the source,
+  aligned tables, fenced-code language labels, refresh, and document stats.
 
 ## 1.0.0-rc.7 (unsigned prerelease)
 
@@ -216,9 +228,11 @@ and final sign-off.
   (restricted by default), layered workspace settings, workspace switcher
   tabs, pinning, templates, and health checks.
 - Fast editing with tabs/groups/splits, multi-cursor, undo/redo history,
-  snippets, line/case/whitespace tools, Tree-sitter highlighting, Markdown
-  preview, large-file mode, atomic saves, external-change detection, local
-  history/backups, encoding/line-ending handling, and crash recovery.
+  snippets, line/case/whitespace tools, syntax highlighting and Markdown preview
+  (since moved to extension-contributed TextMate grammars and the bundled
+  Markdown Preview extension), large-file mode, atomic saves, external-change
+  detection, local history/backups, encoding/line-ending handling, and crash
+  recovery.
 - Language intelligence through external LSP servers, including concurrent
   multi-server support per language: completion, hover, signature help,
   diagnostics, code actions/quick fixes, rename preview, references,

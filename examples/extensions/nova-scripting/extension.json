@@ -1,0 +1,624 @@
+{
+  "name": "scripting",
+  "publisher": "nova",
+  "displayName": "Scripting & Data Languages",
+  "description": "Language support for Shell, PowerShell, Ruby, PHP, SQL, YAML, TOML, Lua, Haskell, LaTeX, and INI with grammars, editing metadata, and extension-contributed language servers.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Language Server"
+  ],
+  "activationEvents": [],
+  "capabilities": [
+    "process"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "bash",
+        "label": "Shell (bash)",
+        "extensions": [
+          ".sh",
+          ".bash",
+          ".zsh",
+          ".fish"
+        ],
+        "filenames": [],
+        "lineComment": "#",
+        "blockComment": null,
+        "indentStyle": "shell",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [
+          "-"
+        ],
+        "formatter": "shfmt"
+      },
+      {
+        "id": "powershell",
+        "label": "PowerShell",
+        "extensions": [
+          ".ps1",
+          ".psm1",
+          ".psd1"
+        ],
+        "filenames": [],
+        "lineComment": "#",
+        "blockComment": {
+          "start": "<#",
+          "end": "#>"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [
+          "-",
+          "$"
+        ],
+        "formatter": "Invoke-Formatter"
+      },
+      {
+        "id": "ruby",
+        "label": "Ruby",
+        "extensions": [
+          ".rb",
+          ".rake",
+          ".gemspec"
+        ],
+        "filenames": [],
+        "lineComment": "#",
+        "blockComment": null,
+        "indentStyle": "ruby",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "rubocop -A"
+      },
+      {
+        "id": "php",
+        "label": "PHP",
+        "extensions": [
+          ".php",
+          ".phtml"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "php-cs-fixer"
+      },
+      {
+        "id": "sql",
+        "label": "SQL",
+        "extensions": [
+          ".sql"
+        ],
+        "filenames": [],
+        "lineComment": "--",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "sql",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "sqlfmt"
+      },
+      {
+        "id": "yaml",
+        "label": "YAML",
+        "extensions": [
+          ".yaml",
+          ".yml"
+        ],
+        "filenames": [],
+        "lineComment": "#",
+        "blockComment": null,
+        "indentStyle": "yaml",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "prettier"
+      },
+      {
+        "id": "toml",
+        "label": "TOML",
+        "extensions": [
+          ".toml"
+        ],
+        "filenames": [
+          "Cargo.toml",
+          "pyproject.toml"
+        ],
+        "lineComment": "#",
+        "blockComment": null,
+        "indentStyle": "none",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "{",
+            "}"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "\"",
+            "\""
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "taplo"
+      },
+      {
+        "id": "lua",
+        "label": "Lua",
+        "extensions": [
+          ".lua"
+        ],
+        "filenames": [],
+        "lineComment": "--",
+        "blockComment": {
+          "start": "--[[",
+          "end": "]]"
+        },
+        "indentStyle": "ruby",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "stylua"
+      },
+      {
+        "id": "haskell",
+        "label": "Haskell",
+        "extensions": [
+          ".hs",
+          ".lhs"
+        ],
+        "filenames": [],
+        "lineComment": "--",
+        "blockComment": {
+          "start": "{-",
+          "end": "-}"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "ormolu"
+      },
+      {
+        "id": "latex",
+        "label": "LaTeX",
+        "extensions": [
+          ".tex",
+          ".latex",
+          ".sty",
+          ".cls"
+        ],
+        "filenames": [],
+        "lineComment": "%",
+        "blockComment": null,
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "{",
+            "}"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "(",
+            ")"
+          ],
+          [
+            "$",
+            "$"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "latexindent"
+      },
+      {
+        "id": "ini",
+        "label": "INI",
+        "extensions": [
+          ".ini",
+          ".cfg",
+          ".conf",
+          ".properties"
+        ],
+        "filenames": [],
+        "lineComment": ";",
+        "blockComment": null,
+        "indentStyle": "none",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": null
+      }
+    ],
+    "grammars": [
+      {
+        "language": "bash",
+        "scopeName": "source.bash",
+        "path": "grammars/bash.json"
+      },
+      {
+        "language": "powershell",
+        "scopeName": "source.powershell",
+        "path": "grammars/powershell.json"
+      },
+      {
+        "language": "ruby",
+        "scopeName": "source.ruby",
+        "path": "grammars/ruby.json"
+      },
+      {
+        "language": "php",
+        "scopeName": "source.php",
+        "path": "grammars/php.json"
+      },
+      {
+        "language": "sql",
+        "scopeName": "source.sql",
+        "path": "grammars/sql.json"
+      },
+      {
+        "language": "yaml",
+        "scopeName": "source.yaml",
+        "path": "grammars/yaml.json"
+      },
+      {
+        "language": "toml",
+        "scopeName": "source.toml",
+        "path": "grammars/toml.json"
+      },
+      {
+        "language": "lua",
+        "scopeName": "source.lua",
+        "path": "grammars/lua.json"
+      },
+      {
+        "language": "haskell",
+        "scopeName": "source.haskell",
+        "path": "grammars/haskell.json"
+      },
+      {
+        "language": "latex",
+        "scopeName": "source.latex",
+        "path": "grammars/latex.json"
+      },
+      {
+        "language": "ini",
+        "scopeName": "source.ini",
+        "path": "grammars/ini.json"
+      }
+    ],
+    "lsp": [
+      {
+        "language": "bash",
+        "name": "bash-language-server",
+        "command": "bash-language-server.cmd",
+        "args": [
+          "start"
+        ],
+        "languageId": "shellscript",
+        "fileExtensions": [
+          ".sh",
+          ".bash",
+          ".zsh"
+        ],
+        "installHint": "bash-language-server",
+        "installCommand": "npm install -g bash-language-server"
+      },
+      {
+        "language": "powershell",
+        "name": "pwsh-lsp",
+        "command": "pwsh-lsp.exe",
+        "args": [],
+        "languageId": "powershell",
+        "fileExtensions": [
+          ".ps1",
+          ".psm1",
+          ".psd1"
+        ],
+        "installHint": "pwsh-lsp",
+        "installCommand": "cargo install pwsh-lsp"
+      },
+      {
+        "language": "ruby",
+        "name": "solargraph",
+        "command": "solargraph.cmd",
+        "args": [
+          "stdio"
+        ],
+        "languageId": "ruby",
+        "fileExtensions": [
+          ".rb",
+          ".rake",
+          ".gemspec"
+        ],
+        "installHint": "solargraph",
+        "installCommand": "gem install solargraph"
+      },
+      {
+        "language": "php",
+        "name": "intelephense",
+        "command": "intelephense.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "php",
+        "fileExtensions": [
+          ".php",
+          ".phtml"
+        ],
+        "installHint": "intelephense or phpactor",
+        "installCommand": "npm install -g intelephense"
+      },
+      {
+        "language": "sql",
+        "name": "sqls",
+        "command": "sqls.exe",
+        "args": [],
+        "languageId": "sql",
+        "fileExtensions": [
+          ".sql"
+        ],
+        "installHint": "sqls",
+        "installCommand": ""
+      },
+      {
+        "language": "yaml",
+        "name": "yaml-language-server",
+        "command": "yaml-language-server.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "yaml",
+        "fileExtensions": [
+          ".yaml",
+          ".yml"
+        ],
+        "installHint": "yaml-language-server",
+        "installCommand": "npm install -g yaml-language-server"
+      },
+      {
+        "language": "toml",
+        "name": "taplo",
+        "command": "taplo.exe",
+        "args": [
+          "lsp",
+          "stdio"
+        ],
+        "languageId": "toml",
+        "fileExtensions": [
+          ".toml"
+        ],
+        "installHint": "taplo",
+        "installCommand": "cargo install taplo-cli --locked"
+      },
+      {
+        "language": "lua",
+        "name": "lua-language-server",
+        "command": "lua-language-server.exe",
+        "args": [],
+        "languageId": "lua",
+        "fileExtensions": [
+          ".lua"
+        ],
+        "installHint": "lua-language-server",
+        "installCommand": ""
+      }
+    ]
+  },
+  "icon": "assets/icon.svg",
+  "screenshots": [
+    "assets/screenshot.svg"
+  ]
+}

@@ -38,7 +38,7 @@ theme/zoom/locale (`i18n::configure`), and enters `EditorApp`'s update loop.
 | GUI shell | `app/mod.rs`, `application.rs`, `layout.rs`, `view.rs`, `ui_helpers.rs`, `render_helpers.rs`, `input*.rs` | App state, egui layout, custom painting, input, keybindings/chords, focus/accessibility/live region, RTL shell helpers |
 | Editing/files | `app/editing*.rs`, `files.rs`, `split.rs`, `tab_actions.rs`, `snippets.rs`, `text_helpers.rs`, `tabs.rs`, `platform/fs.rs` | Tabs/splits/groups, editing, undo, multi-cursor, snippets, encodings, atomic saves, autosave, backups, recovery, session persistence |
 | Search/navigation | `search.rs`, `app/workspace_search.rs`, `replace_in_files.rs`, `pickers.rs`, `outline.rs`, `app/workspace_ui.rs`, `workspace/` | Workspace model/roots/trust, ignore-aware file indexing, search, symbol index, filters, templates, `.nova-workspace` and `.nova/settings.json` |
-| Language intelligence | `lsp/`, `syntax.rs`, `language.rs`, `app/lsp_*.rs` | JSON-RPC LSP client/lifecycle/diagnostics/workspaces, Tree-sitter highlighting, TextMate extension grammars, language metadata |
+| Language intelligence | `lsp/`, `syntax.rs`, `language.rs`, `app/lsp_*.rs` | JSON-RPC LSP client/lifecycle/diagnostics/workspaces; extension-contributed TextMate grammars, language profiles, and LSP server metadata |
 | Git | `git/`, `app/git*.rs` | Repository inspection, diffs, history, branches, remotes, auth helpers, conflicts, stash, worktrees, submodules, LFS, tags, oplog |
 | Terminal/tasks | `terminal/`, `tasks/`, `app/terminal_*.rs`, `app/task_*.rs` | ConPTY sessions, emulator/rendering/input/completion/links/shell integration; task detection, variables, run/process control, matchers, Task Center |
 | Debug/testing | `debug/`, `testing/`, `app/debug_ui.rs`, `app/test_ui.rs` | DAP client/sessions/breakpoints/launch configs; test discovery/runner/parser/coverage/JUnit/Test Explorer |
@@ -75,12 +75,14 @@ platform behavior tests live in `src/app/release.rs` and
   `session.lock` detecting unclean shutdown. Workspace `.nova-workspace` files
   are versioned (`WORKSPACE_FILE_VERSION`); workspace overrides are layered
   user < root `.nova/settings.json` < workspace-file settings < overrides.
-- **Lexical/rendering:** Tree-sitter highlighting and line-based rendering are
+- **Lexical/rendering:** syntax highlighting uses extension-contributed
+  TextMate grammars (Nova ships no built-in parsers or language profiles; the
+  bundled first-party extensions provide them), and line-based rendering is
   virtualized for large files (`large_file_mode_mb`) and capped where needed.
   Markdown preview is provided by the bundled `nova.markdown-preview`
   extension through the JavaScript host and webview panels, using a bounded
-  safe HTML subset renderer; terminal parsing handles bounded
-  escape/alternate-screen state.
+  safe HTML subset renderer with interactive tabs, inputs, and actions;
+  terminal parsing handles bounded escape/alternate-screen state.
 
 ## Security architecture
 

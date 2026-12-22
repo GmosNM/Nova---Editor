@@ -17,4 +17,4 @@ First-party Python workflow extension for Nova, built on Nova's Node.js extensio
 - A Python interpreter on `PATH` or configured through `nova.python.interpreterPath`.
 - Optional formatters installed in the active interpreter (`ruff` or `black`) and `pytest` for the test action.
 - Node.js for the JavaScript extension host and a trusted workspace.
-- Nova's built-in Python language support, tree-sitter parsing, and LSP remain available independently of this extension.
+- This package also contributes the Python language profile, TextMate grammar, and LSP declarations (`pyright-langserver`, `basedpyright-langserver`, `pylsp`); disabling or uninstalling it removes Python language support from Nova.

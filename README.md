@@ -128,10 +128,11 @@ commands.
 - Tabs with pinning, preview tabs, groups, reordering, close/reopen actions, and sticky path labels
 - Horizontal and vertical split views with minimize/maximize controls and layout presets
 - Multi-cursor editing, undo/redo, line operations, code folding, and word wrap
-- Syntax highlighting powered by Tree-sitter
+- Syntax highlighting powered by extension-contributed TextMate grammars and language profiles
+- Language support, editing metadata, and LSP server declarations come from enabled extensions; Nova bundles first-party packages for Rust, Python, Web, Systems, and Scripting languages
 - Breadcrumbs, outline sidebar, bookmarks and temporary landmarks
 - Find and replace, search editor with multiline regex and capture replacement, go to line, Quick Open (`:` line, `@` symbols, `#` workspace symbols), and a searchable command palette
-- Markdown preview provided by the bundled `nova.markdown-preview` extension via the JavaScript host and webview panels (tables, task lists, fenced code, blockquotes, safe HTML subset)
+- Markdown preview provided by the bundled `nova.markdown-preview` extension via the JavaScript host and webview panels (interactive Preview/Outline/Source tabs, heading filter, task-list toggles, tables, fenced code, blockquotes, safe HTML subset)
 - Built-in welcome guide and configurable shortcuts
 
 ### Work with projects
@@ -147,11 +148,13 @@ commands.
 
 ### Get language help
 
-Nova connects to language servers (LSP) for completion, hover help, signature help, diagnostics, formatting, code actions, rename, references, definitions, and symbols.
+Language profiles, TextMate grammars, and language server declarations are extension-driven. Nova bundles first-party `nova-rust`, `nova-python`, `nova-web`, `nova-systems`, and `nova-scripting` packages covering Rust, Python, JavaScript/TypeScript, JSON, HTML/XML/CSS/Markdown, C/C++/C#/Java/Go/Dart/Kotlin/Swift, and Bash/PowerShell/Ruby/PHP/SQL/TOML/YAML/INI/Lua/Haskell/LaTeX; install marketplace extensions to add more. Nova itself has no built-in language parsers or LSP server map.
 
-1. Install the language server you need and make sure it is on `PATH`.
+Nova connects to language servers declared by extensions (LSP) for completion, hover help, signature help, diagnostics, formatting, code actions, rename, references, definitions, and symbols.
+
+1. Enable the extension for your language and install the server it declares (for example `rust-analyzer` or `pyright`) so it is on `PATH`.
 2. Open a file and its workspace.
-3. Click the **LSP status** at the bottom left to check status and setup guidance.
+3. Click the **LSP status** at the bottom left to check server state, setup guidance, and install commands.
 
 LSP errors also appear in the integrated terminal as clickable `path:line:column` links. When new errors appear, Nova can open AI chat and request a reviewed fix automatically. Turn this off with **Auto-fix LSP errors with AI in chat** in chat.
 

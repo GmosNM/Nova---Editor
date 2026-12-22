@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use crate::extensions::manifest::LanguageContribution;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndentStyle {
     Braces,
@@ -12,343 +14,131 @@ pub enum IndentStyle {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl IndentStyle {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value.trim().to_ascii_lowercase().as_str() {
+            "braces" => Self::Braces,
+            "python" => Self::Python,
+            "shell" => Self::Shell,
+            "ruby" => Self::Ruby,
+            "yaml" => Self::Yaml,
+            "sql" => Self::Sql,
+            "markup" => Self::Markup,
+            "none" => Self::None,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Braces => "braces",
+            Self::Python => "python",
+            Self::Shell => "shell",
+            Self::Ruby => "ruby",
+            Self::Yaml => "yaml",
+            Self::Sql => "sql",
+            Self::Markup => "markup",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanguageProfile {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub line_comment: Option<&'static str>,
-    pub block_comment: Option<(&'static str, &'static str)>,
+    pub id: String,
+    pub label: String,
+    pub line_comment: Option<String>,
+    pub block_comment: Option<(String, String)>,
     pub indent: IndentStyle,
     pub prefer_tabs: bool,
-    pub pairs: &'static [(char, char)],
-    pub extra_word_chars: &'static [char],
-    pub formatter: Option<&'static str>,
+    pub pairs: Vec<(char, char)>,
+    pub extra_word_chars: Vec<char>,
+    pub formatter: Option<String>,
+    pub tab_size: Option<usize>,
+    pub indent_size: Option<usize>,
 }
 
-const ALL_PAIRS: &[(char, char)] = &[
-    ('(', ')'),
-    ('[', ']'),
-    ('{', '}'),
-    ('"', '"'),
-    ('\'', '\''),
-];
-const CURLY_QUOTE_PAIRS: &[(char, char)] = &[('{', '}'), ('[', ']'), ('"', '"')];
-const MARKUP_PAIRS: &[(char, char)] = &[
-    ('(', ')'),
-    ('[', ']'),
-    ('{', '}'),
-    ('"', '"'),
-    ('\'', '\''),
-];
-const SQL_PAIRS: &[(char, char)] = &[('(', ')'), ('\'', '\'')];
-const JSON_PAIRS: &[(char, char)] = &[('{', '}'), ('[', ']'), ('"', '"')];
-const CSS_WORD: &[char] = &['-'];
-const JS_WORD: &[char] = &['$'];
-const SHELL_WORD: &[char] = &['-'];
-const POWERSHELL_WORD: &[char] = &['-', '$'];
-
-pub const DEFAULT_PROFILE: LanguageProfile = LanguageProfile {
-    id: "plaintext",
-    label: "Plain Text",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: None,
-};
-
-pub const RUST: LanguageProfile = LanguageProfile {
-    id: "rust",
-    label: "Rust",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("rustfmt"),
-};
-
-pub const PYTHON: LanguageProfile = LanguageProfile {
-    id: "python",
-    label: "Python",
-    line_comment: Some("#"),
-    block_comment: None,
-    indent: IndentStyle::Python,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("ruff format"),
-};
-
-pub const JAVASCRIPT: LanguageProfile = LanguageProfile {
-    id: "javascript",
-    label: "JavaScript",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: JS_WORD,
-    formatter: Some("prettier"),
-};
-
-pub const TYPESCRIPT: LanguageProfile = LanguageProfile {
-    id: "typescript",
-    label: "TypeScript",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: JS_WORD,
-    formatter: Some("prettier"),
-};
-
-pub const GO: LanguageProfile = LanguageProfile {
-    id: "go",
-    label: "Go",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: true,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("gofmt"),
-};
-
-pub const C: LanguageProfile = LanguageProfile {
-    id: "c",
-    label: "C",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("clang-format"),
-};
-
-pub const CPP: LanguageProfile = LanguageProfile {
-    id: "cpp",
-    label: "C++",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("clang-format"),
-};
-
-pub const CSHARP: LanguageProfile = LanguageProfile {
-    id: "csharp",
-    label: "C#",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("dotnet format"),
-};
-
-pub const JAVA: LanguageProfile = LanguageProfile {
-    id: "java",
-    label: "Java",
-    line_comment: Some("//"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("google-java-format"),
-};
-
-pub const JSON: LanguageProfile = LanguageProfile {
-    id: "json",
-    label: "JSON",
-    line_comment: None,
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: JSON_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("jq"),
-};
-
-pub const YAML: LanguageProfile = LanguageProfile {
-    id: "yaml",
-    label: "YAML",
-    line_comment: Some("#"),
-    block_comment: None,
-    indent: IndentStyle::Yaml,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("prettier"),
-};
-
-pub const TOML: LanguageProfile = LanguageProfile {
-    id: "toml",
-    label: "TOML",
-    line_comment: Some("#"),
-    block_comment: None,
-    indent: IndentStyle::None,
-    prefer_tabs: false,
-    pairs: CURLY_QUOTE_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("taplo"),
-};
-
-pub const MARKDOWN: LanguageProfile = LanguageProfile {
-    id: "markdown",
-    label: "Markdown",
-    line_comment: None,
-    block_comment: Some(("<!--", "-->")),
-    indent: IndentStyle::None,
-    prefer_tabs: false,
-    pairs: &[('(', ')'), ('[', ']'), ('"', '"')],
-    extra_word_chars: &[],
-    formatter: Some("prettier"),
-};
-
-pub const HTML: LanguageProfile = LanguageProfile {
-    id: "html",
-    label: "HTML",
-    line_comment: None,
-    block_comment: Some(("<!--", "-->")),
-    indent: IndentStyle::Markup,
-    prefer_tabs: false,
-    pairs: MARKUP_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("prettier"),
-};
-
-pub const CSS: LanguageProfile = LanguageProfile {
-    id: "css",
-    label: "CSS",
-    line_comment: None,
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: CSS_WORD,
-    formatter: Some("prettier"),
-};
-
-pub const SQL: LanguageProfile = LanguageProfile {
-    id: "sql",
-    label: "SQL",
-    line_comment: Some("--"),
-    block_comment: Some(("/*", "*/")),
-    indent: IndentStyle::Sql,
-    prefer_tabs: false,
-    pairs: SQL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("sqlfmt"),
-};
-
-pub const BASH: LanguageProfile = LanguageProfile {
-    id: "bash",
-    label: "Bash",
-    line_comment: Some("#"),
-    block_comment: None,
-    indent: IndentStyle::Shell,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: SHELL_WORD,
-    formatter: Some("shfmt"),
-};
-
-pub const POWERSHELL: LanguageProfile = LanguageProfile {
-    id: "powershell",
-    label: "PowerShell",
-    line_comment: Some("#"),
-    block_comment: Some(("<#", "#>")),
-    indent: IndentStyle::Braces,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: POWERSHELL_WORD,
-    formatter: Some("Invoke-Formatter"),
-};
-
-pub const RUBY: LanguageProfile = LanguageProfile {
-    id: "ruby",
-    label: "Ruby",
-    line_comment: Some("#"),
-    block_comment: None,
-    indent: IndentStyle::Ruby,
-    prefer_tabs: false,
-    pairs: ALL_PAIRS,
-    extra_word_chars: &[],
-    formatter: Some("rubocop -A"),
-};
-
-pub const ALL_PROFILES: &[&LanguageProfile] = &[
-    &RUST,
-    &PYTHON,
-    &JAVASCRIPT,
-    &TYPESCRIPT,
-    &GO,
-    &C,
-    &CPP,
-    &CSHARP,
-    &JAVA,
-    &JSON,
-    &YAML,
-    &TOML,
-    &MARKDOWN,
-    &HTML,
-    &CSS,
-    &SQL,
-    &BASH,
-    &POWERSHELL,
-    &RUBY,
-];
-
-pub fn profile_for_language(language: &str) -> Option<&'static LanguageProfile> {
-    let language = language.to_ascii_lowercase();
-    Some(match language.as_str() {
-        "rust" | "rs" => &RUST,
-        "python" | "py" | "python3" => &PYTHON,
-        "javascript" | "js" | "jsx" | "mjs" | "cjs" => &JAVASCRIPT,
-        "typescript" | "ts" | "tsx" => &TYPESCRIPT,
-        "go" | "golang" => &GO,
-        "c" | "h" => &C,
-        "cpp" | "c++" | "cxx" | "cc" | "hpp" | "hxx" => &CPP,
-        "csharp" | "c_sharp" | "c#" | "cs" => &CSHARP,
-        "java" => &JAVA,
-        "json" | "jsonc" => &JSON,
-        "yaml" | "yml" => &YAML,
-        "toml" => &TOML,
-        "markdown" | "md" | "mdx" => &MARKDOWN,
-        "html" | "htm" | "xhtml" | "vue" | "svelte" => &HTML,
-        "css" | "scss" | "less" => &CSS,
-        "sql" | "postgres" | "postgresql" | "mysql" | "sqlite" => &SQL,
-        "bash" | "sh" | "shell" | "zsh" | "fish" => &BASH,
-        "powershell" | "ps1" | "pwsh" | "psm1" | "psd1" => &POWERSHELL,
-        "ruby" | "rb" => &RUBY,
-        _ => return None,
-    })
+fn default_pairs() -> Vec<(char, char)> {
+    vec![
+        ('(', ')'),
+        ('[', ']'),
+        ('{', '}'),
+        ('"', '"'),
+        ('\'', '\''),
+    ]
 }
 
-pub fn profile_for_extension(extension: &str) -> Option<&'static LanguageProfile> {
-    profile_for_language(extension)
-}
-
-pub fn profile_for_path(path: Option<&Path>) -> &'static LanguageProfile {
-    path.and_then(|path| {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .and_then(profile_for_extension)
-    })
-    .unwrap_or(&DEFAULT_PROFILE)
+impl Default for LanguageProfile {
+    fn default() -> Self {
+        Self {
+            id: "plaintext".to_owned(),
+            label: "Plain Text".to_owned(),
+            line_comment: Some("//".to_owned()),
+            block_comment: Some(("/*".to_owned(), "*/".to_owned())),
+            indent: IndentStyle::Braces,
+            prefer_tabs: false,
+            pairs: default_pairs(),
+            extra_word_chars: Vec::new(),
+            formatter: None,
+            tab_size: None,
+            indent_size: None,
+        }
+    }
 }
 
 impl LanguageProfile {
+    pub fn from_contribution(contribution: &LanguageContribution) -> Self {
+        let id = contribution.id.trim().to_owned();
+        let label = if contribution.label.trim().is_empty() {
+            id.clone()
+        } else {
+            contribution.label.trim().to_owned()
+        };
+        let pairs = contribution
+            .bracket_pairs
+            .as_ref()
+            .map(|pairs| {
+                pairs
+                    .iter()
+                    .filter_map(|(open, close)| {
+                        Some((open.chars().next()?, close.chars().next()?))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(default_pairs);
+        let extra_word_chars = contribution
+            .extra_word_chars
+            .iter()
+            .filter_map(|chars| chars.chars().next())
+            .collect();
+        Self {
+            id,
+            label,
+            line_comment: contribution
+                .line_comment
+                .clone()
+                .filter(|marker| !marker.trim().is_empty()),
+            block_comment: contribution.block_comment.as_ref().and_then(|block| {
+                (!block.start.is_empty() && !block.end.is_empty())
+                    .then(|| (block.start.clone(), block.end.clone()))
+            }),
+            indent: contribution
+                .indent_style
+                .as_deref()
+                .and_then(IndentStyle::parse)
+                .unwrap_or(IndentStyle::Braces),
+            prefer_tabs: contribution.prefer_tabs.unwrap_or(false),
+            pairs,
+            extra_word_chars,
+            formatter: contribution
+                .formatter
+                .clone()
+                .filter(|formatter| !formatter.trim().is_empty()),
+            tab_size: contribution.tab_size,
+            indent_size: contribution.indent_size,
+        }
+    }
+
     pub fn closing_for(&self, ch: char) -> Option<char> {
         self.pairs
             .iter()
@@ -357,7 +147,9 @@ impl LanguageProfile {
     }
 
     pub fn is_closing(&self, ch: char) -> bool {
-        self.pairs.iter().any(|(open, close)| *close == ch && *open != ch)
+        self.pairs
+            .iter()
+            .any(|(open, close)| *close == ch && *open != ch)
     }
 
     pub fn is_word_char(&self, ch: char) -> bool {
@@ -434,6 +226,46 @@ impl LanguageProfile {
     }
 }
 
+/// Resolves a profile for a path from language contributions supplied by
+/// extensions. Core only provides the neutral plain-text fallback.
+pub fn profile_for_path_from_contributions(
+    path: Option<&Path>,
+    contributions: &[LanguageContribution],
+) -> LanguageProfile {
+    let Some(path) = path else {
+        return LanguageProfile::default();
+    };
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase);
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.trim_start_matches('.').to_ascii_lowercase());
+    for contribution in contributions {
+        if contribution.id.trim().is_empty() {
+            continue;
+        }
+        if let Some(file_name) = &file_name
+            && contribution
+                .filenames
+                .iter()
+                .any(|candidate| candidate.eq_ignore_ascii_case(file_name))
+        {
+            return LanguageProfile::from_contribution(contribution);
+        }
+        if let Some(extension) = &extension
+            && contribution.extensions.iter().any(|candidate| {
+                candidate.trim_start_matches('.').eq_ignore_ascii_case(extension)
+            })
+        {
+            return LanguageProfile::from_contribution(contribution);
+        }
+    }
+    LanguageProfile::default()
+}
+
 fn markup_opens_tag(before: &str) -> bool {
     let Some(tag_start) = before.rfind('<') else {
         return false;
@@ -474,54 +306,58 @@ fn markup_opens_tag(before: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn first_class_profiles_cover_roadmap_languages() {
-        for (path, id) in [
-            ("main.rs", "rust"),
-            ("script.py", "python"),
-            ("app.ts", "typescript"),
-            ("app.js", "javascript"),
-            ("main.go", "go"),
-            ("main.c", "c"),
-            ("main.cpp", "cpp"),
-            ("Program.cs", "csharp"),
-            ("Main.java", "java"),
-            ("data.json", "json"),
-            ("config.yaml", "yaml"),
-            ("Cargo.toml", "toml"),
-            ("README.md", "markdown"),
-            ("index.html", "html"),
-            ("style.css", "css"),
-            ("query.sql", "sql"),
-            ("script.sh", "bash"),
-            ("script.ps1", "powershell"),
-        ] {
-            let profile = profile_for_path(Some(Path::new(path)));
-            assert_eq!(profile.id, id, "{path}");
-            assert!(profile.formatter.is_some(), "{path} needs a formatter hint");
-            assert!(
-                profile.line_comment.is_some() || profile.block_comment.is_some(),
-                "{path} needs comment syntax"
-            );
+    fn contribution(
+        id: &str,
+        extensions: &[&str],
+        indent_style: &str,
+        line_comment: Option<&str>,
+        block_comment: Option<(&str, &str)>,
+    ) -> LanguageContribution {
+        LanguageContribution {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            extensions: extensions.iter().map(|ext| (*ext).to_owned()).collect(),
+            line_comment: line_comment.map(str::to_owned),
+            block_comment: block_comment.map(|(start, end)| {
+                crate::extensions::manifest::BlockCommentContribution {
+                    start: start.to_owned(),
+                    end: end.to_owned(),
+                }
+            }),
+            indent_style: Some(indent_style.to_owned()),
+            ..Default::default()
         }
     }
 
     #[test]
-    fn profiles_drive_language_specific_indentation_and_brackets() {
-        assert_eq!(PYTHON.newline_indent("def greet():", ""), (true, false));
-        assert_eq!(RUBY.newline_indent("if ready", "end"), (true, true));
-        assert_eq!(BASH.newline_indent("if ready; then", "fi"), (true, true));
-        assert_eq!(YAML.newline_indent("items:", ""), (true, false));
-        assert_eq!(SQL.newline_indent("SELECT (", ""), (true, false));
-        assert_eq!(HTML.newline_indent("<div>", "</div>"), (true, true));
-        assert_eq!(HTML.newline_indent("<br>", ""), (false, false));
-        assert_eq!(GO.indent_unit(4), "\t");
-        assert_eq!(PYTHON.indent_unit(4), "    ");
-        assert_eq!(JSON.closing_for('{'), Some('}'));
-        assert_eq!(JSON.closing_for('('), None);
-        assert_eq!(SQL.closing_for('\''), Some('\''));
-        assert!(CSS.is_word_char('-'));
-        assert!(JAVASCRIPT.is_word_char('$'));
-        assert!(!RUST.is_word_char('-'));
+    fn profiles_come_from_language_contributions() {
+        let contributions = vec![
+            contribution("python", &[".py"], "python", Some("#"), None),
+            contribution("html", &[".html"], "markup", None, Some(("<!--", "-->"))),
+        ];
+        let python = profile_for_path_from_contributions(Some(Path::new("script.py")), &contributions);
+        assert_eq!(python.id, "python");
+        assert_eq!(python.newline_indent("def greet():", ""), (true, false));
+        assert_eq!(python.indent_unit(4), "    ");
+        let html = profile_for_path_from_contributions(Some(Path::new("index.html")), &contributions);
+        assert_eq!(html.newline_indent("<div>", "</div>"), (true, true));
+        let unknown =
+            profile_for_path_from_contributions(Some(Path::new("notes.xyz")), &contributions);
+        assert_eq!(unknown.id, "plaintext");
+        assert_eq!(unknown.block_comment.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), Some(("/*", "*/")));
+    }
+
+    #[test]
+    fn contribution_pairs_and_word_chars_are_honoured() {
+        let mut css = contribution("css", &[".css"], "braces", None, Some(("/*", "*/")));
+        css.extra_word_chars = vec!["-".to_owned()];
+        css.bracket_pairs = Some(vec![
+            ("(".to_owned(), ")".to_owned()),
+            ("\"".to_owned(), "\"".to_owned()),
+        ]);
+        let profile = LanguageProfile::from_contribution(&css);
+        assert!(profile.is_word_char('-'));
+        assert_eq!(profile.closing_for('('), Some(')'));
+        assert_eq!(profile.closing_for('{'), None);
     }
 }

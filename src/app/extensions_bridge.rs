@@ -120,6 +120,7 @@ pub(super) struct JsBridgeUiState {
     extension_active_terminal: Option<String>,
     extension_debug_started: std::collections::BTreeSet<u64>,
     extension_debug_active: Option<u64>,
+    pub webview_ui: std::collections::BTreeMap<String, crate::extensions::webview::WebviewUiState>,
     pub webview_views_open: bool,
     pub webview_views_seen: std::collections::BTreeSet<String>,
     pub webview_view_errors: std::collections::BTreeMap<String, String>,
@@ -213,7 +214,6 @@ fn js_selection_to_cursor(lines: &[String], selection: &JsSelection) -> (CursorP
 impl EditorApp {
     pub(super) fn language_id_for_path(&self, path: &Path) -> String {
         self.extension_language_for_path(path)
-            .or_else(|| syntax::language_for_path(path))
             .or_else(|| {
                 path.extension()
                     .and_then(|extension| extension.to_str())
@@ -1581,10 +1581,16 @@ impl EditorApp {
 
     pub(super) fn show_extension_webviews(&mut self, ctx: &egui::Context) {
         let panels = self.extensions.js_webview_panels();
+        let ids: std::collections::BTreeSet<String> =
+            panels.iter().map(|panel| panel.id.clone()).collect();
+        self.extensions_bridge
+            .webview_ui
+            .retain(|id, _| ids.contains(id));
         if panels.is_empty() {
             return;
         }
         let mut close = Vec::new();
+        let mut pending_messages: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
         for panel in panels {
             let mut visible = true;
             let title = if panel.title.trim().is_empty() {
@@ -1592,6 +1598,7 @@ impl EditorApp {
             } else {
                 panel.title.clone()
             };
+            let mut actions = Vec::new();
             egui::Window::new(title)
                 .id(egui::Id::unique(("extension-webview", &panel.id)))
                 .open(&mut visible)
@@ -1610,15 +1617,28 @@ impl EditorApp {
                         .id_salt(("extension-webview-scroll", &panel.id))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            crate::extensions::webview::render_html(
+                            let state = self
+                                .extensions_bridge
+                                .webview_ui
+                                .entry(panel.id.clone())
+                                .or_default();
+                            actions = crate::extensions::webview::render_interactive(
                                 ui,
                                 &panel.html,
                                 &self.palette,
+                                state,
                             );
                         });
                 });
             if !visible {
                 close.push(panel.id);
+            } else if !actions.is_empty() {
+                pending_messages.push((panel.id.clone(), actions));
+            }
+        }
+        for (id, messages) in pending_messages {
+            for message in messages {
+                self.extensions.send_js_webview_message(&id, message);
             }
         }
         for id in close {
@@ -1758,6 +1778,9 @@ impl EditorApp {
             }
         }
         if views.is_empty() || !self.extensions_bridge.webview_views_open {
+            if views.is_empty() {
+                self.extensions_bridge.webview_ui.clear();
+            }
             return;
         }
         for view in &views {
@@ -1773,7 +1796,19 @@ impl EditorApp {
             }
         }
         let views = self.extensions.js_webview_views();
+        let view_ids: std::collections::BTreeSet<String> =
+            views.iter().map(|view| view.id.clone()).collect();
+        let panel_ids: std::collections::BTreeSet<String> = self
+            .extensions
+            .js_webview_panels()
+            .into_iter()
+            .map(|panel| panel.id)
+            .collect();
+        self.extensions_bridge
+            .webview_ui
+            .retain(|id, _| view_ids.contains(id) || panel_ids.contains(id));
         let mut visible = true;
+        let mut pending_messages: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
         egui::Window::new("Extension Webview Views")
             .id(egui::Id::unique("extension-webview-views"))
             .open(&mut visible)
@@ -1795,6 +1830,7 @@ impl EditorApp {
                             } else {
                                 title
                             };
+                            let mut actions = Vec::new();
                             egui::CollapsingHeader::new(RichText::new(title).strong())
                                 .id_salt(("extension-webview-view", &view.id))
                                 .default_open(true)
@@ -1824,16 +1860,30 @@ impl EditorApp {
                                                 .color(self.palette.muted),
                                         );
                                     } else {
-                                        crate::extensions::webview::render_html(
+                                        let state = self
+                                            .extensions_bridge
+                                            .webview_ui
+                                            .entry(view.id.clone())
+                                            .or_default();
+                                        actions = crate::extensions::webview::render_interactive(
                                             ui,
                                             &view.html,
                                             &self.palette,
+                                            state,
                                         );
                                     }
                                 });
+                            if !actions.is_empty() {
+                                pending_messages.push((view.id.clone(), actions));
+                            }
                         }
                     });
             });
+        for (id, messages) in pending_messages {
+            for message in messages {
+                self.extensions.send_js_webview_view_message(&id, message);
+            }
+        }
         if !visible {
             self.extensions_bridge.webview_views_open = false;
         }

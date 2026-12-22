@@ -1,0 +1,57 @@
+{
+  "scopeName": "source.ts",
+  "patterns": [
+    {
+      "match": "//.*$",
+      "name": "comment.line"
+    },
+    {
+      "begin": "/\\*",
+      "end": "\\*/",
+      "name": "comment.block"
+    },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double"
+    },
+    {
+      "begin": "'",
+      "end": "'",
+      "name": "string.quoted.single"
+    },
+    {
+      "match": "\\b(?:0x[0-9A-Fa-f]+|0b[01]+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b",
+      "name": "constant.numeric"
+    },
+    {
+      "match": "\\b(true|false|null|undefined|NaN|Infinity)\\b",
+      "name": "constant.language"
+    },
+    {
+      "match": "\\b(function|const|let|var|return|if|else|for|while|do|switch|case|default|break|continue|new|class|extends|implements|interface|type|enum|namespace|module|declare|abstract|public|private|protected|readonly|static|override|import|export|from|as|async|await|yield|throw|try|catch|finally|typeof|keyof|infer|is|in|of|delete|void|this|super)\\b",
+      "name": "keyword.control"
+    },
+    {
+      "match": "\\b(number|string|boolean|object|symbol|bigint|any|unknown|never|void|undefined|null|Array|Promise|Map|Set|Record|Partial|Readonly)\\b",
+      "name": "support.type"
+    },
+    {
+      "match": "\\b([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function"
+        }
+      }
+    },
+    {
+      "begin": "`",
+      "end": "`",
+      "name": "string.quoted.template"
+    },
+    {
+      "match": "===|!==|==|!=|<=|>=|=>|\\?\\?|\\?\\.|\\+\\+|--|&&|\\|\\|",
+      "name": "operator"
+    }
+  ]
+}

@@ -682,10 +682,7 @@ fn restored_tabs_clamp_stale_cursor_positions() {
             character: 2
         }
     );
-    fs::remove_file(first).unwrap();
-    fs::remove_file(second).unwrap();
-    fs::remove_file(directory.join("session.json")).unwrap();
-    fs::remove_dir(directory).unwrap();
+    fs::remove_dir_all(&directory).unwrap();
 }
 
 #[test]

@@ -1,13 +1,10 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui::{self, Color32, RichText};
 
 use crate::{
     Palette, highlight_color,
-    syntax::{HighlightSpan, SyntaxHighlighter, language_for_path},
+    syntax::{HighlightSpan, SyntaxHighlighter},
 };
 
 #[cfg(test)]
@@ -911,8 +908,7 @@ fn language_path(language: &str) -> Option<PathBuf> {
         "dart" => "dart",
         _ => return None,
     };
-    let path = PathBuf::from(format!("hover.{extension}"));
-    language_for_path(Path::new(&path)).map(|_| path)
+    Some(PathBuf::from(format!("hover.{extension}")))
 }
 
 #[cfg(test)]
@@ -944,7 +940,20 @@ mod tests {
 
     #[test]
     fn rust_hover_signature_highlights_builtin_and_generic_types() {
+        let grammar_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/extensions/nova-rust/grammars/rust.json");
+        let grammar = crate::extensions::grammar::parse_textmate(
+            &std::fs::read_to_string(&grammar_path).expect("bundled Rust grammar"),
+        )
+        .expect("parse Rust grammar");
         let mut highlighter = SyntaxHighlighter::default();
+        highlighter.set_extension_grammars(vec![crate::extensions::ContributedGrammar {
+            language: "rust".to_owned(),
+            extensions: vec!["rs".to_owned()],
+            filenames: Vec::new(),
+            fingerprint: "test".to_owned(),
+            grammar,
+        }]);
         let source = "fn check(value: &str) -> Result<bool, i32>";
         let path = language_path("rust").expect("Rust fence language");
         let spans = highlighter
@@ -969,6 +978,7 @@ mod tests {
     fn maps_common_fenced_language_names_to_highlightable_extensions() {
         assert_eq!(language_path("typescript"), Some(PathBuf::from("hover.ts")));
         assert_eq!(language_path("rust"), Some(PathBuf::from("hover.rs")));
+        assert_eq!(language_path("javascript"), Some(PathBuf::from("hover.js")));
         assert_eq!(language_path("unknown"), None);
     }
 

@@ -2484,6 +2484,34 @@ impl ExtensionManager {
         self.js_bridge.webviews.values().cloned().collect()
     }
 
+    pub fn send_js_webview_message(&mut self, id: &str, message: Value) -> bool {
+        let Some(panel) = self.js_bridge.webviews.get(id).cloned() else {
+            return false;
+        };
+        self.send_js_notification(
+            &panel.extension_id,
+            &json!({
+                "method": "webview/receiveMessage",
+                "params": { "id": panel.local_id, "message": message },
+            }),
+        );
+        true
+    }
+
+    pub fn send_js_webview_view_message(&mut self, id: &str, message: Value) -> bool {
+        let Some(view) = self.js_bridge.webview_views.get(id).cloned() else {
+            return false;
+        };
+        self.send_js_notification(
+            &view.extension_id,
+            &json!({
+                "method": "webviewView/receiveMessage",
+                "params": { "id": view.local_id, "message": message },
+            }),
+        );
+        true
+    }
+
     pub fn close_js_webview(&mut self, id: &str) -> bool {
         let Some(panel) = self.js_bridge.webviews.remove(id) else {
             return false;

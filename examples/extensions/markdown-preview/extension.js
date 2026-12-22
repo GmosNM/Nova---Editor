@@ -239,7 +239,34 @@ function isBlockStart(lines, index) {
   return false;
 }
 
-function renderList(lines, start) {
+function plainInline(text) {
+  return String(text == null ? '' : text)
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/<[^>]+>/g, '')
+    .replace(/[*_~]/g, '')
+    .trim();
+}
+
+function slugifyHeading(text, context) {
+  const base = plainInline(text)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'section';
+  const count = (context.slugCounts[base] || 0) + 1;
+  context.slugCounts[base] = count;
+  return count === 1 ? base : `${base}-${count}`;
+}
+
+function renderHeading(level, raw, context) {
+  const plain = plainInline(raw) || 'Section';
+  const slug = slugifyHeading(plain, context);
+  context.headings.push({ level, text: plain, id: slug });
+  return `<div class="nova-anchor" id="${escapeAttr(slug)}"><h${level}>${renderInline(raw)}</h${level}></div>\n`;
+}
+
+function renderList(lines, start, context) {
   const first = /^(\s*)([-*+]|\d+[.)])\s+/.exec(lines[start]);
   const baseIndent = first[1].length;
   const ordered = /\d/.test(first[2]);
@@ -293,10 +320,18 @@ function renderList(lines, start) {
       }
       break;
     }
-    let lead = itemLines[0] || '';
-    lead = lead.replace(/^\[ \]\s+/, '☐ ').replace(/^\[[xX]\]\s+/, '☑ ');
-    itemLines[0] = lead;
-    items.push(`<li>${renderMarkdown(itemLines.join('\n'))}</li>`);
+    const task = /^\[([ xX])\]\s+(.*)$/.exec(itemLines[0] || '');
+    if (task) {
+      const checked = task[1].toLowerCase() === 'x';
+      const taskIndex = context.tasks++;
+      const continuation = itemLines.slice(1).join('\n');
+      const body = renderInline(task[2]) + (continuation.trim() ? renderMarkdown(continuation, context) : '');
+      items.push(
+        `<li class="nova-task"><input type="checkbox" data-nova-input="task-${taskIndex}" data-nova-message='{"type":"toggleTask","index":${taskIndex}}'${checked ? ' checked' : ''}> ${body}</li>`,
+      );
+    } else {
+      items.push(`<li>${renderMarkdown(itemLines.join('\n'), context)}</li>`);
+    }
   }
   return { html: ordered ? `<ol>${items.join('')}</ol>\n` : `<ul>${items.join('')}</ul>\n`, next: index };
 }
@@ -312,19 +347,32 @@ function renderTable(lines, start) {
     rows.push(cells.slice(0, columnCount));
     index++;
   }
+  const alignments = splitTableRow(lines[start + 1]).map((cell) => {
+    const value = cell.trim();
+    if (/^:-+:$/.test(value)) return 'center';
+    if (/^-+:$/.test(value)) return 'right';
+    if (/^:-+$/.test(value)) return 'left';
+    return '';
+  });
+  const cellClass = (index) => (alignments[index] ? ` class="align-${alignments[index]}"` : '');
   let html = '<table><thead><tr>';
-  for (const header of headers) html += `<th>${renderInline(header)}</th>`;
+  headers.forEach((header, index) => {
+    html += `<th${cellClass(index)}>${renderInline(header)}</th>`;
+  });
   html += '</tr></thead><tbody>';
   for (const row of rows) {
     html += '<tr>';
-    for (const cell of row) html += `<td>${renderInline(cell)}</td>`;
+    row.forEach((cell, index) => {
+      html += `<td${cellClass(index)}>${renderInline(cell)}</td>`;
+    });
     html += '</tr>';
   }
   html += '</tbody></table>\n';
   return { html, next: index };
 }
 
-function renderMarkdown(source) {
+function renderMarkdown(source, context) {
+  const contextState = context || { headings: [], slugCounts: {}, tasks: 0 };
   const lines = String(source == null ? '' : source).replace(/\r\n?/g, '\n').split('\n');
   let html = '';
   let index = 0;
@@ -378,7 +426,7 @@ function renderMarkdown(source) {
     if (heading) {
       const level = heading[1].length;
       const text = (heading[2] || '').replace(/\s+#+\s*$/, '');
-      html += `<h${level}>${renderInline(text)}</h${level}>\n`;
+      html += renderHeading(level, text, contextState);
       index++;
       continue;
     }
@@ -393,7 +441,7 @@ function renderMarkdown(source) {
         quoteLines.push(lines[index].replace(/^ {0,3}>\s?/, ''));
         index++;
       }
-      html += `<blockquote>${renderMarkdown(quoteLines.join('\n'))}</blockquote>\n`;
+      html += `<blockquote>${renderMarkdown(quoteLines.join('\n'), contextState)}</blockquote>\n`;
       continue;
     }
     if (isTableStart(lines, index)) {
@@ -403,13 +451,13 @@ function renderMarkdown(source) {
       continue;
     }
     if (isListMarker(line)) {
-      const list = renderList(lines, index);
+      const list = renderList(lines, index, contextState);
       html += list.html;
       index = list.next;
       continue;
     }
     if (index + 1 < lines.length && /^ {0,3}=+\s*$/.test(lines[index + 1])) {
-      html += `<h1>${renderInline(line.trim())}</h1>\n`;
+      html += renderHeading(1, line.trim(), contextState);
       index += 2;
       continue;
     }
@@ -418,7 +466,7 @@ function renderMarkdown(source) {
       && /^ {0,3}-+\s*$/.test(lines[index + 1])
       && !isTableStart(lines, index)
     ) {
-      html += `<h2>${renderInline(line.trim())}</h2>\n`;
+      html += renderHeading(2, line.trim(), contextState);
       index += 2;
       continue;
     }
@@ -436,26 +484,79 @@ function renderMarkdown(source) {
   return html;
 }
 
-function buildDocument(markdown, resourceName) {
+function renderDocument(source) {
+  const text = String(source == null ? '' : source);
+  const context = { headings: [], slugCounts: {}, tasks: 0 };
+  const html = renderMarkdown(text, context);
+  const lines = text ? text.replace(/\r\n?/g, '\n').split('\n').length : 0;
+  const trimmed = text.trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  return { html, headings: context.headings, taskCount: context.tasks, lines, words };
+}
+
+function renderOutline(headings, query) {
+  const needle = String(query == null ? '' : query).trim().toLowerCase();
+  const filtered = needle
+    ? headings.filter((heading) => heading.text.toLowerCase().includes(needle))
+    : headings;
+  if (!filtered.length) {
+    const message = headings.length
+      ? 'No headings match this filter.'
+      : 'No headings in this document.';
+    return {
+      html: `<p><span class="nova-muted">${message}</span></p>`,
+      count: 0,
+    };
+  }
+  let html = '<div class="nova-outline">\n';
+  for (const heading of filtered) {
+    const label = `${'#'.repeat(heading.level)} ${heading.text}`;
+    html += `<button data-nova-goto-tab="preview" data-nova-scroll-to="${escapeAttr(heading.id)}">${escapeHtml(label)}</button>\n`;
+  }
+  html += '</div>\n';
+  return { html, count: filtered.length };
+}
+
+function buildDocument(markdown, resourceName, outlineQuery) {
   const title = escapeHtml(resourceName || 'Markdown Preview');
+  const source = String(markdown == null ? '' : markdown);
+  const document = renderDocument(source);
+  const query = String(outlineQuery == null ? '' : outlineQuery);
+  const outline = renderOutline(document.headings, query);
+  const preview = document.html.trim()
+    ? document.html
+    : '<p><span class="nova-muted">Nothing to preview yet. Start writing Markdown in the editor.</span></p>';
+  const stats = `${document.lines} ${document.lines === 1 ? 'line' : 'lines'} · ${document.words} ${document.words === 1 ? 'word' : 'words'}`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${title}</title>
-<style>
-  body { margin: 0; padding: 24px 32px; line-height: 1.6; font-family: system-ui, sans-serif; }
-  pre { padding: 12px; overflow-x: auto; border-radius: 6px; }
-  code { font-family: ui-monospace, Consolas, monospace; }
-  blockquote { margin-left: 0; padding-left: 12px; border-left: 3px solid currentColor; opacity: 0.85; }
-  table { border-collapse: collapse; }
-  th, td { border: 1px solid rgba(128, 128, 128, 0.4); padding: 4px 10px; }
-</style>
 </head>
 <body>
 <article class="markdown-body">
-${renderMarkdown(markdown)}</article>
+<div class="nova-toolbar" data-nova-toolbar="true">
+  <div class="nova-tabs" data-nova-tab-group="main">
+    <button data-nova-tab-group="main" data-nova-tab="preview" data-nova-active="true">Preview</button>
+    <button data-nova-tab-group="main" data-nova-tab="outline">Outline</button>
+    <button data-nova-tab-group="main" data-nova-tab="source">Source</button>
+  </div>
+  <button data-nova-message='{"type":"refresh"}'>Refresh</button>
+  <span class="nova-muted">${escapeHtml(stats)}</span>
+</div>
+<div data-nova-tab-group="main" data-nova-tab-panel="preview">
+${preview}</div>
+<div data-nova-tab-group="main" data-nova-tab-panel="outline">
+  <div class="nova-toolbar" data-nova-toolbar="true">
+    <input type="search" data-nova-input="outline-filter" data-nova-message='{"type":"filterOutline"}' placeholder="Filter headings..." value="${escapeAttr(query)}" size="28">
+    <span class="nova-muted">${outline.count} of ${document.headings.length} headings</span>
+  </div>
+  ${outline.html}</div>
+<div data-nova-tab-group="main" data-nova-tab-panel="source">
+  <pre><code class="language-markdown">${escapeHtml(source)}</code></pre>
+</div>
+</article>
 </body>
 </html>`;
 }
@@ -487,7 +588,81 @@ function activate(context) {
   const renderInto = (entry, document) => {
     const base = previewBaseName(document);
     entry.panel.title = `${base} Preview`;
-    entry.panel.webview.html = buildDocument(document.getText(), base);
+    entry.panel.webview.html = buildDocument(document.getText(), base, entry.outlineQuery);
+  };
+
+  const findDocument = (entry) => {
+    const editor = nova.window.activeEditor;
+    if (editor && editor.document && editor.document.uri.toString() === entry.uri) {
+      return editor.document;
+    }
+    return (
+      nova.workspace.documents.find((candidate) => candidate.uri.toString() === entry.uri) || null
+    );
+  };
+
+  const renderCurrent = (entry) => {
+    const document = findDocument(entry);
+    if (document) renderInto(entry, document);
+  };
+
+  const toggleTask = async (entry, index) => {
+    const document = findDocument(entry);
+    if (!document) return;
+    const lines = String(document.getText() || '').split(/\r?\n/);
+    let current = 0;
+    for (let line = 0; line < lines.length; line++) {
+      const match = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/.exec(lines[line]);
+      if (!match) continue;
+      if (current === index) {
+        const replacement = match[2] === ' ' ? 'x' : ' ';
+        const edit = new nova.WorkspaceEdit();
+        edit.replace(
+          document.uri,
+          new nova.Range(
+            new nova.Position(line, match[1].length),
+            new nova.Position(line, match[1].length + 1),
+          ),
+          replacement,
+        );
+        await nova.workspace.applyEdit(edit);
+        return;
+      }
+      current++;
+    }
+  };
+
+  const handleMessage = async (entry, message) => {
+    let payload = message;
+    if (typeof payload === 'string') {
+      try {
+        payload = JSON.parse(payload);
+      } catch (_) {
+        // keep plain string payloads
+      }
+    }
+    if (payload === 'refresh') {
+      renderCurrent(entry);
+      return;
+    }
+    if (!payload || typeof payload !== 'object') return;
+    const type = String(payload.type || '');
+    if (type === 'refresh') {
+      renderCurrent(entry);
+      return;
+    }
+    if (type === 'filterOutline') {
+      const value =
+        payload.value !== undefined
+          ? payload.value
+          : payload.inputs && payload.inputs['outline-filter'];
+      entry.outlineQuery = String(value == null ? '' : value);
+      renderCurrent(entry);
+      return;
+    }
+    if (type === 'toggleTask') {
+      await toggleTask(entry, Number(payload.index) || 0);
+    }
   };
 
   const openPreview = (preserveFocus, toSide) => {
@@ -512,10 +687,13 @@ function activate(context) {
           retainContextWhenHidden: true,
         },
       );
-      entry = { key, panel, uri: key };
+      entry = { key, panel, uri: key, outlineQuery: '' };
       previews.set(key, entry);
       panel.onDidDispose(() => {
         if (previews.get(key) === entry) previews.delete(key);
+      });
+      panel.webview.onDidReceiveMessage((message) => {
+        handleMessage(entry, message).catch(() => {});
       });
     } else {
       entry.panel.reveal(toSide ? nova.ViewColumn.Two : undefined, !!preserveFocus);
@@ -578,6 +756,8 @@ function deactivate() {
 
 const testExports = {
   renderMarkdown,
+  renderDocument,
+  renderOutline,
   renderInline,
   buildDocument,
   sanitizeUrl,

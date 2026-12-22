@@ -2064,6 +2064,10 @@ function createWebviewPanel(viewType, title, showOptions, options, restoredState
       messageEmitter.dispose();
       viewStateEmitter.dispose();
     },
+    _novaReceiveMessage(message) {
+      if (state.disposed) return;
+      messageEmitter.fire(message);
+    },
     _novaClosed() {
       if (state.disposed) return;
       state.disposed = true;
@@ -2082,6 +2086,11 @@ function createWebviewPanel(viewType, title, showOptions, options, restoredState
 function __novaWebviewClosed(localId) {
   const panel = webviewPanels.get(String(localId || ''));
   if (panel) panel._novaClosed();
+}
+
+function __novaWebviewMessage(params) {
+  const panel = webviewPanels.get(String((params && params.id) || ''));
+  if (panel) panel._novaReceiveMessage(params ? params.message : undefined);
 }
 
 const webviewSerializers = new Map();
@@ -2419,6 +2428,10 @@ async function __novaResolveWebviewView(params) {
         return uri;
       },
       onDidReceiveMessage: messageEmitter.event,
+      _novaReceiveMessage(message) {
+        if (state.disposed) return;
+        messageEmitter.fire(message);
+      },
       async postMessage(message) {
         if (state.disposed) return false;
         const transport = getTransport();
@@ -6284,6 +6297,17 @@ if (host.transport) {
       __novaWebviewClosed(params && params.id);
       return;
     }
+    if (method === 'webview/receiveMessage') {
+      __novaWebviewMessage(params);
+      return;
+    }
+    if (method === 'webviewView/receiveMessage') {
+      const provider = webviewViewProviders.get(String((params && params.id) || ''));
+      if (provider && provider.view && provider.view.webview && typeof provider.view.webview._novaReceiveMessage === 'function') {
+        provider.view.webview._novaReceiveMessage(params ? params.message : undefined);
+      }
+      return;
+    }
     if (method === 'webview/deserialize') {
       __novaDeserializeWebviewPanel(params).catch(() => {});
       return;
@@ -8225,4 +8249,5 @@ module.exports = {
   __novaExecuteNotebookCell,
   __novaHandleUri,
   __novaWebviewClosed,
+  __novaWebviewMessage,
 };

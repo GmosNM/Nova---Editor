@@ -2132,8 +2132,14 @@ fn extension_menu_when_context_and_task_providers_drive_editor_state() {
 
     editor.file = Some(directory.join("active.rs"));
     let editor_menu = editor.extension_menu_items("editor/context");
-    assert_eq!(editor_menu.len(), 1, "{editor_menu:?}");
-    assert_eq!(editor_menu[0].command, "acme.context.rs");
+    assert!(
+        editor_menu.iter().any(|item| item.command == "acme.context.rs"),
+        "{editor_menu:?}"
+    );
+    assert!(
+        editor_menu.iter().any(|item| item.command == "nova.rust.check"),
+        "{editor_menu:?}"
+    );
     let explorer_menu = editor.extension_menu_items("explorer/context");
     assert!(explorer_menu.is_empty(), "{explorer_menu:?}");
 
@@ -3262,7 +3268,11 @@ fn bundled_markdown_preview_extension_renders_and_updates_webview_panel() {
     let workspace = directory.join("workspace");
     fs::create_dir_all(&workspace).unwrap();
     let note_path = workspace.join("note.md");
-    fs::write(&note_path, "# Hello\n\nSome **bold** text and `code`.\n").unwrap();
+    fs::write(
+        &note_path,
+        "# Hello\n\nSome **bold** text and `code`.\n\n## Details\n\n- [ ] First task\n- [x] Done task\n\n| Name | Value |\n| --- | ---: |\n| alpha | 1 |\n",
+    )
+    .unwrap();
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("examples/extensions/markdown-preview");
 
@@ -3306,12 +3316,42 @@ fn bundled_markdown_preview_extension_renders_and_updates_webview_panel() {
     assert!(panel.html.contains("<h1>Hello</h1>"), "{}", panel.html);
     assert!(panel.html.contains("<strong>bold</strong>"), "{}", panel.html);
     assert!(panel.html.contains("<code>code</code>"), "{}", panel.html);
+    assert!(panel.html.contains("<h2>Details</h2>"), "{}", panel.html);
+    assert!(panel.html.contains("data-nova-tab=\"preview\""), "{}", panel.html);
+    assert!(panel.html.contains("data-nova-tab-panel=\"outline\""), "{}", panel.html);
+    assert!(panel.html.contains("data-nova-tab-panel=\"source\""), "{}", panel.html);
+    assert!(panel.html.contains("data-nova-message='{\"type\":\"refresh\"}'"), "{}", panel.html);
+    assert!(panel.html.contains("data-nova-input=\"task-0\""), "{}", panel.html);
+    assert!(panel.html.contains("data-nova-input=\"task-1\""), "{}", panel.html);
+    assert!(panel.html.contains("checked"), "{}", panel.html);
+    assert!(panel.html.contains("data-nova-goto-tab=\"preview\""), "{}", panel.html);
+    assert!(panel.html.contains("<th class=\"align-right\">Value</th>"), "{}", panel.html);
     assert!(!panel.html.contains("<script"));
 
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         editor.show_extension_webviews(ui.ctx());
     });
     output.textures_delta.clear();
+
+    assert!(editor.extensions.send_js_webview_message(
+        &panel.id,
+        serde_json::json!({ "type": "filterOutline", "value": "Details" }),
+    ));
+    let mut filtered = false;
+    for _ in 0..1200 {
+        editor.poll_extensions(&ctx);
+        if editor
+            .extensions
+            .js_webview_panels()
+            .iter()
+            .any(|panel| panel.html.contains("1 of 2 headings"))
+        {
+            filtered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(filtered, "webview message should filter the outline");
 
     editor.lines[0] = "# Updated".to_owned();
     let mut updated = false;

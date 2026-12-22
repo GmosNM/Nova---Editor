@@ -1,6 +1,4 @@
-use super::editing_tools::comment_syntax_for_path;
 use super::*;
-use crate::language;
 use super::lsp_state::{FormatPurpose, HierarchyKind, IgnoreScope};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -332,20 +330,22 @@ fn language_profiles_drive_comments_indentation_brackets_and_word_selection() {
         ("config.yaml", "yaml", "YAML", Some("#"), None),
         ("Cargo.toml", "toml", "TOML", Some("#"), None),
         ("README.md", "markdown", "Markdown", None, Some(("<!--", "-->"))),
-        ("index.html", "html", "Markup", None, Some(("<!--", "-->"))),
+        ("index.html", "html", "HTML", None, Some(("<!--", "-->"))),
         ("style.css", "css", "CSS", None, Some(("/*", "*/"))),
         ("query.sql", "sql", "SQL", Some("--"), Some(("/*", "*/"))),
-        ("script.sh", "bash", "Bash", Some("#"), None),
+        ("script.sh", "bash", "Shell (bash)", Some("#"), None),
         ("script.ps1", "powershell", "PowerShell", Some("#"), Some(("<#", "#>"))),
         ("script.rb", "ruby", "Ruby", Some("#"), None),
     ];
-    assert_eq!(language::ALL_PROFILES.len(), 19);
+    let profiles = EditorApp::new(None, String::new(), String::new());
+    assert!(profiles.language_profile_count() >= 28);
     for (path, id, label, line, block) in cases {
         let path = Path::new(path);
-        let profile = language::profile_for_path(Some(path));
+        let profile = profiles.language_profile_for_path(Some(path));
         assert_eq!(profile.id, *id, "{path:?}");
+        assert_eq!(profile.label, *label, "{path:?}");
         assert!(profile.formatter.is_some(), "{path:?} needs a formatter hint");
-        let syntax = comment_syntax_for_path(Some(path));
+        let syntax = profiles.comment_metadata_for_path(Some(path));
         assert_eq!(syntax.language, *label, "{path:?}");
         assert_eq!(syntax.line.as_deref(), *line, "{path:?}");
         assert_eq!(
@@ -354,22 +354,22 @@ fn language_profiles_drive_comments_indentation_brackets_and_word_selection() {
             "{path:?}"
         );
     }
-    assert_eq!(language::profile_for_path(None).id, "plaintext");
-    let xml = comment_syntax_for_path(Some(Path::new("layout.xml")));
+    assert_eq!(profiles.language_profile_for_path(None).id, "plaintext");
+    let xml = profiles.comment_metadata_for_path(Some(Path::new("layout.xml")));
     assert_eq!(
         (xml.language.as_str(), xml.line.as_deref(), xml.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
-        ("Markup", None, Some(("<!--", "-->")))
+        ("XML", None, Some(("<!--", "-->")))
     );
-    let unknown = comment_syntax_for_path(Some(Path::new("notes.xyz")));
+    let unknown = profiles.comment_metadata_for_path(Some(Path::new("notes.xyz")));
     assert_eq!(
         (unknown.language.as_str(), unknown.line.as_deref(), unknown.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
-        ("Default", Some("//"), Some(("/*", "*/")))
+        ("Plain Text", Some("//"), Some(("/*", "*/")))
     );
-    assert!(language::profile_for_path(Some(Path::new("style.css")))
+    assert!(profiles.language_profile_for_path(Some(Path::new("style.css")))
         .is_word_char('-'));
-    assert!(language::profile_for_path(Some(Path::new("app.js")))
+    assert!(profiles.language_profile_for_path(Some(Path::new("app.js")))
         .is_word_char('$'));
-    assert!(!language::profile_for_path(Some(Path::new("main.rs")))
+    assert!(!profiles.language_profile_for_path(Some(Path::new("main.rs")))
         .is_word_char('-'));
 
     let mut python = EditorApp::new(
@@ -1084,7 +1084,7 @@ fn managed_install_requires_approval_and_falls_back_offline() {
         "Language status",
         "LSP: no server",
         "Rust · No server",
-        "Rust · formatter rustfmt · spaces · 19 profiles available",
+        "formatter rustfmt · spaces",
         "Capabilities (0)",
         "No advertised capabilities yet.",
         "Server: rust-analyzer",
@@ -1535,7 +1535,7 @@ fn fixture_diagnostics_panel_terminal_restart_clear_and_language_status() {
         "Language status",
         "Rust · fixture-ls",
         "LSP: connected",
-        "Rust · formatter rustfmt · spaces · 19 profiles available",
+        "formatter rustfmt · spaces",
         "Capabilities (",
         "semantic tokens",
         "code lens",

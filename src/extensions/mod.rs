@@ -66,7 +66,61 @@ pub struct ExtensionManager {
     pub status_message: Option<String>,
 }
 
+fn bundled_package_fingerprint(files: &[(&str, &[u8])]) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for (relative, bytes) in files {
+        for byte in relative.as_bytes().iter().chain(bytes.iter()) {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn seed_bundled_extensions(root: &Path) {
+    let installed_root = root.join("installed");
+    for (package, files) in BUNDLED_EXTENSIONS {
+        let destination = installed_root.join(package);
+        let marker_name = format!(".bundled-{}", bundled_package_fingerprint(files));
+        let marker = destination.join(&marker_name);
+        if marker.is_file() {
+            continue;
+        }
+        for (relative, bytes) in *files {
+            if !manifest::safe_relative_path(relative) {
+                continue;
+            }
+            let target = destination.join(relative);
+            if let Some(parent) = target.parent()
+                && std::fs::create_dir_all(parent).is_err()
+            {
+                continue;
+            }
+            let _ = std::fs::write(target, bytes);
+        }
+        if let Ok(entries) = std::fs::read_dir(&destination) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(".bundled-") && name.as_ref() != marker_name {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        let _ = std::fs::write(&marker, "bundled");
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/bundled_extensions.rs"));
+
 impl ExtensionManager {
+    pub fn new_with_bundled(root: PathBuf) -> Self {
+        seed_bundled_extensions(&root);
+        Self::new(root)
+    }
+
     pub fn new(root: PathBuf) -> Self {
         let mut marketplace_sources = Vec::new();
         let bundled = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/extensions");
@@ -223,14 +277,28 @@ impl ExtensionManager {
             .collect()
     }
 
-    pub fn loaded_grammars(&self, workspace_trusted: bool) -> Vec<ContributedGrammar> {
-        let active = self.active_extensions(workspace_trusted);
-        let languages: Vec<manifest::LanguageContribution> = active
+    pub fn enabled_manifests(&self) -> Vec<&ExtensionManifest> {
+        self.registry
+            .installed()
+            .filter(|extension| extension.enabled)
+            .map(|extension| &extension.manifest)
+            .collect()
+    }
+
+    /// Grammars are declarative metadata and stay available in untrusted
+    /// workspaces; launching language servers or extension code remains gated.
+    pub fn loaded_grammars(&self, _workspace_trusted: bool) -> Vec<ContributedGrammar> {
+        let enabled = self
+            .registry
+            .installed()
+            .filter(|extension| extension.enabled)
+            .collect::<Vec<_>>();
+        let languages: Vec<manifest::LanguageContribution> = enabled
             .iter()
             .flat_map(|extension| extension.manifest.contributes.languages.iter().cloned())
             .collect();
         let mut grammars = Vec::new();
-        for extension in active {
+        for extension in enabled {
             for contribution in &extension.manifest.contributes.grammars {
                 let language_id = contribution.language.trim();
                 if language_id.is_empty() || contribution.path.trim().is_empty() {
@@ -285,6 +353,7 @@ impl ExtensionManager {
                 fingerprint_input.push_str(&text);
                 let fingerprint = fnv1a_hex(fingerprint_input.as_bytes());
                 grammars.push(ContributedGrammar {
+                    language: language_id.to_ascii_lowercase(),
                     extensions,
                     filenames,
                     fingerprint,
@@ -950,6 +1019,7 @@ pub fn language_contributions(
 
 #[derive(Clone, Debug)]
 pub struct ContributedGrammar {
+    pub language: String,
     pub extensions: Vec<String>,
     pub filenames: Vec<String>,
     pub fingerprint: String,

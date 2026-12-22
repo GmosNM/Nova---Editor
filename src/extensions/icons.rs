@@ -167,17 +167,34 @@ impl IconTheme {
     }
 
     fn resolve_language(&self, path: &Path) -> Option<&String> {
-        let language = crate::syntax::language_for_path(path)?;
-        let id = language.trim().to_ascii_lowercase();
+        let id = path
+            .extension()
+            .and_then(|extension| extension.to_str())?
+            .trim()
+            .to_ascii_lowercase();
         if let Some(definition) = self.language_ids.get(&id) {
             return Some(definition);
         }
         let aliases: &[&str] = match id.as_str() {
-            "bash" | "sh" | "shell" | "zsh" => &["shellscript", "bash"],
+            "bash" | "sh" | "shell" | "zsh" | "bashrc" | "zshrc" => {
+                &["shellscript", "bash", "shell"]
+            }
             "cs" => &["csharp"],
-            "md" => &["markdown"],
-            "typescriptreact" | "tsx" => &["typescriptreact", "typescript"],
+            "md" | "markdown" => &["markdown"],
+            "typescriptreact" | "tsx" => &["typescriptreact", "typescript", "tsx"],
             "javascriptreact" | "jsx" => &["javascriptreact", "javascript"],
+            "rs" => &["rust"],
+            "py" => &["python"],
+            "js" | "mjs" | "cjs" => &["javascript"],
+            "ts" | "mts" | "cts" => &["typescript"],
+            "htm" => &["html"],
+            "yml" => &["yaml"],
+            "cc" | "cxx" | "c++" | "hpp" | "hh" => &["cpp"],
+            "h" => &["c", "cpp"],
+            "kt" | "kts" => &["kotlin"],
+            "rb" => &["ruby"],
+            "ps1" | "psm1" | "psd1" => &["powershell"],
+            "json" | "jsonc" => &["json"],
             _ => &[],
         };
         aliases

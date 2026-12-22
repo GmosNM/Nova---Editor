@@ -1,0 +1,520 @@
+{
+  "name": "web",
+  "publisher": "nova",
+  "displayName": "Web Languages",
+  "description": "Language support for JavaScript, TypeScript, TSX, JSON, HTML, XML, CSS, and Markdown with TextMate grammars and extension-contributed language servers.",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Language Server"
+  ],
+  "activationEvents": [],
+  "capabilities": [
+    "process"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "javascript",
+        "label": "JavaScript",
+        "extensions": [
+          ".js",
+          ".mjs",
+          ".cjs",
+          ".jsx"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [
+          "$"
+        ],
+        "formatter": "prettier"
+      },
+      {
+        "id": "typescript",
+        "label": "TypeScript",
+        "extensions": [
+          ".ts",
+          ".mts",
+          ".cts"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [
+          "$"
+        ],
+        "formatter": "prettier"
+      },
+      {
+        "id": "tsx",
+        "label": "TypeScript React",
+        "extensions": [
+          ".tsx"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 2,
+        "indentSize": 2,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [
+          "$"
+        ],
+        "formatter": "prettier"
+      },
+      {
+        "id": "json",
+        "label": "JSON",
+        "extensions": [
+          ".json",
+          ".jsonc"
+        ],
+        "filenames": [],
+        "lineComment": null,
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "{",
+            "}"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "\"",
+            "\""
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "jq"
+      },
+      {
+        "id": "html",
+        "label": "HTML",
+        "extensions": [
+          ".html",
+          ".htm",
+          ".xhtml",
+          ".vue",
+          ".svelte"
+        ],
+        "filenames": [],
+        "lineComment": null,
+        "blockComment": {
+          "start": "<!--",
+          "end": "-->"
+        },
+        "indentStyle": "markup",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "prettier"
+      },
+      {
+        "id": "xml",
+        "label": "XML",
+        "extensions": [
+          ".xml",
+          ".svg",
+          ".xsl",
+          ".xsd"
+        ],
+        "filenames": [],
+        "lineComment": null,
+        "blockComment": {
+          "start": "<!--",
+          "end": "-->"
+        },
+        "indentStyle": "markup",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "prettier"
+      },
+      {
+        "id": "css",
+        "label": "CSS",
+        "extensions": [
+          ".css",
+          ".scss",
+          ".less"
+        ],
+        "filenames": [],
+        "lineComment": null,
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [
+          "-"
+        ],
+        "formatter": "prettier"
+      },
+      {
+        "id": "markdown",
+        "label": "Markdown",
+        "extensions": [
+          ".md",
+          ".markdown",
+          ".mdown",
+          ".mkd",
+          ".mdx"
+        ],
+        "filenames": [
+          "README.md",
+          "CHANGELOG.md",
+          "LICENSE.md"
+        ],
+        "lineComment": null,
+        "blockComment": {
+          "start": "<!--",
+          "end": "-->"
+        },
+        "indentStyle": "none",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "\"",
+            "\""
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "prettier"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "javascript",
+        "scopeName": "source.js",
+        "path": "grammars/javascript.json"
+      },
+      {
+        "language": "typescript",
+        "scopeName": "source.ts",
+        "path": "grammars/typescript.json"
+      },
+      {
+        "language": "tsx",
+        "scopeName": "source.tsx",
+        "path": "grammars/tsx.json"
+      },
+      {
+        "language": "json",
+        "scopeName": "source.json",
+        "path": "grammars/json.json"
+      },
+      {
+        "language": "html",
+        "scopeName": "text.html.basic",
+        "path": "grammars/html.json"
+      },
+      {
+        "language": "xml",
+        "scopeName": "text.xml",
+        "path": "grammars/xml.json"
+      },
+      {
+        "language": "css",
+        "scopeName": "source.css",
+        "path": "grammars/css.json"
+      },
+      {
+        "language": "markdown",
+        "scopeName": "text.html.markdown",
+        "path": "grammars/markdown.json"
+      }
+    ],
+    "lsp": [
+      {
+        "language": "javascript",
+        "name": "typescript-language-server",
+        "command": "typescript-language-server.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "javascript",
+        "fileExtensions": [
+          ".js",
+          ".mjs",
+          ".cjs",
+          ".jsx"
+        ],
+        "installHint": "typescript-language-server",
+        "installCommand": "npm install -g typescript typescript-language-server"
+      },
+      {
+        "language": "typescript",
+        "name": "typescript-language-server",
+        "command": "typescript-language-server.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "typescript",
+        "fileExtensions": [
+          ".ts",
+          ".mts",
+          ".cts"
+        ],
+        "installHint": "typescript-language-server",
+        "installCommand": "npm install -g typescript typescript-language-server"
+      },
+      {
+        "language": "tsx",
+        "name": "typescript-language-server",
+        "command": "typescript-language-server.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "typescriptreact",
+        "fileExtensions": [
+          ".tsx"
+        ],
+        "installHint": "typescript-language-server",
+        "installCommand": "npm install -g typescript typescript-language-server"
+      },
+      {
+        "language": "json",
+        "name": "vscode-json-language-server",
+        "command": "vscode-json-language-server.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "json",
+        "fileExtensions": [
+          ".json",
+          ".jsonc"
+        ],
+        "installHint": "vscode-langservers-extracted",
+        "installCommand": "npm install -g vscode-langservers-extracted"
+      },
+      {
+        "language": "html",
+        "name": "vscode-html-language-server",
+        "command": "vscode-html-language-server.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "html",
+        "fileExtensions": [
+          ".html",
+          ".htm"
+        ],
+        "installHint": "vscode-langservers-extracted",
+        "installCommand": "npm install -g vscode-langservers-extracted"
+      },
+      {
+        "language": "css",
+        "name": "vscode-css-language-server",
+        "command": "vscode-css-language-server.cmd",
+        "args": [
+          "--stdio"
+        ],
+        "languageId": "css",
+        "fileExtensions": [
+          ".css"
+        ],
+        "installHint": "vscode-langservers-extracted",
+        "installCommand": "npm install -g vscode-langservers-extracted"
+      },
+      {
+        "language": "markdown",
+        "name": "marksman",
+        "command": "marksman.exe",
+        "args": [
+          "server"
+        ],
+        "languageId": "markdown",
+        "fileExtensions": [
+          ".md",
+          ".markdown",
+          ".mdown",
+          ".mkd"
+        ],
+        "installHint": "marksman",
+        "installCommand": ""
+      }
+    ]
+  },
+  "icon": "assets/icon.svg",
+  "screenshots": [
+    "assets/screenshot.svg"
+  ]
+}

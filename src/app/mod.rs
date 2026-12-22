@@ -730,7 +730,7 @@ impl EditorApp {
                     .map(|directory| directory.join("extensions"))
                     .unwrap_or_else(|_| env::temp_dir().join("Nova").join("extensions"))
             });
-        let extensions = crate::extensions::ExtensionManager::new(extension_root);
+        let extensions = crate::extensions::ExtensionManager::new_with_bundled(extension_root);
         let mut syntax_highlighter = SyntaxHighlighter::default();
         syntax_highlighter.set_extension_grammars(extensions.loaded_grammars(true));
         let active_manifests: Vec<&crate::extensions::manifest::ExtensionManifest> = extensions
@@ -1402,7 +1402,8 @@ impl EditorApp {
 
     fn extension_lsp_servers(&self) -> Vec<lsp::ExtensionLspServer> {
         let manifests = self.active_extension_manifests();
-        let languages = crate::extensions::language_contributions(&manifests);
+        let enabled = self.extensions.enabled_manifests();
+        let languages = crate::extensions::language_contributions(&enabled);
         let mut servers = Vec::new();
         for manifest in manifests {
             if !manifest
@@ -1410,16 +1411,16 @@ impl EditorApp {
             {
                 continue;
             }
-            let id = manifest.id();
             for server in &manifest.contributes.lsp {
                 let language = server.language.trim();
                 if language.is_empty() || server.command.trim().is_empty() {
                     continue;
                 }
+                let language_lower = language.to_ascii_lowercase();
                 let mut file_extensions = server.file_extensions.clone();
                 if file_extensions.is_empty() {
-                    for (owner, contribution) in &languages {
-                        if owner == &id && contribution.id.eq_ignore_ascii_case(language) {
+                    for (_, contribution) in &languages {
+                        if contribution.id.eq_ignore_ascii_case(language) {
                             file_extensions.extend(contribution.extensions.iter().cloned());
                         }
                     }
@@ -1439,12 +1440,26 @@ impl EditorApp {
                 {
                     file_extensions.push(dot_extension.to_ascii_lowercase());
                 }
+                let name = if server.name.trim().is_empty() {
+                    manifest.display_name()
+                } else {
+                    server.name.trim().to_owned()
+                };
+                let language_id = server
+                    .language_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(language)
+                    .to_owned();
                 servers.push(lsp::ExtensionLspServer {
-                    language: language.to_ascii_lowercase(),
+                    language: language_lower,
+                    language_id,
                     program: server.command.clone(),
                     args: server.args.clone(),
-                    name: manifest.display_name(),
+                    name,
                     install_hint: server.install_hint.clone(),
+                    install_command: server.install_command.clone(),
                     file_extensions,
                 });
             }
@@ -1492,8 +1507,13 @@ impl EditorApp {
                 }
                 config.lsp.extra_paths = extra;
             }
-            let configuration =
-                lsp::resolve_lsp_configuration(workspace_root.as_deref(), Some(path.as_path()), &config);
+            let language = self.editor_language_id();
+            let configuration = lsp::resolve_lsp_configuration(
+                workspace_root.as_deref(),
+                Some(path.as_path()),
+                language.as_deref(),
+                &config,
+            );
             self.lsp
                 .open_document(&path, workspace_root.as_deref(), &source, &configuration);
         } else {

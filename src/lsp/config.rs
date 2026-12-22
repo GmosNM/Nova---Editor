@@ -1,6 +1,5 @@
 use super::python::{PythonEnvironment, clean_path, path_key, resolve_python_environment};
 use crate::settings::{EditorConfig, TypeCheckingMode};
-use crate::syntax::language_for_path;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -25,10 +24,11 @@ impl LspConfiguration {
 pub fn resolve_lsp_configuration(
     workspace_root: Option<&Path>,
     file: Option<&Path>,
+    language: Option<&str>,
     config: &EditorConfig,
 ) -> LspConfiguration {
     let python_environment = file
-        .filter(|path| language_for_path(path).as_deref() == Some("python"))
+        .filter(|_| language.is_some_and(|language| language.eq_ignore_ascii_case("python")))
         .and_then(|path| {
             resolve_python_environment(workspace_root, Some(path), &config.python.interpreter)
         });
@@ -129,7 +129,7 @@ mod tests {
         config.lsp.server_settings = r#"{"rust-analyzer":{"checkOnSave":false}}"#.to_owned();
 
         let configuration =
-            resolve_lsp_configuration(Some(Path::new(r"C:\workspace")), None, &config);
+            resolve_lsp_configuration(Some(Path::new(r"C:\workspace")), None, None, &config);
         assert_eq!(configuration.type_checking_mode, TypeCheckingMode::Strict);
         assert_eq!(
             configuration.extra_paths,

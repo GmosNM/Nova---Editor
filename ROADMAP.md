@@ -75,7 +75,8 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 - [x] Native Windows desktop app in Rust using `eframe`/`egui`.
 - [x] Tabs, split view, multi-cursor editing, undo/redo, autosave, configurable
   shortcuts, themes, and font sizing.
-- [x] Tree-sitter highlighting and Markdown preview.
+- [x] Lexical highlighting and Markdown preview (now extension-contributed
+  TextMate grammars and the bundled Markdown Preview extension).
 - [x] Explorer create/rename/delete/refresh and workspace tree.
 - [x] Find/replace, Find in Files replacement previews, Quick Open, go-to-line,
   and command palette.

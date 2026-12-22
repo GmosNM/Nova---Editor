@@ -63,6 +63,60 @@
       "rating": 0.0,
       "ratingCount": 0
     },
+    "nova.web": {
+      "verified": true,
+      "featured": true,
+      "categories": [
+        "Programming Languages",
+        "Formatters",
+        "Language Server"
+      ],
+      "tags": [
+        "javascript",
+        "typescript",
+        "html",
+        "css",
+        "json"
+      ],
+      "rating": 0.0,
+      "ratingCount": 0
+    },
+    "nova.systems": {
+      "verified": true,
+      "featured": true,
+      "categories": [
+        "Programming Languages",
+        "Formatters",
+        "Language Server"
+      ],
+      "tags": [
+        "c",
+        "cpp",
+        "csharp",
+        "go",
+        "java"
+      ],
+      "rating": 0.0,
+      "ratingCount": 0
+    },
+    "nova.scripting": {
+      "verified": true,
+      "featured": true,
+      "categories": [
+        "Programming Languages",
+        "Formatters",
+        "Language Server"
+      ],
+      "tags": [
+        "bash",
+        "powershell",
+        "ruby",
+        "php",
+        "sql"
+      ],
+      "rating": 0.0,
+      "ratingCount": 0
+    },
     "nova.nova-samples": {
       "verified": true,
       "featured": false,

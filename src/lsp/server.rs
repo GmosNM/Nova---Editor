@@ -1,232 +1,32 @@
 use super::protocol::*;
 use super::*;
 
-pub(super) fn install_command(language: &str) -> Option<&'static str> {
-    match language {
-        "bash" => Some("npm install -g bash-language-server"),
-        "c" | "cpp" => Some("winget install LLVM.LLVM"),
-        "csharp" => Some("dotnet tool install --global csharp-ls"),
-        "css" | "html" | "json" => Some("npm install -g vscode-langservers-extracted"),
-        "go" => Some("go install golang.org/x/tools/gopls@latest"),
-        "javascript" | "typescript" | "tsx" => {
-            Some("npm install -g typescript typescript-language-server")
-        }
-        "php" => Some("npm install -g intelephense"),
-        "python" => Some("npm install -g pyright"),
-        "ruby" => Some("gem install solargraph"),
-        "rust" => Some("rustup component add rust-analyzer"),
-        "toml" => Some("cargo install taplo-cli --locked"),
-        "yaml" => Some("npm install -g yaml-language-server"),
-        "powershell" => Some("cargo install pwsh-lsp"),
-        _ => None,
+pub(super) fn find_executable(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    if command.is_empty()
+        || command.contains(['\r', '\n', '\0', '"'])
+        || command.chars().any(|ch| ch.is_control())
+    {
+        return None;
     }
-}
-
-pub(super) fn server_spec(
-    language: &str,
-) -> Option<(&'static str, &'static [ServerCommand], &'static str)> {
-    const BASH: &[ServerCommand] = &[ServerCommand {
-        program: "bash-language-server.cmd",
-        args: &["start"],
-    }];
-    const C: &[ServerCommand] = &[ServerCommand {
-        program: "clangd.exe",
-        args: &[],
-    }];
-    const CPP: &[ServerCommand] = &[ServerCommand {
-        program: "clangd.exe",
-        args: &[],
-    }];
-    const CSHARP: &[ServerCommand] = &[
-        ServerCommand {
-            program: "csharp-ls.exe",
-            args: &[],
-        },
-        ServerCommand {
-            program: "OmniSharp.exe",
-            args: &["--languageserver"],
-        },
-    ];
-    const CSS: &[ServerCommand] = &[ServerCommand {
-        program: "vscode-css-language-server.cmd",
-        args: &["--stdio"],
-    }];
-    const DART: &[ServerCommand] = &[ServerCommand {
-        program: "dart.exe",
-        args: &["language-server", "--protocol=lsp"],
-    }];
-    const GO: &[ServerCommand] = &[ServerCommand {
-        program: "gopls.exe",
-        args: &["serve"],
-    }];
-    const HTML: &[ServerCommand] = &[ServerCommand {
-        program: "vscode-html-language-server.cmd",
-        args: &["--stdio"],
-    }];
-    const JAVA: &[ServerCommand] = &[ServerCommand {
-        program: "jdtls.cmd",
-        args: &[],
-    }];
-    const JAVASCRIPT: &[ServerCommand] = &[
-        ServerCommand {
-            program: "typescript-language-server.cmd",
-            args: &["--stdio"],
-        },
-        ServerCommand {
-            program: "vtsls.cmd",
-            args: &["--stdio"],
-        },
-    ];
-    const JSON: &[ServerCommand] = &[ServerCommand {
-        program: "vscode-json-language-server.cmd",
-        args: &["--stdio"],
-    }];
-    const KOTLIN: &[ServerCommand] = &[ServerCommand {
-        program: "kotlin-language-server.bat",
-        args: &[],
-    }];
-    const MARKDOWN: &[ServerCommand] = &[ServerCommand {
-        program: "marksman.exe",
-        args: &["server"],
-    }];
-    const PHP: &[ServerCommand] = &[
-        ServerCommand {
-            program: "intelephense.cmd",
-            args: &["--stdio"],
-        },
-        ServerCommand {
-            program: "phpactor.cmd",
-            args: &["language-server"],
-        },
-    ];
-    const PYTHON: &[ServerCommand] = &[
-        ServerCommand {
-            program: "pyright-langserver.cmd",
-            args: &["--stdio"],
-        },
-        ServerCommand {
-            program: "basedpyright-langserver.cmd",
-            args: &["--stdio"],
-        },
-        ServerCommand {
-            program: "pylsp.exe",
-            args: &[],
-        },
-    ];
-    const RUBY: &[ServerCommand] = &[ServerCommand {
-        program: "solargraph.cmd",
-        args: &["stdio"],
-    }];
-    const RUST: &[ServerCommand] = &[ServerCommand {
-        program: "rust-analyzer.exe",
-        args: &[],
-    }];
-    const SQL: &[ServerCommand] = &[ServerCommand {
-        program: "sqls.exe",
-        args: &[],
-    }];
-    const SWIFT: &[ServerCommand] = &[ServerCommand {
-        program: "sourcekit-lsp.exe",
-        args: &[],
-    }];
-    const TOML: &[ServerCommand] = &[ServerCommand {
-        program: "taplo.exe",
-        args: &["lsp", "stdio"],
-    }];
-    const TYPESCRIPT: &[ServerCommand] = JAVASCRIPT;
-    const YAML: &[ServerCommand] = &[ServerCommand {
-        program: "yaml-language-server.cmd",
-        args: &["--stdio"],
-    }];
-    const POWERSHELL: &[ServerCommand] = &[
-        ServerCommand {
-            program: "pwsh-lsp.exe",
-            args: &[],
-        },
-        ServerCommand {
-            program: "powershell-ls.cmd",
-            args: &[],
-        },
-    ];
-
-    match language {
-        "bash" => Some(("shellscript", BASH, "bash-language-server")),
-        "c" => Some(("c", C, "clangd")),
-        "cpp" => Some(("cpp", CPP, "clangd")),
-        "csharp" => Some(("csharp", CSHARP, "csharp-ls or OmniSharp")),
-        "css" => Some(("css", CSS, "vscode-langservers-extracted")),
-        "dart" => Some(("dart", DART, "Dart SDK")),
-        "go" => Some(("go", GO, "gopls")),
-        "html" => Some(("html", HTML, "vscode-langservers-extracted")),
-        "java" => Some(("java", JAVA, "Eclipse JDT Language Server (jdtls)")),
-        "javascript" => Some(("javascript", JAVASCRIPT, "typescript-language-server")),
-        "json" => Some(("json", JSON, "vscode-langservers-extracted")),
-        "kotlin" => Some(("kotlin", KOTLIN, "kotlin-language-server")),
-        "markdown" => Some(("markdown", MARKDOWN, "marksman")),
-        "php" => Some(("php", PHP, "intelephense or phpactor")),
-        "python" => Some(("python", PYTHON, "pyright or python-lsp-server")),
-        "ruby" => Some(("ruby", RUBY, "solargraph")),
-        "rust" => Some(("rust", RUST, "rust-analyzer")),
-        "sql" => Some(("sql", SQL, "sqls")),
-        "swift" => Some(("swift", SWIFT, "SourceKit-LSP")),
-        "toml" => Some(("toml", TOML, "taplo")),
-        "tsx" => Some(("typescriptreact", TYPESCRIPT, "typescript-language-server")),
-        "typescript" => Some(("typescript", TYPESCRIPT, "typescript-language-server")),
-        "yaml" => Some(("yaml", YAML, "yaml-language-server")),
-        "powershell" => Some(("powershell", POWERSHELL, "pwsh-lsp")),
-        _ => None,
+    let direct = PathBuf::from(command);
+    if Path::new(command).is_absolute() {
+        return direct.is_file().then_some(direct);
     }
-}
-
-pub(super) fn prioritize_candidates(
-    candidates: &[ServerCommand],
-    preferred: Option<&str>,
-) -> Vec<ServerCommand> {
-    let mut ordered = candidates.to_vec();
-    let Some(preferred) = preferred.map(str::trim).filter(|value| !value.is_empty()) else {
-        return ordered;
-    };
-    let preferred_lower = preferred.to_ascii_lowercase();
-    ordered.sort_by_key(|candidate| {
-        let program = candidate.program.to_ascii_lowercase();
-        let stem = candidate
-            .program
-            .rsplit_once('.')
-            .map(|(stem, _)| stem.to_ascii_lowercase())
-            .unwrap_or_else(|| program.clone());
-        let matches = program == preferred_lower
-            || stem == preferred_lower
-            || program.contains(&preferred_lower)
-            || preferred_lower.contains(&stem);
-        if matches { 0 } else { 1 }
-    });
-    ordered
-}
-
-pub(super) fn find_server(
-    candidates: &[ServerCommand],
-) -> Option<(PathBuf, &'static [&'static str], &'static str)> {
-    for candidate in candidates {
-        let output = Command::new("where.exe")
-            .arg(candidate.program)
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            continue;
-        }
-        let path = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .next()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from);
-        if let Some(path) = path {
-            return Some((path, candidate.args, candidate.program));
-        }
+    let output = Command::new("where.exe")
+        .arg(command)
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    None
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(PathBuf::from)
 }
 
 pub(super) fn can_reuse_server(
@@ -1509,31 +1309,7 @@ pub(super) fn extension_server_matches_path(server: &ExtensionLspServer, path: &
 }
 
 pub(super) fn find_extension_server(server: &ExtensionLspServer) -> Option<PathBuf> {
-    let command = server.program.trim();
-    if command.is_empty()
-        || command.contains(['\r', '\n', '\0', '"'])
-        || command.chars().any(|ch| ch.is_control())
-    {
-        return None;
-    }
-    let direct = PathBuf::from(command);
-    if Path::new(command).is_absolute() {
-        return direct.is_file().then_some(direct);
-    }
-    let output = Command::new("where.exe")
-        .arg(command)
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(PathBuf::from)
+    find_executable(&server.program)
 }
 
 fn server_process(program: &Path, args: &[String]) -> Command {

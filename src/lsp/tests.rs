@@ -34,17 +34,24 @@ fn server_events_wake_the_ui_without_periodic_polling() {
 }
 
 #[test]
-fn language_server_guides_are_contextual_per_language() {
-    let python = language_server_guide("python").unwrap();
-    assert!(python.server.contains("pyright"));
-    assert_eq!(python.install_command, Some("npm install -g pyright"));
-    let rust = language_server_guide("rust").unwrap();
-    assert_eq!(rust.server, "rust-analyzer");
-    assert_eq!(
-        rust.install_command,
-        Some("rustup component add rust-analyzer")
-    );
-    assert!(language_server_guide("unknown").is_none());
+fn bundled_language_extensions_declare_language_servers() {
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/extensions");
+    let rust = crate::extensions::manifest::load_manifest_from_dir(&examples.join("nova-rust"))
+        .expect("load rust extension");
+    assert!(rust.manifest.validate().is_empty(), "{:?}", rust.manifest.validate());
+    assert!(rust.manifest.contributes.lsp.iter().any(|server| {
+        server.language == "rust"
+            && server.command == "rust-analyzer.exe"
+            && server.install_command == "rustup component add rust-analyzer"
+    }));
+    assert!(rust.manifest.contributes.languages.iter().any(|language| language.id == "rust"));
+    let python = crate::extensions::manifest::load_manifest_from_dir(&examples.join("nova-python"))
+        .expect("load python extension");
+    assert!(python.manifest.validate().is_empty(), "{:?}", python.manifest.validate());
+    assert!(python.manifest.contributes.lsp.iter().any(|server| {
+        server.language == "python" && server.command == "pyright-langserver.cmd"
+    }));
+    assert!(python.manifest.contributes.languages.iter().any(|language| language.id == "python"));
 }
 
 #[test]
@@ -233,40 +240,6 @@ fn queued_changes_remain_ordered_across_document_switch_and_hover() {
         matches!(commands.pop_front(), Some(ClientCommand::Change { text, .. }) if text == "third")
     );
     assert!(commands.is_empty());
-}
-
-#[test]
-fn server_mapping_covers_all_highlighted_language_grammars() {
-    for language in [
-        "bash",
-        "c",
-        "cpp",
-        "csharp",
-        "css",
-        "dart",
-        "go",
-        "html",
-        "java",
-        "javascript",
-        "json",
-        "kotlin",
-        "markdown",
-        "php",
-        "python",
-        "ruby",
-        "rust",
-        "sql",
-        "swift",
-        "toml",
-        "tsx",
-        "typescript",
-        "yaml",
-    ] {
-        assert!(
-            server_spec(language).is_some(),
-            "missing language-server mapping for {language}"
-        );
-    }
 }
 
 #[test]
@@ -1982,6 +1955,8 @@ fn multi_server_fixture_server(
             args,
             name: name.to_owned(),
             install_hint: String::new(),
+            install_command: String::new(),
+            language_id: "multi-lang".to_owned(),
             file_extensions: vec![".multi".to_owned()],
         },
         log_path,

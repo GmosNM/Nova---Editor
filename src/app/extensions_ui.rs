@@ -424,12 +424,28 @@ impl EditorApp {
         context
     }
 
+    pub(super) fn enabled_language_contributions(&self) -> Vec<LanguageContribution> {
+        let manifests = self.extensions.enabled_manifests();
+        crate::extensions::language_contributions(&manifests)
+            .into_iter()
+            .map(|(_, language)| language)
+            .collect()
+    }
+
+    pub(super) fn language_profile_for_path(&self, path: Option<&Path>) -> language::LanguageProfile {
+        let contributions = self.enabled_language_contributions();
+        language::profile_for_path_from_contributions(path, &contributions)
+    }
+
+    pub(super) fn language_profile_count(&self) -> usize {
+        self.enabled_language_contributions().len()
+    }
+
     pub(super) fn extension_language_contribution_for_path(
         &self,
         path: &Path,
     ) -> Option<LanguageContribution> {
-        let manifests = self.active_extension_manifests();
-        let contributions = crate::extensions::language_contributions(&manifests);
+        let contributions = self.enabled_language_contributions();
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -438,7 +454,7 @@ impl EditorApp {
             .extension()
             .and_then(|extension| extension.to_str())
             .map(|extension| extension.trim_start_matches('.').to_ascii_lowercase());
-        for (_, language) in &contributions {
+        for language in &contributions {
             if language.id.trim().is_empty() {
                 continue;
             }
@@ -533,13 +549,7 @@ impl EditorApp {
 
     pub(super) fn editor_language_id(&self) -> Option<String> {
         let path = self.file.as_deref()?;
-        self.extension_language_for_path(path)
-            .or_else(|| syntax::language_for_path(path))
-            .or_else(|| {
-                path.extension()
-                    .and_then(|extension| extension.to_str())
-                    .map(|extension| extension.to_ascii_lowercase())
-            })
+        Some(self.language_id_for_path(path))
     }
 
     pub(super) fn extension_status_items(&self) -> Vec<ExtensionStatusItem> {

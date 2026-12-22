@@ -1,5 +1,5 @@
 use super::editing_tools::{
-    CaseTransform, apply_case_transform, comment_syntax_for_path, convert_line_indentation,
+    CaseTransform, apply_case_transform, convert_line_indentation,
 };
 use super::layout::declaration_scopes;
 use super::snippets::{SnippetContext, SnippetTemplate, expand_snippet};
@@ -437,37 +437,38 @@ fn case_transforms_cover_all_styles_and_multi_selection() {
 
 #[test]
 fn comment_metadata_and_line_and_block_comments() {
-    let rust = comment_syntax_for_path(Some(Path::new("src/main.rs")));
+    let profiles = EditorApp::new(None, String::new(), String::new());
+    let rust = profiles.comment_metadata_for_path(Some(Path::new("src/main.rs")));
     assert_eq!(
         (rust.language.as_str(), rust.line.as_deref(), rust.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
         ("Rust", Some("//"), Some(("/*", "*/")))
     );
-    let python = comment_syntax_for_path(Some(Path::new("script.py")));
+    let python = profiles.comment_metadata_for_path(Some(Path::new("script.py")));
     assert_eq!(
         (python.line.as_deref(), python.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
         (Some("#"), None)
     );
-    let html = comment_syntax_for_path(Some(Path::new("index.html")));
+    let html = profiles.comment_metadata_for_path(Some(Path::new("index.html")));
     assert_eq!(
         (html.line.as_deref(), html.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
         (None, Some(("<!--", "-->")))
     );
-    let sql = comment_syntax_for_path(Some(Path::new("query.sql")));
+    let sql = profiles.comment_metadata_for_path(Some(Path::new("query.sql")));
     assert_eq!(
         (sql.line.as_deref(), sql.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
         (Some("--"), Some(("/*", "*/")))
     );
-    let lua = comment_syntax_for_path(Some(Path::new("init.lua")));
+    let lua = profiles.comment_metadata_for_path(Some(Path::new("init.lua")));
     assert_eq!(
         (lua.line.as_deref(), lua.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
         (Some("--"), Some(("--[[", "]]")))
     );
-    let json = comment_syntax_for_path(Some(Path::new("data.json")));
+    let json = profiles.comment_metadata_for_path(Some(Path::new("data.json")));
     assert_eq!(
         (json.line.as_deref(), json.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
         (None, Some(("/*", "*/")))
     );
-    let default = comment_syntax_for_path(None);
+    let default = profiles.comment_metadata_for_path(None);
     assert_eq!(
         (default.line.as_deref(), default.block.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))),
         (Some("//"), Some(("/*", "*/")))

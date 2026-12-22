@@ -238,6 +238,70 @@
         ],
         "description": "Function returning Result"
       }
+    ],
+    "languages": [
+      {
+        "id": "rust",
+        "label": "Rust",
+        "extensions": [
+          ".rs"
+        ],
+        "filenames": [],
+        "lineComment": "//",
+        "blockComment": {
+          "start": "/*",
+          "end": "*/"
+        },
+        "indentStyle": "braces",
+        "preferTabs": false,
+        "tabSize": 4,
+        "indentSize": 4,
+        "bracketPairs": [
+          [
+            "(",
+            ")"
+          ],
+          [
+            "[",
+            "]"
+          ],
+          [
+            "{",
+            "}"
+          ],
+          [
+            "\"",
+            "\""
+          ],
+          [
+            "'",
+            "'"
+          ]
+        ],
+        "extraWordChars": [],
+        "formatter": "rustfmt"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "rust",
+        "scopeName": "source.rust",
+        "path": "grammars/rust.json"
+      }
+    ],
+    "lsp": [
+      {
+        "language": "rust",
+        "name": "rust-analyzer",
+        "command": "rust-analyzer.exe",
+        "args": [],
+        "languageId": "rust",
+        "fileExtensions": [
+          ".rs"
+        ],
+        "installHint": "rust-analyzer",
+        "installCommand": "rustup component add rust-analyzer"
+      }
     ]
   }
 }

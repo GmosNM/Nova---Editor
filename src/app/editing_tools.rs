@@ -58,39 +58,8 @@ pub(crate) fn comment_syntax_for_contribution(
     }
 }
 
-pub(crate) fn comment_syntax_for_path(path: Option<&Path>) -> CommentSyntax {
-    let extension = path
-        .and_then(|path| path.extension())
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    if let Some(profile) = extension
-        .as_deref()
-        .and_then(crate::language::profile_for_language)
-    {
-        return CommentSyntax::from_static(
-            if profile.id == "html" {
-                "Markup"
-            } else {
-                profile.label
-            },
-            profile.line_comment,
-            profile.block_comment,
-        );
-    }
-    match extension.as_deref() {
-        Some("xml" | "svg") => CommentSyntax::from_static("Markup", None, Some(("<!--", "-->"))),
-        Some("pyi") => CommentSyntax::from_static("Python", Some("#"), None),
-        Some("lua") => CommentSyntax::from_static("Lua", Some("--"), Some(("--[[", "]]"))),
-        Some("hs" | "lhs") => {
-            CommentSyntax::from_static("Haskell", Some("--"), Some(("{-", "-}")))
-        }
-        Some("tex") => CommentSyntax::from_static("TeX", Some("%"), None),
-        Some("ini" | "cfg") => CommentSyntax::from_static("INI", Some(";"), None),
-        Some("kt" | "kts" | "swift" | "php" | "scala" | "dart" | "zig") => {
-            CommentSyntax::from_static("C-style", Some("//"), Some(("/*", "*/")))
-        }
-        _ => CommentSyntax::from_static("Default", Some("//"), Some(("/*", "*/"))),
-    }
+pub(crate) fn comment_syntax_for_path(_path: Option<&Path>) -> CommentSyntax {
+    CommentSyntax::from_static("Plain Text", Some("//"), Some(("/*", "*/")))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -514,8 +483,8 @@ impl EditorApp {
 
     pub(super) fn word_range_at_cursor(&self) -> Option<(CursorPosition, CursorPosition)> {
         let col = self.col;
-        let extra = language::profile_for_path(self.file.as_deref()).extra_word_chars;
-        word_bounds_in_line(&self.lines[self.row], col, extra).map(|(start, end)| {
+        let extra = self.language_profile_for_path(self.file.as_deref()).extra_word_chars;
+        word_bounds_in_line(&self.lines[self.row], col, &extra).map(|(start, end)| {
             (
                 CursorPosition {
                     row: self.row,
@@ -1928,12 +1897,17 @@ impl EditorApp {
     }
 
     pub(super) fn comment_metadata(&self) -> CommentSyntax {
-        if let Some(language) = self.active_extension_language()
+        self.comment_metadata_for_path(self.file.as_deref())
+    }
+
+    pub(super) fn comment_metadata_for_path(&self, path: Option<&Path>) -> CommentSyntax {
+        if let Some(path) = path
+            && let Some(language) = self.extension_language_contribution_for_path(path)
             && (language.line_comment.is_some() || language.block_comment.is_some())
         {
             return comment_syntax_for_contribution(&language);
         }
-        comment_syntax_for_path(self.file.as_deref())
+        comment_syntax_for_path(path)
     }
 
     pub(super) fn toggle_comment(&mut self) {

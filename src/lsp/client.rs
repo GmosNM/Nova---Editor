@@ -425,25 +425,19 @@ impl LspClient {
         let root = workspace_root_owned
             .clone()
             .or_else(|| path.parent().map(Path::to_path_buf));
-        let mut language = language_for_path(path);
         let matching_path_server = self
             .extension_servers
             .iter()
             .find(|server| extension_server_matches_path(server, path))
             .cloned();
-        if let Some(server) = matching_path_server.as_ref() {
-            let unsupported_builtin = language
-                .as_deref()
-                .is_some_and(|language| server_spec(language).is_none());
-            let known_extension_language = language.as_deref().is_some_and(|language| {
-                self.extension_servers
-                    .iter()
-                    .any(|candidate| candidate.language.eq_ignore_ascii_case(language))
+        let language = matching_path_server
+            .as_ref()
+            .map(|server| server.language.clone())
+            .or_else(|| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .map(|extension| extension.to_ascii_lowercase())
             });
-            if language.is_none() || (unsupported_builtin && !known_extension_language) {
-                language = Some(server.language.clone());
-            }
-        }
         let mut configuration = configuration.clone();
         if language.as_deref() != Some("python") {
             configuration.python_environment = None;
@@ -465,104 +459,57 @@ impl LspClient {
 
         let Some(language) = language else {
             self.deactivate_document();
-            self.status = format!("No language server mapping for {}", path.display());
+            self.status = format!("No extension-contributed language server for {}", path.display());
             return;
         };
         let extension_candidates: Vec<ExtensionLspServer> = self
             .extension_servers
             .iter()
-            .filter(|server| server.language.eq_ignore_ascii_case(&language))
+            .filter(|server| {
+                server.language.eq_ignore_ascii_case(&language)
+                    || extension_server_matches_path(server, path)
+            })
             .cloned()
             .collect();
-        let extension_requested = !extension_candidates.is_empty();
-        let builtin_spec = server_spec(&language).map(|(language_id, candidates, hint)| {
-            (
-                language_id,
-                candidates,
-                hint,
-                prioritize_candidates(candidates, configuration.preferred_server(&language)),
-            )
-        });
-        if !extension_requested && builtin_spec.is_none() {
-            self.deactivate_document();
-            self.status = format!("No language server configured for {language}");
-            return;
-        }
-        let language_id = builtin_spec
-            .as_ref()
-            .map(|(language_id, _, _, _)| *language_id)
-            .unwrap_or(language.as_str());
-        let install_hint = builtin_spec
-            .as_ref()
-            .map(|(_, _, hint, _)| *hint)
-            .unwrap_or("the extension language server");
         let mut resolved: Vec<ResolvedServer> = Vec::new();
         let mut missing_extension: Option<ExtensionLspServer> = None;
         for server in &extension_candidates {
             if let Some(program) = find_extension_server(server) {
+                let language_id = if server.language_id.trim().is_empty() {
+                    language.clone()
+                } else {
+                    server.language_id.trim().to_owned()
+                };
                 resolved.push(ResolvedServer {
                     program,
                     args: server.args.clone(),
                     name: server.name.clone(),
-                    language_id: language_id.to_owned(),
+                    language_id,
                 });
             } else if missing_extension.is_none() {
                 missing_extension = Some(server.clone());
             }
         }
-        if extension_requested && resolved.is_empty() {
-            self.deactivate_document();
-            if let Some(server) = missing_extension.as_ref() {
-                let hint = if server.install_hint.trim().is_empty() {
-                    server.name.as_str()
-                } else {
-                    server.install_hint.trim()
+        if resolved.is_empty() && extension_candidates.is_empty() {
+            #[cfg(test)]
+            if let Some((program, args, name)) = self.server_override.clone() {
+                let language_id = match language.as_str() {
+                    "rs" => "rust",
+                    "py" => "python",
+                    other => other,
                 };
-                self.status = format!(
-                    "LSP: extension server `{}` command `{}` not found ({hint})",
-                    server.name, server.program
-                );
+                resolved.push(ResolvedServer {
+                    program,
+                    args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                    name: name.to_owned(),
+                    language_id: language_id.to_owned(),
+                });
             }
-            return;
         }
-        #[cfg(test)]
-        let test_override = if extension_requested {
-            None
-        } else {
-            self.server_override.clone().map(|(program, args, name)| ResolvedServer {
-                program,
-                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-                name: name.to_owned(),
-                language_id: language_id.to_owned(),
-            })
-        };
-        #[cfg(test)]
-        let use_builtin = extension_requested || test_override.is_none();
-        #[cfg(not(test))]
-        let use_builtin = true;
-        let builtin_resolved = if use_builtin {
-            builtin_spec
-                .as_ref()
-                .and_then(|(spec_language_id, _, _, ordered)| {
-                    find_server(ordered).map(|(program, args, name)| ResolvedServer {
-                        program,
-                        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-                        name: name.to_owned(),
-                        language_id: (*spec_language_id).to_owned(),
-                            })
-                })
-        } else {
-            None
-        };
-        #[cfg(test)]
-        let builtin_resolved = if let Some(spec) = test_override {
-            resolved.push(spec);
-            None
-        } else {
-            builtin_resolved
-        };
-        if let Some(spec) = builtin_resolved {
-            resolved.push(spec);
+        if extension_candidates.is_empty() && resolved.is_empty() {
+            self.deactivate_document();
+            self.status = format!("No language server configured for {language}");
+            return;
         }
         if resolved.is_empty() {
             self.deactivate_document();
@@ -576,8 +523,6 @@ impl LspClient {
                     "LSP: extension server `{}` command `{}` not found ({hint})",
                     server.name, server.program
                 );
-            } else {
-                self.status = format!("LSP: install {install_hint} and add it to PATH ({language})");
             }
             return;
         }

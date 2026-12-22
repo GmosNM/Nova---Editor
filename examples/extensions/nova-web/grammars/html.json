@@ -1,0 +1,32 @@
+{
+  "scopeName": "text.html.basic",
+  "patterns": [
+    {
+      "begin": "<!--",
+      "end": "-->",
+      "name": "comment.block.html"
+    },
+    {
+      "match": "</?[A-Za-z][A-Za-z0-9:-]*",
+      "name": "entity.name.tag"
+    },
+    {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double"
+    },
+    {
+      "begin": "'",
+      "end": "'",
+      "name": "string.quoted.single"
+    },
+    {
+      "match": "\\b[0-9]+\\b",
+      "name": "constant.numeric"
+    },
+    {
+      "match": ">",
+      "name": "punctuation"
+    }
+  ]
+}
