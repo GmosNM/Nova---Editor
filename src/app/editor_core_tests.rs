@@ -1601,6 +1601,88 @@ fn settings_window_renders_all_sections_and_search_finds_command_labels() {
 }
 
 #[test]
+fn settings_shows_and_searches_installed_extension_themes() {
+    let directory = temp_dir("settings-themes");
+    let extension_dir = directory
+        .join("extensions")
+        .join("installed")
+        .join("acme.theme-pack");
+    fs::create_dir_all(&extension_dir).unwrap();
+    fs::write(
+        extension_dir.join("night.json"),
+        r##"{"type":"dark","colors":{"editor.background":"#101820","editor.foreground":"#e0e0e0"}}"##,
+    )
+    .unwrap();
+    fs::write(
+        extension_dir.join("icons.json"),
+        r#"{"fileExtensions":{"rs":"_file_rust"}}"#,
+    )
+    .unwrap();
+    let manifest = serde_json::json!({
+        "name": "theme-pack",
+        "displayName": "Acme Theme Pack",
+        "publisher": "acme",
+        "version": "1.0.0",
+        "contributes": {
+            "themes": [{"label": "Night Ocean", "path": "./night.json", "uiTheme": "vs-dark"}],
+            "iconThemes": [{"id": "demo-icons", "label": "Demo Icons", "path": "./icons.json"}]
+        }
+    });
+    fs::write(extension_dir.join("package.json"), manifest.to_string()).unwrap();
+
+    let mut config = default_test_config();
+    config.ui.theme_extension = "acme.theme-pack:night-ocean".to_owned();
+    config.ui.icon_theme = "acme.theme-pack:demo-icons".to_owned();
+    let mut editor = EditorApp::new_with_config(
+        None,
+        String::new(),
+        String::new(),
+        config,
+        Some(directory.clone()),
+    );
+    editor.settings_open = true;
+    editor.settings_tab = 1;
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 900.0))),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    let texts = painted_texts(&output);
+    assert!(texts.iter().any(|text| text == "Extension color theme"));
+    assert!(
+        texts.iter().any(|text| text.contains("Night Ocean")),
+        "{texts:?}"
+    );
+
+    editor.settings_tab = 0;
+    editor.settings_search = "night ocean".to_owned();
+    output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    let texts = painted_texts(&output);
+    assert!(texts.iter().any(|text| text == "Extension color theme"));
+    assert!(
+        texts.iter().any(|text| text.contains("Night Ocean")),
+        "{texts:?}"
+    );
+
+    editor.settings_search = "demo icons".to_owned();
+    output = ctx.run_ui(raw.clone(), |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    output = ctx.run_ui(raw, |ui| editor.show_settings(ui.ctx()));
+    output.textures_delta.clear();
+    let texts = painted_texts(&output);
+    assert!(texts.iter().any(|text| text == "Right-side panel order"));
+    assert!(!texts.iter().any(|text| text == "Extension color theme"));
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
 fn settings_development_mode_shows_commit_controls() {
     let directory = temp_dir("settings-development");
     let mut editor = editor_with_config(&directory, default_test_config());

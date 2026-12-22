@@ -1597,6 +1597,35 @@ impl EditorApp {
                         tab == index
                     }
                 };
+                let (theme_search_terms, icon_theme_search_terms) = if searching {
+                    let mut themes = String::new();
+                    let mut icon_themes = String::new();
+                    for manifest in self.active_extension_manifests() {
+                        let manifest_id = manifest.id().to_ascii_lowercase();
+                        let display_name = manifest.display_name().to_ascii_lowercase();
+                        for theme in &manifest.contributes.themes {
+                            let theme_id = theme.id.to_ascii_lowercase();
+                            themes.push_str(&format!(
+                                " {} {manifest_id}:{theme_id} {theme_id} {display_name}",
+                                theme.label.to_lowercase()
+                            ));
+                        }
+                        for theme in &manifest.contributes.icon_themes {
+                            let theme_id = theme.id.to_ascii_lowercase();
+                            icon_themes.push_str(&format!(
+                                " {} {manifest_id}:{theme_id} {theme_id} {display_name}",
+                                theme.label.to_lowercase()
+                            ));
+                        }
+                    }
+                    (themes, icon_themes)
+                } else {
+                    (String::new(), String::new())
+                };
+                let theme_search_match =
+                    searching && theme_search_terms.contains(&query);
+                let icon_theme_search_match =
+                    searching && icon_theme_search_terms.contains(&query);
                 let key_command_match = searching
                     && command_definitions().iter().any(|definition| {
                         let binding = self
@@ -1686,7 +1715,7 @@ impl EditorApp {
                     if section(0, &section_labels[0], "word wrap indent format inlay hints vim cursor motion breadcrumbs minimap smooth sticky reduced blink") {
                         self.show_settings_general(ui);
                     }
-                    if section(1, &section_labels[1], "theme appearance colors overrides whitespace line endings rulers rainbow brackets current scope highlight") {
+                    if section(1, &section_labels[1], "theme appearance colors overrides whitespace line endings rulers rainbow brackets current scope highlight extension themes") || theme_search_match {
                         self.show_settings_appearance(ui);
                     }
                     if section(2, &section_labels[2], "font size line height fallback ligatures language sizes") {
@@ -2610,7 +2639,7 @@ impl EditorApp {
                     if section(8, &section_labels[8], "files autosave watcher external reload backups history version large file safety chord") {
                         self.show_settings_safety(ui);
                     }
-                    if section(9, &section_labels[9], "layout preset explorer dock docking panels right order panel order activity bar menu bar compact title bar traffic lights status bar status items icon icons icon theme mapping badges visibility theme preview theme editor import export") {
+                    if section(9, &section_labels[9], "layout preset explorer dock docking panels right order panel order activity bar menu bar compact title bar traffic lights status bar status items icon icons icon theme mapping badges visibility theme preview theme editor import export file icons downloaded icon themes") || icon_theme_search_match {
                         self.show_settings_ui_icons(ui);
                     }
                     if section(10, &section_labels[10], "languages language per-language tab size word wrap rulers formatter diagnostics format on save extension language override") {
@@ -3460,7 +3489,7 @@ impl EditorApp {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("Extension theme");
+            ui.label("Extension color theme");
             let selected_label = if self.settings_draft.ui.theme_extension.trim().is_empty() {
                 "Base theme".to_owned()
             } else {
@@ -3493,6 +3522,24 @@ impl EditorApp {
                     }
                 });
         });
+        if theme_options.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No extension color themes installed. Download a theme from Extensions > Marketplace, click Install extension in the review window, then select it here and save.",
+                )
+                .small()
+                .color(self.palette.muted),
+            );
+        } else {
+            ui.label(
+                RichText::new(format!(
+                    "{} color theme(s) available from installed extensions. Select one here and click Save settings to apply it.",
+                    theme_options.len()
+                ))
+                .small()
+                .color(self.palette.muted),
+            );
+        }
         let appearance_palette = self.palette;
         ui.horizontal_wrapped(|ui| {
             if ui.button("Import theme JSON...").clicked() {

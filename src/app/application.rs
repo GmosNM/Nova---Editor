@@ -2110,6 +2110,7 @@ impl EditorApp {
         self.show_debug_windows(&ctx);
         self.show_test_explorer(&ctx);
         self.show_extensions_window(&ctx);
+        self.show_extension_review_window(&ctx);
         if let Some(id) = live_region_id {
             let label = self.live_announcement.clone();
             let accesskit_ctx = ctx.clone();

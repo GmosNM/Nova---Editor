@@ -413,10 +413,7 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
                     warnings.push(format!("Theme '{label}' has no path; skipped."));
                     continue;
                 };
-                match resolve_package_path(root, path)
-                    .and_then(|path| fs::read_to_string(path).ok())
-                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                {
+                match load_vscode_json(root, path) {
                     Some(theme_json) => {
                         let ui_theme = theme_json
                             .get("type")
@@ -451,10 +448,7 @@ pub fn convert_package(root: &Path, package: &Value) -> Result<LoadedManifest, S
                     warnings.push(format!("Icon theme '{label}' has no path; skipped."));
                     continue;
                 };
-                match resolve_package_path(root, path)
-                    .and_then(|path| fs::read_to_string(path).ok())
-                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                {
+                match load_vscode_json(root, path) {
                     Some(theme_json) => {
                         let mut mappings = BTreeMap::new();
                         if let Some(extensions) =
@@ -856,6 +850,187 @@ fn normalize_hex(raw: &str) -> Option<String> {
     }
 }
 
+const MAX_VSCODE_JSON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_THEME_INCLUDE_DEPTH: usize = 8;
+
+fn strip_jsonc(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut uncommented = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            uncommented.push(byte);
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            uncommented.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'/' && index + 1 < bytes.len() {
+            if bytes[index + 1] == b'/' {
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' && bytes[index] != b'\r' {
+                    index += 1;
+                }
+                continue;
+            }
+            if bytes[index + 1] == b'*' {
+                index += 2;
+                while index + 1 < bytes.len()
+                    && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                {
+                    index += 1;
+                }
+                index = if index + 1 < bytes.len() {
+                    index + 2
+                } else {
+                    bytes.len()
+                };
+                uncommented.push(b' ');
+                continue;
+            }
+        }
+        uncommented.push(byte);
+        index += 1;
+    }
+    let mut cleaned = Vec::with_capacity(uncommented.len());
+    let mut index = 0;
+    in_string = false;
+    escaped = false;
+    while index < uncommented.len() {
+        let byte = uncommented[index];
+        if in_string {
+            cleaned.push(byte);
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            cleaned.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b',' {
+            let mut next = index + 1;
+            while next < uncommented.len() && uncommented[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next < uncommented.len()
+                && (uncommented[next] == b'}' || uncommented[next] == b']')
+            {
+                index += 1;
+                continue;
+            }
+        }
+        cleaned.push(byte);
+        index += 1;
+    }
+    cleaned
+}
+
+fn parse_jsonc(text: &str) -> Option<Value> {
+    let cleaned = strip_jsonc(text);
+    let bytes = cleaned.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&cleaned);
+    serde_json::from_slice(bytes).ok()
+}
+
+fn load_vscode_json(root: &Path, relative: &str) -> Option<Value> {
+    let resolved = resolve_package_path(root, relative)?;
+    let root_canonical = fs::canonicalize(root).ok()?;
+    load_vscode_json_path(&root_canonical, &resolved, 0)
+}
+
+fn load_vscode_json_path(root: &Path, path: &Path, depth: usize) -> Option<Value> {
+    if depth > MAX_THEME_INCLUDE_DEPTH {
+        return None;
+    }
+    let canonical = fs::canonicalize(path).ok()?;
+    if !canonical.starts_with(root) || !canonical.is_file() {
+        return None;
+    }
+    if fs::metadata(&canonical).ok()?.len() > MAX_VSCODE_JSON_BYTES as u64 {
+        return None;
+    }
+    let text = fs::read_to_string(&canonical).ok()?;
+    let mut value = parse_jsonc(&text)?;
+    if let Some(include) = value
+        .get("include")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    {
+        let parent = canonical.parent()?;
+        let base = load_vscode_json_path(
+            root,
+            &parent.join(include.replace('\\', "/")),
+            depth + 1,
+        )?;
+        value = merge_theme_json(base, value);
+    }
+    Some(value)
+}
+
+fn merge_theme_json(mut base: Value, overlay: Value) -> Value {
+    let (Some(base_object), Some(overlay_object)) = (base.as_object_mut(), overlay.as_object())
+    else {
+        return overlay;
+    };
+    for (key, value) in overlay_object {
+        if key == "include" {
+            continue;
+        }
+        if key == "colors" {
+            if let (Some(base_colors), Some(overlay_colors)) = (
+                base_object.get_mut("colors").and_then(Value::as_object_mut),
+                value.as_object(),
+            ) {
+                for (name, color) in overlay_colors {
+                    base_colors.insert(name.clone(), color.clone());
+                }
+            } else {
+                base_object.insert(key.clone(), value.clone());
+            }
+            continue;
+        }
+        if key == "tokenColors" {
+            if let (Some(base_tokens), Some(overlay_tokens)) = (
+                base_object
+                    .get_mut("tokenColors")
+                    .and_then(Value::as_array_mut),
+                value.as_array(),
+            ) {
+                let mut merged = overlay_tokens.clone();
+                merged.extend(base_tokens.iter().cloned());
+                *base_tokens = merged;
+            } else {
+                base_object.insert(key.clone(), value.clone());
+            }
+            continue;
+        }
+        base_object.insert(key.clone(), value.clone());
+    }
+    base
+}
+
 pub fn import_vscode_theme(
     id: &str,
     label: &str,
@@ -1162,6 +1337,115 @@ mod tests {
         assert_eq!(tasks[0].name, "Sample: check");
         assert_eq!(tasks[0].args, vec!["--check"]);
         assert!(loaded.manifest.validate().is_empty(), "{:?}", loaded.manifest.validate());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn imports_jsonc_theme_files_with_contains_and_includes() {
+        let dir = temp_dir("jsonc-theme");
+        fs::create_dir_all(dir.join("themes")).unwrap();
+        fs::write(
+            dir.join("themes/base.json"),
+            r##"{
+                // Base theme
+                "type": "dark",
+                "colors": {"editor.background": "#101010", "editor.foreground": "#eeeeee",},
+                "tokenColors": [
+                    {"scope": "comment", "settings": {"foreground": "#777777"}},
+                    {"scope": "keyword", "settings": {"foreground": "#cc66ff"}},
+                ],
+            }"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("themes/ocean.json"),
+            r##"{
+                /* inherit base colors */
+                "include": "./base.json",
+                "colors": {"editor.background": "#202020", "editor.foreground": "#f0f0f0",},
+                "tokenColors": [
+                    {"scope": "keyword", "settings": {"foreground": "#ff8800"}},
+                ],
+            }"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("icons.json"),
+            r##"{
+                // JSONC icon theme
+                "fileExtensions": {"rs": "_file_rust",},
+            }"##,
+        )
+        .unwrap();
+        let package = json!({
+            "name": "jsonc-theme",
+            "publisher": "acme",
+            "version": "1.0.0",
+            "contributes": {
+                "themes": [{"label": "Ocean JSONC", "path": "./themes/ocean.json", "uiTheme": "vs-dark"}],
+                "iconThemes": [{"id": "jsonc-icons", "label": "JSONC Icons", "path": "./icons.json"}]
+            }
+        });
+        let loaded = convert_package(&dir, &package).unwrap();
+        assert_eq!(loaded.manifest.contributes.themes.len(), 1);
+        let theme = &loaded.manifest.contributes.themes[0];
+        assert_eq!(theme.label, "Ocean JSONC");
+        assert_eq!(theme.colors.background.as_deref(), Some("#202020"));
+        assert_eq!(theme.colors.foreground.as_deref(), Some("#f0f0f0"));
+        assert_eq!(theme.colors.comment.as_deref(), Some("#777777"));
+        assert_eq!(theme.colors.keyword.as_deref(), Some("#ff8800"));
+        assert_eq!(loaded.manifest.contributes.icon_themes.len(), 1);
+        assert_eq!(
+            loaded.manifest.contributes.icon_themes[0]
+                .mappings
+                .get("rs")
+                .map(String::as_str),
+            Some("RS")
+        );
+        assert!(
+            loaded.manifest.validate().is_empty(),
+            "{:?}",
+            loaded.manifest.validate()
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn jsonc_theme_include_cannot_escape_package() {
+        let dir = temp_dir("jsonc-escape");
+        let outside = dir.parent().unwrap().join(format!(
+            "{}-outside.json",
+            dir.file_name().unwrap().to_string_lossy()
+        ));
+        fs::write(
+            &outside,
+            r##"{"type":"dark","colors":{"editor.background":"#123456"}}"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("theme.json"),
+            r##"{"include":"../outside.json"}"##,
+        )
+        .unwrap();
+        let package = json!({
+            "name": "escape-theme",
+            "publisher": "acme",
+            "version": "1.0.0",
+            "contributes": {
+                "themes": [{"label": "Escape", "path": "./theme.json", "uiTheme": "vs-dark"}]
+            }
+        });
+        let loaded = convert_package(&dir, &package).unwrap();
+        assert!(loaded.manifest.contributes.themes.is_empty());
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Theme file") && warning.contains("skipped")),
+            "{:?}",
+            loaded.warnings
+        );
+        let _ = fs::remove_file(&outside);
         fs::remove_dir_all(&dir).unwrap();
     }
 

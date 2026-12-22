@@ -797,9 +797,6 @@ impl EditorApp {
                 self.show_extensions_contents(ui);
             });
         self.extensions_ui.open = open;
-        if self.extensions_ui.review.is_some() {
-            self.show_extension_review_window(ctx);
-        }
     }
 
     fn show_extensions_contents(&mut self, ui: &mut egui::Ui) {
@@ -1328,7 +1325,7 @@ impl EditorApp {
         }
     }
 
-    fn show_extension_review_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_extension_review_window(&mut self, ctx: &egui::Context) {
         let Some(review) = self.extensions_ui.review.clone() else {
             return;
         };
@@ -1468,6 +1465,26 @@ impl EditorApp {
                                 &[&manifest],
                             );
                             show_palette_preview(ui, &preview);
+                        }
+                        if review.manifest.contributes.themes.len() > 1 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} color themes included.",
+                                    review.manifest.contributes.themes.len()
+                                ))
+                                .size(11.0)
+                                .color(self.palette.muted),
+                            );
+                        }
+                        if remote_review {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Theme packages become available in Settings only after you click Install extension: color themes under Appearance > Extension color theme, icon themes under UI & icons > File icons > Icon theme. Closing this review discards the downloaded package.",
+                                )
+                                .size(11.0)
+                                .color(self.palette.muted),
+                            );
                         }
                     });
                 ui.add_space(6.0);
