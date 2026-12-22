@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::manifest::EXTENSION_API_VERSION;
 use super::marketplace::{
-    RemoteExtension, RemoteExtensionSource, RemoteSearchResult, https_host,
+    RemoteExtension, RemoteExtensionSource, RemoteLanguage, RemoteSearchResult, https_host,
     is_allowed_catalog_download_url, is_allowed_github_pages_url, is_github_pages_host,
     run_curl,
 };
@@ -59,6 +59,16 @@ struct RawCatalogExtension {
     sha256: String,
     min_api_version: u32,
     featured: bool,
+    languages: Vec<RawCatalogLanguage>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCatalogLanguage {
+    id: String,
+    label: String,
+    extensions: Vec<String>,
+    filenames: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -154,14 +164,25 @@ pub fn search(
             if terms.is_empty() {
                 return true;
             }
+            let language_terms = entry
+                .languages
+                .iter()
+                .flat_map(|language| {
+                    std::iter::once(language.label.clone())
+                        .chain(std::iter::once(language.id.clone()))
+                        .chain(language.extensions.iter().cloned())
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
             let haystack = format!(
-                "{} {} {} {} {} {}",
+                "{} {} {} {} {} {} {}",
                 entry.id,
                 entry.display_name,
                 entry.description,
                 entry.publisher_display,
                 entry.categories.join(" "),
-                entry.name
+                entry.name,
+                language_terms
             )
             .to_ascii_lowercase();
             terms.iter().all(|term| haystack.contains(term))
@@ -374,6 +395,72 @@ fn build_entry(
     } else {
         publisher.clone()
     };
+    let mut languages: Vec<RemoteLanguage> = Vec::new();
+    for raw_language in item.languages.into_iter().take(64) {
+        let id = raw_language.id.trim().to_ascii_lowercase();
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '#'))
+        {
+            continue;
+        }
+        if languages.iter().any(|existing| existing.id == id) {
+            continue;
+        }
+        let label = if raw_language.label.trim().is_empty() {
+            id.clone()
+        } else {
+            raw_language.label.trim().chars().take(64).collect()
+        };
+        let mut extensions: Vec<String> = Vec::new();
+        for candidate in raw_language.extensions {
+            let normalized = candidate
+                .trim()
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
+            if normalized.is_empty()
+                || normalized.len() > 24
+                || !normalized
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '#'))
+                || extensions.contains(&normalized)
+            {
+                continue;
+            }
+            extensions.push(normalized);
+            if extensions.len() >= 32 {
+                break;
+            }
+        }
+        let mut filenames: Vec<String> = Vec::new();
+        for candidate in raw_language.filenames {
+            let trimmed = candidate.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 128
+                || trimmed.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+                || filenames
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+            {
+                continue;
+            }
+            filenames.push(trimmed.to_string());
+            if filenames.len() >= 32 {
+                break;
+            }
+        }
+        if extensions.is_empty() && filenames.is_empty() {
+            continue;
+        }
+        languages.push(RemoteLanguage {
+            id,
+            label,
+            extensions,
+            filenames,
+        });
+    }
     Some(RemoteExtension {
         id,
         publisher,
@@ -388,6 +475,7 @@ fn build_entry(
         rating_count: item.rating_count,
         verified: item.verified || item.featured,
         categories,
+        languages,
         download_url,
         sha256: Some(sha256),
         icon_url,
@@ -574,6 +662,17 @@ mod tests {
                     "version": "1.0.0",
                     "categories": ["Programming Languages"],
                     "tags": ["rust", "cargo"],
+                    "languages": [
+                        {
+                            "id": " Rust ",
+                            "label": "Rust",
+                            "extensions": [".RS", " rs ", "bad/ext", ""],
+                            "filenames": ["Cargo.toml", "cargo.toml"]
+                        },
+                        { "id": "rust", "label": "Duplicate", "extensions": ["rs"] },
+                        { "id": "bad/id", "extensions": ["foo"] },
+                        { "id": "empty", "extensions": [""] }
+                    ],
                     "icon": "icons/rust.svg",
                     "screenshots": ["screenshots/rust.png"],
                     "releaseTag": "extensions-v1",
@@ -634,6 +733,12 @@ mod tests {
         );
         assert!(entry.verified);
         assert_eq!(entry.sha256.as_deref(), Some("ab".repeat(32).as_str()));
+        assert_eq!(entry.languages.len(), 1);
+        let language = &entry.languages[0];
+        assert_eq!(language.id, "rust");
+        assert_eq!(language.label, "Rust");
+        assert_eq!(language.extensions, vec!["rs".to_string()]);
+        assert_eq!(language.filenames, vec!["Cargo.toml".to_string()]);
     }
 
     #[test]

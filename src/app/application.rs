@@ -1722,20 +1722,32 @@ impl EditorApp {
                     }
                     if status_bar_config.show_language
                         && status_window_width >= 980.0
-                        && status_bar_button(
+                    {
+                        let language_label = self
+                            .active_extension_language()
+                            .map(|language| {
+                                if language.label.trim().is_empty() {
+                                    language.id
+                                } else {
+                                    language.label.trim().to_string()
+                                }
+                            })
+                            .unwrap_or_else(|| "Plain Text".to_string());
+                        if status_bar_button(
                             ui,
-                            "Language",
+                            &language_label,
                             StatusBarIcon::Dot(lsp_color),
                             None,
                             true,
                             &self.palette,
                         )
-                        .on_hover_text(
-                            "Language status center\nCapabilities, progress, logs, trace, workspace folders, configuration, and managed server install",
-                        )
+                        .on_hover_text(format!(
+                            "Language: {language_label}\nLanguage status center\nCapabilities, progress, logs, trace, workspace folders, configuration, and managed server install"
+                        ))
                         .clicked()
-                    {
-                        self.lsp_tools.language_status_open = true;
+                        {
+                            self.lsp_tools.language_status_open = true;
+                        }
                     }
                     if lsp_state == LspStatus::Error && status_window_width >= 900.0 {
                         let error_label = self
@@ -1989,10 +2001,13 @@ impl EditorApp {
                     });
                 } else if self.reviewing_ai_change() {
                     self.show_ai_review(ui);
-                } else if self.split.is_some() {
-                    self.show_split_editor(ui, &ctx);
                 } else {
-                    self.show_active_document(ui, &ctx);
+                    self.show_language_extension_banner(ui, &ctx);
+                    if self.split.is_some() {
+                        self.show_split_editor(ui, &ctx);
+                    } else {
+                        self.show_active_document(ui, &ctx);
+                    }
                 }
             })
             .response

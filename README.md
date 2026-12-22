@@ -148,7 +148,7 @@ commands.
 
 ### Get language help
 
-Language profiles, TextMate grammars, and language server declarations are extension-driven. Nova bundles first-party `nova-rust`, `nova-python`, `nova-web`, `nova-systems`, and `nova-scripting` packages covering Rust, Python, JavaScript/TypeScript, JSON, HTML/XML/CSS/Markdown, C/C++/C#/Java/Go/Dart/Kotlin/Swift, and Bash/PowerShell/Ruby/PHP/SQL/TOML/YAML/INI/Lua/Haskell/LaTeX; install marketplace extensions to add more. Nova itself has no built-in language parsers or LSP server map.
+Language profiles, TextMate grammars, and language server declarations are extension-driven. Nova bundles first-party `nova-rust`, `nova-python`, `nova-web`, `nova-systems`, and `nova-scripting` packages covering Rust, Python, JavaScript/TypeScript, JSON, HTML/XML/CSS/Markdown, C/C++/C#/Java/Go/Dart/Kotlin/Swift, and Bash/PowerShell/Ruby/PHP/SQL/TOML/YAML/INI/Lua/Haskell/LaTeX; install marketplace extensions to add more. Nova itself has no built-in language parsers or LSP server map. When you open a file whose language is not covered by an enabled extension, Nova auto-detects it and offers to enable or download the matching extension from the catalog.
 
 Nova connects to language servers declared by extensions (LSP) for completion, hover help, signature help, diagnostics, formatting, code actions, rename, references, definitions, and symbols.
 

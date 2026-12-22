@@ -2,10 +2,12 @@ use super::*;
 use crate::extensions::manifest::{
     ConfigPropertySchema, ExtensionManifest, LanguageContribution, StatusAlignment,
 };
-use crate::extensions::marketplace::{RemoteExtension, RemoteSearchResult};
+use crate::extensions::marketplace::{
+    RemoteExtension, RemoteLanguage, RemoteSearchResult,
+};
 use crate::extensions::registry::{MarketplaceScan, PackageReview};
 use crate::extensions::{LintDiagnostic, extension_templates};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const REMOTE_PAGE_SIZE: u32 = 24;
 
@@ -52,6 +54,97 @@ pub(super) struct ExtensionsUiState {
     pub remote_media: extension_media::MarketplaceMedia,
     pub remote_show_media: bool,
     pub remote_review_source: String,
+    pub language_catalog: Option<Vec<RemoteExtension>>,
+    pub language_catalog_job: Option<Receiver<Result<Vec<RemoteExtension>, String>>>,
+    pub language_catalog_source: String,
+    pub language_catalog_error: Option<String>,
+    pub language_prompt_dismissed: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct LanguagePathTarget {
+    pub file_name: String,
+    pub extension: Option<String>,
+    pub trigger: String,
+}
+
+impl LanguagePathTarget {
+    pub(super) fn from_path(path: &Path) -> Option<Self> {
+        let file_name = path.file_name()?.to_str()?.trim().to_string();
+        if file_name.is_empty() {
+            return None;
+        }
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(|extension| extension.trim_start_matches('.').to_ascii_lowercase())
+            .filter(|extension| !extension.is_empty());
+        let trigger = extension
+            .as_ref()
+            .map(|extension| format!(".{extension}"))
+            .unwrap_or_else(|| file_name.clone());
+        Some(Self {
+            file_name,
+            extension,
+            trigger,
+        })
+    }
+
+    pub(super) fn is_plain_text(&self) -> bool {
+        self.extension
+            .as_deref()
+            .is_some_and(|extension| matches!(extension, "txt" | "text" | "log"))
+    }
+
+    fn match_tier(&self, filenames: &[String], extensions: &[String]) -> Option<u8> {
+        if filenames
+            .iter()
+            .any(|candidate| candidate.trim().eq_ignore_ascii_case(&self.file_name))
+        {
+            return Some(2);
+        }
+        let extension = self.extension.as_deref()?;
+        extensions.iter().any(|candidate| {
+            candidate
+                .trim()
+                .trim_start_matches('.')
+                .eq_ignore_ascii_case(extension)
+        }).then_some(1)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum LanguageExtensionAction {
+    Enable {
+        extension_id: String,
+        display_name: String,
+    },
+    Download(RemoteExtension),
+    Browse {
+        query: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct LanguageExtensionSuggestion {
+    pub key: String,
+    pub language_label: String,
+    pub trigger: String,
+    pub action: LanguageExtensionAction,
+}
+
+struct DisabledLanguageMatch {
+    tier: u8,
+    key: String,
+    extension_id: String,
+    display_name: String,
+    language_label: String,
+}
+
+struct CatalogLanguageCandidate<'a> {
+    tier: u8,
+    entry: &'a RemoteExtension,
+    language: &'a RemoteLanguage,
 }
 
 #[derive(Clone, Debug)]
@@ -163,8 +256,338 @@ impl EditorApp {
         if self.extensions_ui.open {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        self.poll_language_catalog(ctx);
         if self.extension_revision_seen != self.extensions.revision {
             self.on_extensions_changed();
+        }
+    }
+
+    fn effective_catalog_url(&self) -> String {
+        let configured_url = self.extensions_ui.remote_catalog_url.trim().to_string();
+        if configured_url.is_empty() {
+            crate::extensions::catalog::configured_catalog_url()
+        } else {
+            configured_url
+        }
+    }
+
+    fn poll_language_catalog(&mut self, ctx: &egui::Context) {
+        let catalog_url = self.effective_catalog_url();
+        if !self.extensions_ui.language_catalog_source.is_empty()
+            && self.extensions_ui.language_catalog_source != catalog_url
+        {
+            self.extensions_ui.language_catalog = None;
+            self.extensions_ui.language_catalog_error = None;
+            self.extensions_ui.language_catalog_job = None;
+            self.extensions_ui.language_catalog_source.clear();
+        }
+        if self.extensions_ui.language_catalog_job.is_some() {
+            let outcome = self
+                .extensions_ui
+                .language_catalog_job
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(result) => Some(Ok(result)),
+                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                        "Language extension catalog task stopped unexpectedly".to_string(),
+                    )),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+            match outcome {
+                Some(Ok(Ok(entries))) => {
+                    self.extensions_ui.language_catalog_job = None;
+                    self.extensions_ui.language_catalog = Some(entries);
+                    self.extensions_ui.language_catalog_error = None;
+                }
+                Some(Ok(Err(error))) | Some(Err(error)) => {
+                    self.extensions_ui.language_catalog_job = None;
+                    self.extensions_ui.language_catalog_error = Some(error);
+                }
+                None => ctx.request_repaint_after(Duration::from_millis(80)),
+            }
+        }
+        if self.extensions_ui.language_catalog.is_some()
+            || self.extensions_ui.language_catalog_error.is_some()
+            || self.extensions_ui.language_catalog_job.is_some()
+        {
+            return;
+        }
+        let Some(path) = self.file.as_deref() else {
+            return;
+        };
+        if self.extension_language_contribution_for_path(path).is_some() {
+            return;
+        }
+        let Some(target) = LanguagePathTarget::from_path(path) else {
+            return;
+        };
+        if target.is_plain_text() {
+            return;
+        }
+        if let Some(installed) = self.disabled_language_match(&target)
+            && !self
+                .extensions_ui
+                .language_prompt_dismissed
+                .contains(&installed.key)
+        {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let thread_url = catalog_url.clone();
+        std::thread::spawn(move || {
+            let result = crate::extensions::catalog::fetch_catalog(&thread_url)
+                .map(|document| document.entries);
+            let _ = sender.send(result);
+        });
+        self.extensions_ui.language_catalog_source = catalog_url;
+        self.extensions_ui.language_catalog_job = Some(receiver);
+        ctx.request_repaint();
+    }
+
+    fn disabled_language_match(&self, target: &LanguagePathTarget) -> Option<DisabledLanguageMatch> {
+        let mut best: Option<DisabledLanguageMatch> = None;
+        for installed in self.extensions.registry().installed() {
+            if installed.enabled {
+                continue;
+            }
+            let extension_id = installed.manifest.id();
+            let display_name = installed.manifest.display_name();
+            for language in &installed.manifest.contributes.languages {
+                if language.id.trim().is_empty() {
+                    continue;
+                }
+                let Some(tier) = target.match_tier(&language.filenames, &language.extensions)
+                else {
+                    continue;
+                };
+                let replace = best
+                    .as_ref()
+                    .is_none_or(|current| tier > current.tier);
+                if replace {
+                    let language_label = if language.label.trim().is_empty() {
+                        language.id.clone()
+                    } else {
+                        language.label.trim().to_string()
+                    };
+                    best = Some(DisabledLanguageMatch {
+                        tier,
+                        key: format!("enable:{extension_id}"),
+                        extension_id: extension_id.clone(),
+                        display_name: display_name.clone(),
+                        language_label,
+                    });
+                }
+            }
+        }
+        best
+    }
+
+    fn catalog_language_candidates<'a>(
+        &self,
+        entries: &'a [RemoteExtension],
+        target: &LanguagePathTarget,
+    ) -> Vec<CatalogLanguageCandidate<'a>> {
+        let mut candidates = Vec::new();
+        for entry in entries {
+            let mut best: Option<(u8, &RemoteLanguage)> = None;
+            for language in &entry.languages {
+                let Some(tier) = target.match_tier(&language.filenames, &language.extensions)
+                else {
+                    continue;
+                };
+                if best.is_none_or(|(current, _)| tier > current) {
+                    best = Some((tier, language));
+                }
+            }
+            if let Some((tier, language)) = best {
+                candidates.push(CatalogLanguageCandidate {
+                    tier,
+                    entry,
+                    language,
+                });
+            }
+        }
+        candidates.sort_by(|left, right| {
+            right
+                .tier
+                .cmp(&left.tier)
+                .then_with(|| right.entry.verified.cmp(&left.entry.verified))
+                .then_with(|| right.entry.downloads.cmp(&left.entry.downloads))
+                .then_with(|| right.entry.rating.total_cmp(&left.entry.rating))
+                .then_with(|| left.entry.id.cmp(&right.entry.id))
+        });
+        candidates
+    }
+
+    pub(super) fn language_extension_suggestion(
+        &self,
+    ) -> Option<LanguageExtensionSuggestion> {
+        let path = self.file.as_deref()?;
+        if self.extension_language_contribution_for_path(path).is_some() {
+            return None;
+        }
+        let target = LanguagePathTarget::from_path(path)?;
+        if target.is_plain_text() {
+            return None;
+        }
+        let dismissed = &self.extensions_ui.language_prompt_dismissed;
+        if let Some(installed) = self.disabled_language_match(&target)
+            && !dismissed.contains(&installed.key)
+        {
+            return Some(LanguageExtensionSuggestion {
+                key: installed.key,
+                language_label: installed.language_label,
+                trigger: target.trigger,
+                action: LanguageExtensionAction::Enable {
+                    extension_id: installed.extension_id,
+                    display_name: installed.display_name,
+                },
+            });
+        }
+        if let Some(entries) = &self.extensions_ui.language_catalog {
+            let candidates = self.catalog_language_candidates(entries, &target);
+            if let Some(candidate) = candidates.first() {
+                let key = format!("download:{}", candidate.entry.id);
+                if dismissed.contains(&key) {
+                    return None;
+                }
+                let language_label = if candidate.language.label.trim().is_empty() {
+                    candidate.language.id.clone()
+                } else {
+                    candidate.language.label.trim().to_string()
+                };
+                return Some(LanguageExtensionSuggestion {
+                    key,
+                    language_label,
+                    trigger: target.trigger,
+                    action: LanguageExtensionAction::Download(candidate.entry.clone()),
+                });
+            }
+        } else if self.extensions_ui.language_catalog_error.is_none() {
+            return None;
+        }
+        let extension = target.extension.as_deref()?;
+        let key = format!("browse:{extension}");
+        if dismissed.contains(&key) {
+            return None;
+        }
+        Some(LanguageExtensionSuggestion {
+            key,
+            language_label: extension.to_ascii_uppercase(),
+            trigger: target.trigger,
+            action: LanguageExtensionAction::Browse {
+                query: extension.to_string(),
+            },
+        })
+    }
+
+    pub(super) fn show_language_extension_banner(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+    ) {
+        let Some(suggestion) = self.language_extension_suggestion() else {
+            return;
+        };
+        let mut clicked_action: Option<LanguageExtensionAction> = None;
+        let mut dismissed = false;
+        egui::Frame::NONE
+            .fill(self.palette.surface)
+            .stroke(Stroke::new(1.0, self.palette.accent))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    let detected = match &suggestion.action {
+                        LanguageExtensionAction::Enable { .. }
+                        | LanguageExtensionAction::Download(_) => format!(
+                            "Detected {} ({}) - no active extension provides language support.",
+                            suggestion.language_label, suggestion.trigger
+                        ),
+                        LanguageExtensionAction::Browse { .. } => format!(
+                            "No catalog language extension was found for {} files.",
+                            suggestion.trigger
+                        ),
+                    };
+                    ui.label(RichText::new(detected).strong().color(self.palette.text));
+                    match &suggestion.action {
+                        LanguageExtensionAction::Enable {
+                            extension_id: _,
+                            display_name,
+                        } => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{display_name} is installed but disabled."
+                                ))
+                                .color(self.palette.muted),
+                            );
+                            if ui.button(format!("Enable {display_name}")).clicked() {
+                                clicked_action = Some(suggestion.action.clone());
+                            }
+                        }
+                        LanguageExtensionAction::Download(entry) => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Install {} v{} to add it.",
+                                    entry.display_name, entry.version
+                                ))
+                                .color(self.palette.muted),
+                            );
+                            if ui
+                                .button(format!("Download {}", entry.display_name))
+                                .clicked()
+                            {
+                                clicked_action = Some(suggestion.action.clone());
+                            }
+                        }
+                        LanguageExtensionAction::Browse { .. } => {
+                            if ui.button("Search marketplace").clicked() {
+                                clicked_action = Some(suggestion.action.clone());
+                            }
+                        }
+                    }
+                    if ui
+                        .button("Dismiss")
+                        .on_hover_text("Hide this language suggestion for this session.")
+                        .clicked()
+                    {
+                        dismissed = true;
+                    }
+                });
+            });
+        ui.add_space(6.0);
+        if dismissed {
+            self.extensions_ui
+                .language_prompt_dismissed
+                .insert(suggestion.key.clone());
+            return;
+        }
+        let Some(action) = clicked_action else {
+            return;
+        };
+        match action {
+            LanguageExtensionAction::Enable {
+                extension_id,
+                display_name,
+            } => match self.extensions.set_enabled(&extension_id, true) {
+                Ok(()) => {
+                    self.on_extensions_changed();
+                    self.status = format!("Enabled {display_name} for language support");
+                }
+                Err(error) => {
+                    self.status = format!("Could not enable {display_name}: {error}");
+                }
+            },
+            LanguageExtensionAction::Download(entry) => {
+                self.start_remote_download(ctx, entry);
+            }
+            LanguageExtensionAction::Browse { query } => {
+                self.open_extension_manager(Some(0));
+                self.extensions_ui.query = query.clone();
+                self.extensions_ui.focus_search = true;
+                self.start_remote_search(ctx, query, 1, false);
+            }
         }
     }
 

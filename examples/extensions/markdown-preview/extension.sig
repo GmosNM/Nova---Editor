@@ -1,0 +1,6 @@
+{
+  "algorithm": "ed25519",
+  "key_id": "fb011b4c2e2b9bda",
+  "public_key": "2a0ca3dc4851619c8221f4b7ed75dbfe7c3a62e940638e8583141db99e28f807",
+  "signature": "b24312102a7395d0676d15fbfb2953fa2c18187cfe2e4fe8d15f9e6bfd2ff3037dce257521b0d23e86d9874eeb179b429e46c8eb3eaf70bae15a7b4f91997401"
+}

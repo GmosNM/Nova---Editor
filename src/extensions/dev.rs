@@ -289,7 +289,7 @@ pub fn run_extension_cli(args: &[String]) -> i32 {
         }
         "verify" => {
             let mut dir = None;
-            let mut store = TrustStore::default();
+            let mut store = TrustStore::with_builtin_keys();
             let mut index = 1;
             while index < args.len() {
                 match args[index].as_str() {
@@ -439,7 +439,7 @@ fn validate_extension_cli(dir: &Path, trusted_keys: Option<&Path>) -> Result<(),
     let errors = loaded.manifest.validate();
     let store = trusted_keys
         .map(TrustStore::load)
-        .unwrap_or_default();
+        .unwrap_or_else(TrustStore::with_builtin_keys);
     let signature = verify_package(dir, &store);
     println!(
         "{} v{} ({}) · API v{} · Nova extension",

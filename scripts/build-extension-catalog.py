@@ -10,7 +10,10 @@ import json
 import os
 import re
 import shutil
+import struct
+import subprocess
 import sys
+import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -29,6 +32,11 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 VERSION_RE = re.compile(r"^[0-9A-Za-z._-]+$")
 ASSET_RE = re.compile(r"^[0-9A-Za-z._-]+$")
 FIXED_ZIP_TIME = (2020, 1, 1, 0, 0, 0)
+SIGNATURE_FILE = "extension.sig"
+SIGNATURE_DIGEST_PREFIX = b"nova-extension-package-v1\0"
+PRIVATE_KEY_PREFIX = "nova-ed25519-pkcs8:"
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+SIGNING_KEY_ENV = "NOVA_EXTENSION_SIGNING_KEY"
 
 
 class BuildError(Exception):
@@ -118,6 +126,37 @@ def parse_manifest(package_dir: Path) -> dict:
         for item in (raw.get("screenshots", []) if isinstance(raw.get("screenshots"), list) else [])
         if clean_text(item)
     ]
+    contributes = raw.get("contributes") if isinstance(raw.get("contributes"), dict) else {}
+    raw_languages = contributes.get("languages") if isinstance(contributes.get("languages"), list) else []
+    languages: list[dict] = []
+    seen_language_ids: set[str] = set()
+    for item in raw_languages:
+        if not isinstance(item, dict):
+            continue
+        language_id = clean_text(item.get("id")).lower()
+        if not language_id or len(language_id) > 64 or language_id in seen_language_ids:
+            continue
+        language_extensions = []
+        for candidate in item.get("extensions", []) if isinstance(item.get("extensions"), list) else []:
+            normalized = clean_text(candidate).lower().lstrip(".")
+            if normalized and len(normalized) <= 24 and normalized not in language_extensions:
+                language_extensions.append(normalized)
+        filenames = unique_strings(
+            item.get("filenames", []) if isinstance(item.get("filenames"), list) else []
+        )
+        if not language_extensions and not filenames:
+            continue
+        seen_language_ids.add(language_id)
+        languages.append(
+            {
+                "id": language_id,
+                "label": clean_text(item.get("label"))[:64] or language_id,
+                "extensions": language_extensions[:32],
+                "filenames": filenames[:32],
+            }
+        )
+        if len(languages) >= 64:
+            break
     return {
         "id": ext_id,
         "publisher": publisher.lower(),
@@ -129,6 +168,7 @@ def parse_manifest(package_dir: Path) -> dict:
         "keywords": keywords,
         "icon": clean_text(raw.get("icon")),
         "screenshots": screenshots,
+        "languages": languages,
         "min_api_version": min_api,
         "folder": package_dir.name,
     }
@@ -209,9 +249,158 @@ def collect_media(package_dir: Path, manifest: dict, override: dict) -> tuple[Pa
     return icon_path, screenshots
 
 
-def build_novaext(package_dir: Path, destination: Path) -> None:
-    files: list[tuple[PurePosixPath, Path]] = []
-    for path in sorted(package_dir.rglob("*")):
+def run_openssl(arguments: list[str]) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ["openssl", *arguments],
+            capture_output=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        fail("OpenSSL is required for Nova extension package signing")
+
+
+class SigningIdentity:
+    def __init__(self, key_text: str) -> None:
+        text = key_text.strip()
+        if not text.startswith(PRIVATE_KEY_PREFIX):
+            fail(f"signing key must start with '{PRIVATE_KEY_PREFIX}'")
+        try:
+            der = bytes.fromhex(text[len(PRIVATE_KEY_PREFIX):].strip())
+        except ValueError:
+            fail("signing key payload is not valid hex")
+        self._tempdir = tempfile.TemporaryDirectory(prefix="nova-extension-signing-")
+        self._root = Path(self._tempdir.name)
+        self._key_path = self._root / "key.der"
+        self._key_path.write_bytes(der)
+        result = run_openssl(
+            [
+                "pkey",
+                "-inform",
+                "DER",
+                "-in",
+                str(self._key_path),
+                "-pubout",
+                "-outform",
+                "DER",
+            ]
+        )
+        if result.returncode != 0:
+            fail(f"invalid signing key: {result.stderr.decode('utf-8', 'replace').strip()}")
+        if len(result.stdout) < 32:
+            fail("signing key did not yield an Ed25519 public key")
+        self.public_key_hex = result.stdout[-32:].hex()
+        self.key_id = hashlib.sha256(bytes.fromhex(self.public_key_hex)).hexdigest()[:16]
+        self._message_path = self._root / "digest.bin"
+        self._signature_path = self._root / "signature.bin"
+
+    def signature_file_for_digest(self, digest: str) -> bytes:
+        self._message_path.write_bytes(digest.encode("ascii"))
+        result = run_openssl(
+            [
+                "pkeyutl",
+                "-sign",
+                "-inkey",
+                str(self._key_path),
+                "-keyform",
+                "DER",
+                "-rawin",
+                "-in",
+                str(self._message_path),
+                "-out",
+                str(self._signature_path),
+            ]
+        )
+        if result.returncode != 0:
+            fail(
+                "signing failed: "
+                + result.stderr.decode("utf-8", "replace").strip()
+            )
+        signature = self._signature_path.read_bytes()
+        if len(signature) != 64:
+            fail("signing produced an unexpected Ed25519 signature length")
+        metadata = {
+            "algorithm": "ed25519",
+            "key_id": self.key_id,
+            "public_key": self.public_key_hex,
+            "signature": signature.hex(),
+        }
+        return json.dumps(metadata, indent=2).encode("utf-8")
+
+    def close(self) -> None:
+        self._tempdir.cleanup()
+
+
+def digest_for_package_files(files: list[tuple[str, bytes]]) -> str:
+    hasher = hashlib.sha256()
+    hasher.update(SIGNATURE_DIGEST_PREFIX)
+    for relative, data in sorted(files, key=lambda item: item[0]):
+        relative_bytes = relative.encode("utf-8")
+        hasher.update(struct.pack("<Q", len(relative_bytes)))
+        hasher.update(relative_bytes)
+        hasher.update(struct.pack("<Q", len(data)))
+        hasher.update(data)
+    return hasher.hexdigest()
+
+
+def parse_signature_metadata(data: bytes, label: str) -> tuple[str, str, str]:
+    try:
+        metadata = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        fail(f"{label}: malformed {SIGNATURE_FILE}: {error}")
+    if not isinstance(metadata, dict):
+        fail(f"{label}: {SIGNATURE_FILE} must contain a JSON object")
+    algorithm = clean_text(metadata.get("algorithm"))
+    if algorithm != "ed25519":
+        fail(f"{label}: unsupported signature algorithm '{algorithm}'")
+    key_id = clean_text(metadata.get("key_id")).lower()
+    public_key = clean_text(metadata.get("public_key")).lower()
+    signature = clean_text(metadata.get("signature")).lower()
+    try:
+        public_bytes = bytes.fromhex(public_key)
+        signature_bytes = bytes.fromhex(signature)
+    except ValueError:
+        fail(f"{label}: signature public key or signature is not hex")
+    if len(public_bytes) != 32 or len(signature_bytes) != 64:
+        fail(f"{label}: unexpected signature key or signature length")
+    computed_key_id = hashlib.sha256(public_bytes).hexdigest()[:16]
+    if computed_key_id != key_id:
+        fail(f"{label}: signature key id does not match its public key")
+    return key_id, public_key, signature
+
+
+def verify_digest_signature(label: str, public_key_hex: str, digest: str, signature_hex: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="nova-extension-verify-") as directory:
+        root = Path(directory)
+        public_path = root / "public.der"
+        public_path.write_bytes(ED25519_SPKI_PREFIX + bytes.fromhex(public_key_hex))
+        message_path = root / "digest.bin"
+        message_path.write_bytes(digest.encode("ascii"))
+        signature_path = root / "signature.bin"
+        signature_path.write_bytes(bytes.fromhex(signature_hex))
+        result = run_openssl(
+            [
+                "pkeyutl",
+                "-verify",
+                "-pubin",
+                "-inkey",
+                str(public_path),
+                "-keyform",
+                "DER",
+                "-rawin",
+                "-in",
+                str(message_path),
+                "-sigfile",
+                str(signature_path),
+            ]
+        )
+        if result.returncode != 0:
+            fail(f"{label}: package contents do not match the signed digest")
+
+
+def collect_package_files(package_dir: Path) -> list[tuple[str, bytes]]:
+    entries: list[tuple[str, Path]] = []
+    for path in package_dir.rglob("*"):
         if path.is_symlink() or not path.is_file():
             continue
         relative = path.relative_to(package_dir)
@@ -219,28 +408,74 @@ def build_novaext(package_dir: Path, destination: Path) -> None:
             continue
         if path.suffix.lower() in EXCLUDED_SUFFIXES:
             continue
-        files.append((PurePosixPath(*relative.parts), path))
-    if not files:
+        normalized = PurePosixPath(*relative.parts).as_posix()
+        if normalized == SIGNATURE_FILE:
+            continue
+        entries.append((normalized, path))
+    entries.sort(key=lambda item: item[0])
+    if not entries:
         fail(f"{package_dir.name}: package directory is empty")
-    relative_names = {str(item[0]) for item in files}
-    if "extension.json" not in relative_names:
+    if not any(relative == "extension.json" for relative, _ in entries):
         fail(f"{package_dir.name}: package root has no extension.json")
+    return [(relative, path.read_bytes()) for relative, path in entries]
+
+
+def build_novaext(
+    package_dir: Path,
+    destination: Path,
+    identity: SigningIdentity | None = None,
+    allow_unsigned: bool = False,
+    require_signature: bool = False,
+) -> dict:
+    files = collect_package_files(package_dir)
+    signature_bytes: bytes | None = None
+    if identity is not None:
+        signature_bytes = identity.signature_file_for_digest(digest_for_package_files(files))
+    elif not allow_unsigned:
+        existing_path = package_dir / SIGNATURE_FILE
+        if not existing_path.is_file():
+            if require_signature:
+                fail(f"{package_dir.name}: signing key is required to sign packages")
+            fail(
+                f"{package_dir.name}: package has no {SIGNATURE_FILE}; "
+                f"pass --signing-key or {SIGNING_KEY_ENV}, or --allow-unsigned"
+            )
+        existing = existing_path.read_bytes()
+        key_id, public_key, signature = parse_signature_metadata(existing, package_dir.name)
+        digest = digest_for_package_files(files)
+        verify_digest_signature(package_dir.name, public_key, digest, signature)
+        if key_id != hashlib.sha256(bytes.fromhex(public_key)).hexdigest()[:16]:
+            fail(f"{package_dir.name}: signature key id mismatch")
+        signature_bytes = existing
+    if signature_bytes is not None:
+        files = [*files, (SIGNATURE_FILE, signature_bytes)]
+        files.sort(key=lambda item: item[0])
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(destination, "w") as archive:
-        for relative, path in files:
-            data = path.read_bytes()
+        for relative, data in files:
             info = zipfile.ZipInfo(
-                relative.as_posix(),
+                relative,
                 date_time=FIXED_ZIP_TIME,
             )
             info.compress_type = zipfile.ZIP_DEFLATED
             info.create_system = 3
             info.external_attr = (0o644 & 0xFFFF) << 16
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    return {
+        "signed": signature_bytes is not None,
+        "key_id": parse_signature_metadata(signature_bytes, package_dir.name)[0]
+        if signature_bytes is not None
+        else "",
+    }
 
 
-def verify_novaext(path: Path, label: str) -> None:
+def verify_novaext(
+    path: Path,
+    label: str,
+    require_signature: bool = False,
+    expected_public_key: str | None = None,
+) -> dict:
     try:
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
@@ -259,6 +494,27 @@ def verify_novaext(path: Path, label: str) -> None:
             fail(f"{label}: generated archive entry '{name}' is unsafe")
     if "extension.json" not in names:
         fail(f"{label}: generated archive is missing extension.json at the package root")
+
+    files: list[tuple[str, bytes]] = []
+    signature_data: bytes | None = None
+    with zipfile.ZipFile(path) as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            data = archive.read(info)
+            if info.filename == SIGNATURE_FILE:
+                signature_data = data
+            else:
+                files.append((info.filename, data))
+    if signature_data is None:
+        if require_signature:
+            fail(f"{label}: generated archive is missing {SIGNATURE_FILE}")
+        return {"signed": False, "key_id": ""}
+    key_id, public_key, signature = parse_signature_metadata(signature_data, f"{label} archive")
+    if expected_public_key is not None and public_key != expected_public_key.lower():
+        fail(f"{label}: archive was not signed by the expected key")
+    verify_digest_signature(f"{label} archive", public_key, digest_for_package_files(files), signature)
+    return {"signed": True, "key_id": key_id}
 
 
 def sha256_file(path: Path) -> str:
@@ -310,6 +566,8 @@ def render_card(entry: dict, site_prefix: str = "extensions/") -> str:
         badges.append('<span class="badge verified">Nova verified</span>')
     if entry["featured"]:
         badges.append('<span class="badge featured">Featured</span>')
+    if entry.get("signed"):
+        badges.append('<span class="badge">Signed</span>')
     badges.append(f'<span class="badge">v{html.escape(entry["version"])}</span>')
     chips = "".join(
         f'<span class="chip">{html.escape(category)}</span>'
@@ -348,7 +606,56 @@ def render_card(entry: dict, site_prefix: str = "extensions/") -> str:
 </article>"""
 
 
-def build(config_path: Path, examples_dir: Path, out_site: Path, out_releases: Path) -> dict:
+def resolve_signing_key_text(key_path: Path | None) -> str | None:
+    if key_path is not None:
+        try:
+            return key_path.read_text(encoding="utf-8")
+        except OSError as error:
+            fail(f"could not read signing key file {key_path}: {error}")
+    env_value = os.environ.get(SIGNING_KEY_ENV, "")
+    return env_value if env_value.strip() else None
+
+
+def build(
+    config_path: Path,
+    examples_dir: Path,
+    out_site: Path,
+    out_releases: Path,
+    signing_key: str | None = None,
+    require_signature: bool = False,
+    allow_unsigned: bool = False,
+) -> dict:
+    if require_signature and allow_unsigned:
+        fail("--require-signature and --allow-unsigned cannot be combined")
+    if require_signature and not (signing_key and signing_key.strip()):
+        fail(
+            f"--require-signature needs --signing-key or the {SIGNING_KEY_ENV} environment variable"
+        )
+    identity = SigningIdentity(signing_key) if signing_key and signing_key.strip() else None
+    try:
+        return build_with_identity(
+            config_path,
+            examples_dir,
+            out_site,
+            out_releases,
+            identity,
+            require_signature,
+            allow_unsigned,
+        )
+    finally:
+        if identity is not None:
+            identity.close()
+
+
+def build_with_identity(
+    config_path: Path,
+    examples_dir: Path,
+    out_site: Path,
+    out_releases: Path,
+    identity: SigningIdentity | None,
+    require_signature: bool,
+    allow_unsigned: bool,
+) -> dict:
     config = read_json(config_path)
     repository = clean_text(config.get("repository"))
     release_tag = clean_text(config.get("releaseTag")) or "extensions-v1"
@@ -467,8 +774,19 @@ def build(config_path: Path, examples_dir: Path, out_site: Path, out_releases: P
         if len(asset) > 180 or not ASSET_RE.match(asset) or ".." in asset:
             fail(f"{ext_id}: invalid asset name '{asset}'")
         asset_path = out_releases / asset
-        build_novaext(package_dir, asset_path)
-        verify_novaext(asset_path, f"{ext_id} {version}")
+        build_novaext(
+            package_dir,
+            asset_path,
+            identity=identity,
+            allow_unsigned=allow_unsigned,
+            require_signature=require_signature,
+        )
+        verification = verify_novaext(
+            asset_path,
+            f"{ext_id} {version}",
+            require_signature=require_signature or identity is not None,
+            expected_public_key=identity.public_key_hex if identity is not None else None,
+        )
         checksum = sha256_file(asset_path)
         checksum_lines.append(f"{checksum}  {asset}")
         download_url = f"https://github.com/{repository}/releases/download/{release_tag}/{asset}"
@@ -483,11 +801,13 @@ def build(config_path: Path, examples_dir: Path, out_site: Path, out_releases: P
             "tags": tags_out,
             "icon": icon_ref,
             "screenshots": screenshot_refs,
+            "languages": manifest["languages"],
             "downloads": downloads,
             "rating": round(rating, 2),
             "ratingCount": rating_count,
             "verified": verified,
             "featured": featured,
+            "signed": verification["signed"],
             "releaseTag": release_tag,
             "asset": asset,
             "downloadUrl": download_url,
@@ -575,6 +895,22 @@ def main() -> int:
     parser.add_argument("--examples", type=Path, default=DEFAULT_EXAMPLES)
     parser.add_argument("--out-site", type=Path, default=ROOT / "dist" / "extension-site")
     parser.add_argument("--out-releases", type=Path, default=ROOT / "dist" / "extension-releases")
+    parser.add_argument(
+        "--signing-key",
+        type=Path,
+        default=None,
+        help=f"Private Ed25519 signing key file (or set {SIGNING_KEY_ENV})",
+    )
+    parser.add_argument(
+        "--require-signature",
+        action="store_true",
+        help="Fail unless every package is freshly signed with a signing key",
+    )
+    parser.add_argument(
+        "--allow-unsigned",
+        action="store_true",
+        help="Build unsigned packages when no signing key is supplied (pull request validation)",
+    )
     args = parser.parse_args()
     try:
         result = build(
@@ -582,6 +918,9 @@ def main() -> int:
             args.examples.resolve(),
             args.out_site.resolve(),
             args.out_releases.resolve(),
+            signing_key=resolve_signing_key_text(args.signing_key),
+            require_signature=args.require_signature,
+            allow_unsigned=args.allow_unsigned,
         )
     except BuildError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -591,8 +930,9 @@ def main() -> int:
     print(f"Built {len(entries)} extension package(s).")
     for entry in entries:
         asset_path = result["releases_dir"] / entry["asset"]
+        signature_note = "signed" if entry.get("signed") else "UNSIGNED"
         print(
-            f"  {entry['id']} v{entry['version']}  "
+            f"  {entry['id']} v{entry['version']}  {signature_note}  "
             f"{asset_path.stat().st_size:,} bytes  sha256 {entry['sha256'][:12]}..."
         )
     print(f"Catalog site: {result['site_dir']}")

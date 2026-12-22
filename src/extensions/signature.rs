@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const SIGNATURE_FILE: &str = "extension.sig";
+pub const OFFICIAL_EXTENSION_PUBLIC_KEY: &str =
+    "2a0ca3dc4851619c8221f4b7ed75dbfe7c3a62e940638e8583141db99e28f807";
+pub const OFFICIAL_EXTENSION_SIGNER: &str = "Nova Extensions";
 const SIGNATURE_ALGORITHM: &str = "ed25519";
 const MAX_PACKAGE_FILES: usize = 4096;
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -63,11 +66,23 @@ pub struct TrustedKey {
 }
 
 impl TrustStore {
+    /// Built-in trust anchors for official Nova extension packages.
+    pub fn with_builtin_keys() -> Self {
+        let mut store = Self::default();
+        let _ = store.trust(OFFICIAL_EXTENSION_PUBLIC_KEY, OFFICIAL_EXTENSION_SIGNER);
+        store
+    }
+
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let mut store = Self::with_builtin_keys();
+        if let Ok(bytes) = std::fs::read(path)
+            && let Ok(user) = serde_json::from_slice::<Self>(&bytes)
+        {
+            for (key_id, key) in user.keys {
+                store.keys.entry(key_id).or_insert(key);
+            }
+        }
+        store
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -391,5 +406,36 @@ mod tests {
         assert!(!SignatureStatus::Unsigned.installable(false));
         assert!(SignatureStatus::Unsigned.installable(true));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_trust_store_trusts_official_signed_examples() {
+        let store = TrustStore::with_builtin_keys();
+        let key_id = key_id_for(&decode_hex(OFFICIAL_EXTENSION_PUBLIC_KEY).unwrap());
+        assert_eq!(key_id, "fb011b4c2e2b9bda");
+        assert_eq!(
+            store.get(&key_id).map(|key| key.name.as_str()),
+            Some(OFFICIAL_EXTENSION_SIGNER)
+        );
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/extensions");
+        let mut packages = 0;
+        for entry in std::fs::read_dir(&examples).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.join("extension.json").is_file() {
+                continue;
+            }
+            packages += 1;
+            match verify_package(&path, &store) {
+                SignatureStatus::SignedTrusted {
+                    key_id: actual,
+                    signer,
+                } => {
+                    assert_eq!(actual, key_id, "{}", path.display());
+                    assert_eq!(signer.as_deref(), Some(OFFICIAL_EXTENSION_SIGNER));
+                }
+                other => panic!("{} is not trusted: {other:?}", path.display()),
+            }
+        }
+        assert!(packages >= 7, "expected at least 7 official example packages");
     }
 }

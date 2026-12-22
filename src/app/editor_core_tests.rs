@@ -1,9 +1,13 @@
 use super::commands::command_definitions;
 use super::editing_tools::surround_pair_from_input;
 use super::files::{bmp_from_dib, history_diff_lines};
+use super::extensions_ui::LanguageExtensionAction;
 use super::input_helpers::valid_shortcut;
 use super::snippets::{SnippetStop, SnippetTemplate};
 use super::*;
+use crate::extensions::marketplace::{
+    RemoteExtension, RemoteExtensionSource, RemoteLanguage,
+};
 use similar::ChangeTag;
 use std::sync::atomic::Ordering;
 
@@ -2192,6 +2196,172 @@ fn marketplace_search_focuses_query_and_blocks_editor_typing() {
     run(&mut editor, Vec::new());
     run(&mut editor, vec![Event::Text("x".to_owned())]);
     assert_eq!(editor.lines, ["draftx"]);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+fn remote_language_extension(
+    id: &str,
+    display_name: &str,
+    language_id: &str,
+    language_label: &str,
+    extensions: &[&str],
+    filenames: &[&str],
+    downloads: u64,
+    verified: bool,
+) -> RemoteExtension {
+    RemoteExtension {
+        id: id.to_owned(),
+        publisher: "acme".to_owned(),
+        publisher_display: if verified { "Nova".to_owned() } else { "acme".to_owned() },
+        name: "lang".to_owned(),
+        display_name: display_name.to_owned(),
+        description: String::new(),
+        version: "1.0.0".to_owned(),
+        installs: 0,
+        downloads,
+        rating: 4.5,
+        rating_count: 2,
+        verified,
+        categories: vec!["Programming Languages".to_owned()],
+        languages: vec![RemoteLanguage {
+            id: language_id.to_owned(),
+            label: language_label.to_owned(),
+            extensions: extensions.iter().map(|value| (*value).to_owned()).collect(),
+            filenames: filenames.iter().map(|value| (*value).to_owned()).collect(),
+        }],
+        download_url: "https://github.com/GmosNM/Nova---Editor/releases/download/extensions-v1/demo.novaext".to_owned(),
+        sha256: None,
+        icon_url: None,
+        screenshots: Vec::new(),
+        source: RemoteExtensionSource::NovaCatalog,
+    }
+}
+
+#[test]
+fn language_suggestion_offers_disabled_installed_extension_and_clears_after_enable() {
+    let directory = temp_dir("language-disabled");
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.file = Some(directory.join("main.rs"));
+    assert!(editor.language_extension_suggestion().is_none());
+    editor.extensions.set_enabled("nova.rust", false).unwrap();
+    let suggestion = editor.language_extension_suggestion().expect("disabled rust suggestion");
+    assert_eq!(suggestion.trigger, ".rs");
+    match suggestion.action {
+        LanguageExtensionAction::Enable {
+            extension_id,
+            display_name,
+        } => {
+            assert_eq!(extension_id, "nova.rust");
+            assert!(!display_name.is_empty());
+        }
+        other => panic!("expected enable action, got {other:?}"),
+    }
+    editor.extensions.set_enabled("nova.rust", true).unwrap();
+    assert!(editor.language_extension_suggestion().is_none());
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn language_suggestion_prefers_catalog_extension_and_renders_banner() {
+    let directory = temp_dir("language-banner");
+    let mut editor = editor_with_config(&directory, default_test_config());
+    editor.file = Some(directory.join("src").join("main.zig"));
+    editor.extensions_ui.language_catalog = Some(vec![
+        remote_language_extension(
+            "acme.zig-low",
+            "Zig Basic",
+            "zig",
+            "Zig",
+            &["zig"],
+            &[],
+            2,
+            false,
+        ),
+        remote_language_extension(
+            "acme.zig",
+            "Zig Tools",
+            "zig",
+            "Zig",
+            &[".ZIG"],
+            &[],
+            5,
+            true,
+        ),
+        remote_language_extension(
+            "acme.make",
+            "Make Tools",
+            "make",
+            "Make",
+            &["mk"],
+            &["Makefile"],
+            100,
+            false,
+        ),
+    ]);
+    let suggestion = editor
+        .language_extension_suggestion()
+        .expect("zig catalog suggestion");
+    assert_eq!(suggestion.language_label, "Zig");
+    assert_eq!(suggestion.trigger, ".zig");
+    match &suggestion.action {
+        LanguageExtensionAction::Download(entry) => {
+            assert_eq!(entry.id, "acme.zig");
+            assert_eq!(entry.display_name, "Zig Tools");
+        }
+        other => panic!("expected download action, got {other:?}"),
+    }
+
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+            ..Default::default()
+        },
+        |ui| {
+            editor.show_language_extension_banner(ui, &ctx);
+        },
+    );
+    let painted = painted_texts(&output).join("\n");
+    assert!(painted.contains("Detected Zig (.zig)"), "{painted}");
+    assert!(painted.contains("Download Zig Tools"), "{painted}");
+    output.textures_delta.clear();
+
+    editor.file = Some(directory.join("Makefile"));
+    let make = editor
+        .language_extension_suggestion()
+        .expect("filename catalog suggestion");
+    assert_eq!(make.trigger, "Makefile");
+    assert_eq!(make.language_label, "Make");
+    match make.action {
+        LanguageExtensionAction::Download(entry) => assert_eq!(entry.id, "acme.make"),
+        other => panic!("expected make download, got {other:?}"),
+    }
+
+    editor.file = Some(directory.join("notes.txt"));
+    assert!(editor.language_extension_suggestion().is_none());
+
+    editor.file = Some(directory.join("data.unknownlang"));
+    let browse = editor
+        .language_extension_suggestion()
+        .expect("browse fallback suggestion");
+    assert_eq!(browse.trigger, ".unknownlang");
+    match browse.action {
+        LanguageExtensionAction::Browse { query } => assert_eq!(query, "unknownlang"),
+        other => panic!("expected browse action, got {other:?}"),
+    }
+    editor
+        .extensions_ui
+        .language_prompt_dismissed
+        .insert(browse.key.clone());
+    assert!(editor.language_extension_suggestion().is_none());
+
+    editor.file = Some(directory.join("main.zig"));
+    let zig = editor.language_extension_suggestion().expect("zig suggestion");
+    editor
+        .extensions_ui
+        .language_prompt_dismissed
+        .insert(zig.key);
+    assert!(editor.language_extension_suggestion().is_none());
     fs::remove_dir_all(&directory).unwrap();
 }
 

@@ -28,6 +28,14 @@ pub struct RemoteSearchResult {
     pub warnings: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteLanguage {
+    pub id: String,
+    pub label: String,
+    pub extensions: Vec<String>,
+    pub filenames: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteExtension {
     pub id: String,
@@ -43,6 +51,7 @@ pub struct RemoteExtension {
     pub rating_count: u64,
     pub verified: bool,
     pub categories: Vec<String>,
+    pub languages: Vec<RemoteLanguage>,
     pub download_url: String,
     pub sha256: Option<String>,
     pub icon_url: Option<String>,
@@ -917,6 +926,7 @@ mod tests {
             rating_count: 0,
             verified: false,
             categories: Vec::new(),
+            languages: Vec::new(),
             download_url: "https://evil.example.com/demo.novaext".into(),
             sha256: Some("ab".repeat(32)),
             icon_url: None,

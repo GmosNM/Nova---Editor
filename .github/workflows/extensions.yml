@@ -52,17 +52,52 @@ jobs:
           python-version: "3.12"
 
       - name: Build .novaext packages and catalog
+        env:
+          NOVA_EXTENSION_SIGNING_KEY: ${{ secrets.NOVA_EXTENSION_SIGNING_KEY }}
         run: |
+          set -euo pipefail
+          extra=()
+          if [ -n "${NOVA_EXTENSION_SIGNING_KEY:-}" ]; then
+            extra+=(--require-signature)
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "::warning::NOVA_EXTENSION_SIGNING_KEY is not set; building unsigned pull-request validation packages."
+            extra+=(--allow-unsigned)
+          else
+            echo "::error::NOVA_EXTENSION_SIGNING_KEY repository secret is required to build signed extension packages."
+            exit 1
+          fi
           python3 scripts/build-extension-catalog.py \
             --out-site dist/extension-site \
-            --out-releases dist/extension-releases
+            --out-releases dist/extension-releases \
+            "${extra[@]}"
 
       - name: Show generated catalog
         run: |
+          set -euo pipefail
           python3 -m json.tool dist/extension-site/extensions/index.json > /dev/null
           test -f dist/extension-site/.nojekyll
           test -f dist/extension-site/index.html
           test -f dist/extension-releases/SHA256SUMS.txt
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import zipfile
+
+          catalog = json.loads(pathlib.Path("dist/extension-site/extensions/index.json").read_text(encoding="utf-8"))
+          entries = catalog["extensions"]
+          if not entries:
+              raise SystemExit("catalog contains no extensions")
+          if "${{ github.event_name }}" != "pull_request":
+              unsigned = [entry["id"] for entry in entries if not entry.get("signed")]
+              if unsigned:
+                  raise SystemExit(f"unsigned extension packages in publish build: {', '.join(unsigned)}")
+          for entry in entries:
+              asset = pathlib.Path("dist/extension-releases") / entry["asset"]
+              with zipfile.ZipFile(asset) as archive:
+                  if entry.get("signed") and "extension.sig" not in archive.namelist():
+                      raise SystemExit(f"{entry['asset']} is marked signed but has no extension.sig")
+          print(f"Verified {len(entries)} extension package(s).")
+          PY
           cat dist/extension-releases/SHA256SUMS.txt
 
       - name: Upload catalog site artifact

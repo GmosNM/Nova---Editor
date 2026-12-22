@@ -186,6 +186,15 @@ and markup/data languages (`nova-web`), systems/JVM languages (`nova-systems`),
 and scripting/data languages (`nova-scripting`); install or author extension
 packages to add languages.
 
+When you open a file whose language is not covered by an enabled extension,
+Nova detects it from the filename/extension and shows a banner above the editor.
+If the language extension is installed but disabled, the banner offers to enable
+it; otherwise it matches the remote catalog's language metadata and offers to
+download the extension through the normal review flow, or to search the
+marketplace when no catalog entry matches. Plain-text files and suggestions you
+dismiss are ignored for the session, and the status-bar language control shows
+the detected language.
+
 Nova runs external language servers declared by enabled extensions and shows
 status in the lower-left **LSP** control. Install the server executable named
 in the LSP status panel's setup guidance and ensure it is on `PATH`, then open
