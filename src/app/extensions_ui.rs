@@ -1857,6 +1857,12 @@ impl EditorApp {
                                             .size(11.0)
                                             .color(self.palette.accent),
                                     );
+                                    if entry.community {
+                                        ui.label(
+                                            RichText::new("Community")
+                                                .color(self.palette.muted),
+                                        );
+                                    }
                                     if entry.verified {
                                         ui.label(
                                             RichText::new("Verified").color(self.palette.accent),
@@ -1898,7 +1904,11 @@ impl EditorApp {
                                 format_marketplace_count(entry.rating_count)
                             ));
                         }
-                        metadata.push(format!("Nova extension · {}", entry.source_label()));
+                        metadata.push(if entry.community {
+                            "Community extension · Nova catalog".to_string()
+                        } else {
+                            format!("Nova extension · {}", entry.source_label())
+                        });
                         if !entry.categories.is_empty() {
                             metadata.push(entry.categories.join(", "));
                         }
@@ -2693,6 +2703,24 @@ impl EditorApp {
             )
             .wrap(),
         );
+        ui.separator();
+        ui.label(RichText::new("Community publishing").strong());
+        ui.horizontal(|ui| {
+            if ui.button("Open submission guide").clicked() {
+                let url = format!(
+                    "https://github.com/{}/blob/main/community-extensions/README.md",
+                    crate::platform::updater::GITHUB_REPOSITORY
+                );
+                if !crate::terminal::open_external_url(&url) {
+                    self.status = format!("Could not open {url}");
+                }
+            }
+            ui.label(
+                RichText::new("Sign, upload to community-extensions/, and open a pull request")
+                    .size(11.0)
+                    .color(self.palette.muted),
+            );
+        });
         ui.label(
             RichText::new(format!(
                 "Logs: {}",

@@ -84,6 +84,7 @@ main { padding: 12px 0 60px; }
 .badge { padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; background: #172538; color: #a8c8ff; border: 1px solid #2a4162; }
 .badge.verified { color: #052e22; background: var(--good); border-color: transparent; }
 .badge.featured { color: #322100; background: var(--gold); border-color: transparent; }
+.badge.community { color: #e8eef8; background: #33445e; border-color: transparent; }
 .desc { margin: 0; color: #b8c6da; font-size: 0.92rem; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { padding: 2px 8px; border-radius: 6px; font-size: 0.73rem; color: var(--muted); background: #0e1622; border: 1px solid var(--line); }
@@ -94,8 +95,11 @@ main { padding: 12px 0 60px; }
 .card-actions a.primary { background: var(--accent-strong); color: white; padding: 7px 11px; border-radius: 9px; }
 .card-actions a.secondary { color: var(--accent); padding: 7px 4px; }
 .note { margin-top: 34px; padding: 20px 22px; border-radius: 16px; border: 1px solid var(--line); background: var(--panel); }
+.note + .note { margin-top: 18px; }
 .note h2 { margin: 0 0 10px; font-size: 1.05rem; }
 .note ol { margin: 0; padding-left: 20px; color: var(--muted); }
 .note li + li { margin-top: 6px; }
+.note-lede { margin: 0 0 12px; color: var(--muted); font-size: 0.92rem; }
+.note-actions { margin: 14px 0 0; }
 footer { padding: 24px 0 44px; color: var(--muted); font-size: 0.84rem; border-top: 1px solid var(--line); }
 footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }

@@ -148,7 +148,7 @@ commands.
 
 ### Get language help
 
-Language profiles, TextMate grammars, and language server declarations are extension-driven. Nova bundles first-party `nova-rust`, `nova-python`, `nova-web`, `nova-systems`, and `nova-scripting` packages covering Rust, Python, JavaScript/TypeScript, JSON, HTML/XML/CSS/Markdown, C/C++/C#/Java/Go/Dart/Kotlin/Swift, and Bash/PowerShell/Ruby/PHP/SQL/TOML/YAML/INI/Lua/Haskell/LaTeX; install marketplace extensions to add more. Nova itself has no built-in language parsers or LSP server map. When you open a file whose language is not covered by an enabled extension, Nova auto-detects it and offers to enable or download the matching extension from the catalog.
+Language profiles, TextMate grammars, and language server declarations are extension-driven. Nova bundles first-party `nova-rust`, `nova-python`, `nova-web`, `nova-systems`, and `nova-scripting` packages covering Rust, Python, JavaScript/TypeScript, JSON, HTML/XML/CSS/Markdown, C/C++/C#/Java/Go/Dart/Kotlin/Swift, and Bash/PowerShell/Ruby/PHP/SQL/TOML/YAML/INI/Lua/Haskell/LaTeX; install marketplace extensions to add more. Nova itself has no built-in language parsers or LSP server map. When you open a file whose language is not covered by an enabled extension, Nova auto-detects it and offers to enable or download the matching extension from the catalog. Third-party developers can publish signed extensions through a pull request under `community-extensions/` (see [community-extensions/README.md](community-extensions/README.md)); community packages keep the developer's signature and appear in the catalog with a **Community** badge.
 
 Nova connects to language servers declared by extensions (LSP) for completion, hover help, signature help, diagnostics, formatting, code actions, rename, references, definitions, and symbols.
 
@@ -318,6 +318,7 @@ for the extension contract.
 - `src/debug/`, `src/testing/`: debug adapter client and test explorer/coverage/JUnit support
 - `src/extensions/`: declarative manifests, WASM sandbox, signing, marketplace, remote Nova catalog, and external tools
 - `extension-catalog/`: catalog metadata, gallery assets, and GitHub Pages landing-page template for first-party extensions
+- `community-extensions/`: developer-submitted extension packages and the community publishing guide
 - `src/ai/`: provider CLI/HTTP integration, chat threads, workspace indexing, and patches
 - `src/platform/`: Windows integration, filesystem helpers, CLI, shell integration, crash/diagnostics, logging, and updater
 - `src/i18n.rs`: localization catalogs and locale/RTL helpers

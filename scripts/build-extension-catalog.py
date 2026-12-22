@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = ROOT / "extension-catalog" / "catalog.json"
 DEFAULT_EXAMPLES = ROOT / "examples" / "extensions"
+DEFAULT_COMMUNITY = ROOT / "community-extensions"
 TEMPLATE_DIR = ROOT / "extension-catalog" / "site"
 
 MEDIA_TYPES = {".png": "image/png", ".svg": "image/svg+xml"}
@@ -417,7 +418,17 @@ def collect_package_files(package_dir: Path) -> list[tuple[str, bytes]]:
         fail(f"{package_dir.name}: package directory is empty")
     if not any(relative == "extension.json" for relative, _ in entries):
         fail(f"{package_dir.name}: package root has no extension.json")
-    return [(relative, path.read_bytes()) for relative, path in entries]
+    private_key_marker = PRIVATE_KEY_PREFIX.encode("ascii")
+    collected: list[tuple[str, bytes]] = []
+    for relative, path in entries:
+        data = path.read_bytes()
+        if private_key_marker in data:
+            fail(
+                f"{package_dir.name}: file '{relative}' contains a private signing key; "
+                "remove private keys before packaging"
+            )
+        collected.append((relative, data))
+    return collected
 
 
 def build_novaext(
@@ -431,22 +442,27 @@ def build_novaext(
     signature_bytes: bytes | None = None
     if identity is not None:
         signature_bytes = identity.signature_file_for_digest(digest_for_package_files(files))
-    elif not allow_unsigned:
+    else:
         existing_path = package_dir / SIGNATURE_FILE
         if not existing_path.is_file():
             if require_signature:
-                fail(f"{package_dir.name}: signing key is required to sign packages")
-            fail(
-                f"{package_dir.name}: package has no {SIGNATURE_FILE}; "
-                f"pass --signing-key or {SIGNING_KEY_ENV}, or --allow-unsigned"
-            )
-        existing = existing_path.read_bytes()
-        key_id, public_key, signature = parse_signature_metadata(existing, package_dir.name)
-        digest = digest_for_package_files(files)
-        verify_digest_signature(package_dir.name, public_key, digest, signature)
-        if key_id != hashlib.sha256(bytes.fromhex(public_key)).hexdigest()[:16]:
-            fail(f"{package_dir.name}: signature key id mismatch")
-        signature_bytes = existing
+                fail(
+                    f"{package_dir.name}: package has no {SIGNATURE_FILE}; "
+                    "sign the package with 'Nova extension sign' before publishing"
+                )
+            if not allow_unsigned:
+                fail(
+                    f"{package_dir.name}: package has no {SIGNATURE_FILE}; "
+                    f"pass --signing-key or {SIGNING_KEY_ENV}, or --allow-unsigned"
+                )
+        else:
+            existing = existing_path.read_bytes()
+            key_id, public_key, signature = parse_signature_metadata(existing, package_dir.name)
+            digest = digest_for_package_files(files)
+            verify_digest_signature(package_dir.name, public_key, digest, signature)
+            if key_id != hashlib.sha256(bytes.fromhex(public_key)).hexdigest()[:16]:
+                fail(f"{package_dir.name}: signature key id mismatch")
+            signature_bytes = existing
     if signature_bytes is not None:
         files = [*files, (SIGNATURE_FILE, signature_bytes)]
         files.sort(key=lambda item: item[0])
@@ -531,6 +547,7 @@ def reset_output_dir(path: Path, label: str) -> Path:
         ROOT,
         ROOT / "extension-catalog",
         ROOT / "examples",
+        ROOT / "community-extensions",
         ROOT / "src",
         ROOT / ".git",
     }
@@ -562,7 +579,9 @@ def render_card(entry: dict, site_prefix: str = "extensions/") -> str:
             f'alt="{html.escape(entry["displayName"])} screenshot" loading="lazy"></div>'
         )
     badges = []
-    if entry["verified"]:
+    if entry.get("community"):
+        badges.append('<span class="badge community">Community</span>')
+    elif entry["verified"]:
         badges.append('<span class="badge verified">Nova verified</span>')
     if entry["featured"]:
         badges.append('<span class="badge featured">Featured</span>')
@@ -624,6 +643,7 @@ def build(
     signing_key: str | None = None,
     require_signature: bool = False,
     allow_unsigned: bool = False,
+    community_dir: Path | None = None,
 ) -> dict:
     if require_signature and allow_unsigned:
         fail("--require-signature and --allow-unsigned cannot be combined")
@@ -641,6 +661,7 @@ def build(
             identity,
             require_signature,
             allow_unsigned,
+            community_dir,
         )
     finally:
         if identity is not None:
@@ -655,6 +676,7 @@ def build_with_identity(
     identity: SigningIdentity | None,
     require_signature: bool,
     allow_unsigned: bool,
+    community_dir: Path | None = None,
 ) -> dict:
     config = read_json(config_path)
     repository = clean_text(config.get("repository"))
@@ -679,13 +701,28 @@ def build_with_identity(
 
     if not examples_dir.is_dir():
         fail(f"examples directory not found: {examples_dir}")
-    package_dirs = sorted(
+    official_package_dirs = sorted(
         path
         for path in examples_dir.iterdir()
         if path.is_dir() and (path / "extension.json").is_file()
     )
-    if not package_dirs:
+    if not official_package_dirs:
         fail(f"no extension packages found in {examples_dir}")
+    community_package_dirs: list[Path] = []
+    if community_dir is not None:
+        if community_dir.exists() and not community_dir.is_dir():
+            fail(f"community extensions path is not a directory: {community_dir}")
+        if community_dir.is_dir():
+            community_package_dirs = sorted(
+                path
+                for path in community_dir.iterdir()
+                if path.is_dir() and (path / "extension.json").is_file()
+            )
+    package_entries = [
+        (path, False) for path in official_package_dirs
+    ] + [
+        (path, True) for path in community_package_dirs
+    ]
 
     out_site = reset_output_dir(out_site, "site")
     out_releases = reset_output_dir(out_releases, "releases")
@@ -708,15 +745,21 @@ def build_with_identity(
     seen_ids: set[str] = set()
     checksum_lines: list[str] = []
 
-    for package_dir in package_dirs:
+    for package_dir, is_community in package_entries:
         manifest = parse_manifest(package_dir)
         ext_id = manifest["id"]
+        if is_community and manifest["publisher"] == "nova":
+            fail(f"community extension '{ext_id}' cannot use the reserved 'nova' publisher")
         if ext_id in seen_ids:
             fail(f"duplicate extension id '{ext_id}' ({package_dir.name})")
         seen_ids.add(ext_id)
         override = overrides.get(ext_id, {})
         if not isinstance(override, dict):
             fail(f"catalog override for '{ext_id}' must be an object")
+        if is_community and bool(override.get("verified", False)):
+            fail(f"community extension '{ext_id}' cannot be marked verified")
+        if is_community and bool(override.get("featured", False)):
+            fail(f"community extension '{ext_id}' cannot be marked featured")
 
         display_name = clean_text(override.get("displayName")) or manifest["display_name"]
         description = clean_text(override.get("description")) or manifest["description"]
@@ -754,8 +797,8 @@ def build_with_identity(
         rating = float(override.get("rating", 0.0) or 0.0)
         rating = max(0.0, min(5.0, rating))
         rating_count = max(0, int(override.get("ratingCount", 0) or 0))
-        verified = bool(override.get("verified", False))
-        featured = bool(override.get("featured", False))
+        verified = False if is_community else bool(override.get("verified", False))
+        featured = False if is_community else bool(override.get("featured", False))
 
         icon_path, screenshot_paths = collect_media(package_dir, manifest, override)
         icon_ref = ""
@@ -774,19 +817,43 @@ def build_with_identity(
         if len(asset) > 180 or not ASSET_RE.match(asset) or ".." in asset:
             fail(f"{ext_id}: invalid asset name '{asset}'")
         asset_path = out_releases / asset
-        build_novaext(
-            package_dir,
-            asset_path,
-            identity=identity,
-            allow_unsigned=allow_unsigned,
-            require_signature=require_signature,
-        )
-        verification = verify_novaext(
-            asset_path,
-            f"{ext_id} {version}",
-            require_signature=require_signature or identity is not None,
-            expected_public_key=identity.public_key_hex if identity is not None else None,
-        )
+        if is_community:
+            community_requires_signature = require_signature or identity is not None
+            build_novaext(
+                package_dir,
+                asset_path,
+                identity=None,
+                allow_unsigned=allow_unsigned,
+                require_signature=community_requires_signature,
+            )
+            verification = verify_novaext(
+                asset_path,
+                f"{ext_id} {version}",
+                require_signature=community_requires_signature,
+            )
+            if (
+                identity is not None
+                and verification["signed"]
+                and verification["key_id"] == identity.key_id
+            ):
+                fail(
+                    f"community extension '{ext_id}' must be signed with the developer's own key, "
+                    "not the official Nova signing key"
+                )
+        else:
+            build_novaext(
+                package_dir,
+                asset_path,
+                identity=identity,
+                allow_unsigned=allow_unsigned,
+                require_signature=require_signature,
+            )
+            verification = verify_novaext(
+                asset_path,
+                f"{ext_id} {version}",
+                require_signature=require_signature or identity is not None,
+                expected_public_key=identity.public_key_hex if identity is not None else None,
+            )
         checksum = sha256_file(asset_path)
         checksum_lines.append(f"{checksum}  {asset}")
         download_url = f"https://github.com/{repository}/releases/download/{release_tag}/{asset}"
@@ -808,6 +875,7 @@ def build_with_identity(
             "verified": verified,
             "featured": featured,
             "signed": verification["signed"],
+            "community": is_community,
             "releaseTag": release_tag,
             "asset": asset,
             "downloadUrl": download_url,
@@ -886,6 +954,7 @@ def build_with_identity(
         "site_dir": out_site,
         "releases_dir": out_releases,
         "catalog_url": catalog_url,
+        "community_count": sum(1 for entry in entries if entry["community"]),
     }
 
 
@@ -893,6 +962,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--examples", type=Path, default=DEFAULT_EXAMPLES)
+    parser.add_argument(
+        "--community",
+        type=Path,
+        default=DEFAULT_COMMUNITY,
+        help="Directory containing developer-submitted extension packages",
+    )
     parser.add_argument("--out-site", type=Path, default=ROOT / "dist" / "extension-site")
     parser.add_argument("--out-releases", type=Path, default=ROOT / "dist" / "extension-releases")
     parser.add_argument(
@@ -904,7 +979,10 @@ def main() -> int:
     parser.add_argument(
         "--require-signature",
         action="store_true",
-        help="Fail unless every package is freshly signed with a signing key",
+        help=(
+            "Fail unless official packages are freshly signed and community packages "
+            "carry a valid developer signature"
+        ),
     )
     parser.add_argument(
         "--allow-unsigned",
@@ -921,6 +999,7 @@ def main() -> int:
             signing_key=resolve_signing_key_text(args.signing_key),
             require_signature=args.require_signature,
             allow_unsigned=args.allow_unsigned,
+            community_dir=args.community.resolve(),
         )
     except BuildError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -928,6 +1007,11 @@ def main() -> int:
 
     entries = result["catalog"]["extensions"]
     print(f"Built {len(entries)} extension package(s).")
+    community_count = result["community_count"]
+    if community_count:
+        print(
+            f"  {len(entries) - community_count} official, {community_count} community"
+        )
     for entry in entries:
         asset_path = result["releases_dir"] / entry["asset"]
         signature_note = "signed" if entry.get("signed") else "UNSIGNED"

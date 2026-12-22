@@ -24,6 +24,7 @@
       <p class="lede">{{DESCRIPTION}}</p>
       <div class="hero-actions">
         <a class="pill primary" href="extensions/index.json">Open catalog JSON</a>
+        <a class="pill" href="https://github.com/{{REPOSITORY}}/tree/main/community-extensions">Publish your extension</a>
         <a class="pill" href="https://github.com/{{REPOSITORY}}/releases/tag/{{RELEASE_TAG}}">GitHub Releases</a>
         <a class="pill" href="https://github.com/{{REPOSITORY}}">Nova repository</a>
       </div>
@@ -53,6 +54,19 @@
         <li>Select an extension and choose <strong>Download &amp; Review</strong>. Nova verifies the catalog SHA256 checksum before extracting the <code>.novaext</code> package.</li>
         <li>JavaScript-hosted extensions such as Rust Tools and Python Tools require Node.js on <code>PATH</code> (or <code>NOVA_NODE</code>) and a trusted workspace.</li>
       </ol>
+    </section>
+
+    <section class="note" id="publish">
+      <h2>Publish your extension</h2>
+      <p class="note-lede">Developers can submit signed extensions through a GitHub pull request; there is no account or upload server. After merge, CI builds the <code>.novaext</code> asset and publishes it in this catalog.</p>
+      <ol>
+        <li>Create a native <code>extension.json</code> package and test it with <code>Nova.exe extension validate</code> and <code>Nova.exe extension test</code>.</li>
+        <li>Generate your own key with <code>Nova.exe extension keygen --out nova-key.txt</code> and keep the private key secret.</li>
+        <li>Sign the package with <code>Nova.exe extension sign ./my-extension --key nova-key.txt</code> to write <code>extension.sig</code>.</li>
+        <li>Fork the <a href="https://github.com/{{REPOSITORY}}">Nova repository</a>, upload the package contents to <code>community-extensions/&lt;your-folder&gt;</code>, and open a pull request.</li>
+      </ol>
+      <p class="note-lede">Community packages are never re-signed with Nova's official key. They show a <strong>Community</strong> badge here and keep your developer signature; Nova users must explicitly trust your signer key during install review.</p>
+      <p class="note-actions"><a class="pill" href="https://github.com/{{REPOSITORY}}/blob/main/community-extensions/README.md">Read the submission guide</a></p>
     </section>
   </main>
 

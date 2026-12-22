@@ -2222,6 +2222,7 @@ fn remote_language_extension(
         rating: 4.5,
         rating_count: 2,
         verified,
+        community: false,
         categories: vec!["Programming Languages".to_owned()],
         languages: vec![RemoteLanguage {
             id: language_id.to_owned(),

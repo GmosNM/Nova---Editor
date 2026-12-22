@@ -9,3 +9,6 @@ contact_links:
   - name: User guide and FAQ
     url: https://github.com/GmosNM/Nova---Editor/blob/main/docs/FAQ.md
     about: Answers to common questions about features, privacy, extensions, and updates.
+  - name: Publish a community extension
+    url: https://github.com/GmosNM/Nova---Editor/blob/main/community-extensions/README.md
+    about: Sign your Nova extension and submit it through a pull request for catalog publication.

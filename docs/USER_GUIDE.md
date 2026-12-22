@@ -326,7 +326,14 @@ Open the Extensions view from the command palette/top bar. Tabs cover:
   Review capabilities, signature status, images, warnings, configuration
   schema, and theme colors before install.
 - **Developer** — scaffold extensions, link a folder for hot reload, view
-  logs, manage signing/trust, and see CLI usage.
+  logs, manage signing/trust, see CLI usage, and open the community
+  publishing guide. Third-party developers submit signed extensions through a
+  pull request under `community-extensions/` in the Nova repository; after
+  review and merge, CI builds the `.novaext` release asset and publishes it in
+  the catalog with a **Community** badge. Community packages keep the
+  developer's signature, are never re-signed with Nova's official key, and
+  require users to trust the developer's key during install review. See
+  [community-extensions/README.md](../community-extensions/README.md).
 - **Security** — trusted keys and unsigned-package policy.
 
 Extensions are native `extension.json` packages (API v2) that may contribute
@@ -351,6 +358,7 @@ Nova extension test <dir> [--fuel <n>] [--workspace <dir>]
 Nova extension keygen [--out <file>]
 Nova extension sign <dir> --key <file>
 Nova extension verify <dir> [--trusted-keys <file>]
+Nova extension list [registry-dir]
 ```
 
 ### Themes, icons, and settings UI

@@ -59,6 +59,7 @@ struct RawCatalogExtension {
     sha256: String,
     min_api_version: u32,
     featured: bool,
+    community: bool,
     languages: Vec<RawCatalogLanguage>,
 }
 
@@ -390,7 +391,8 @@ fn build_entry(
     } else {
         item.display_name.trim().to_string()
     };
-    let publisher_display = if item.verified {
+    let verified = !item.community && (item.verified || item.featured);
+    let publisher_display = if verified {
         "Nova".to_string()
     } else {
         publisher.clone()
@@ -473,7 +475,8 @@ fn build_entry(
         downloads: item.downloads,
         rating: item.rating.clamp(0.0, 5.0),
         rating_count: item.rating_count,
-        verified: item.verified || item.featured,
+        verified,
+        community: item.community,
         categories,
         languages,
         download_url,
@@ -739,6 +742,37 @@ mod tests {
         assert_eq!(language.label, "Rust");
         assert_eq!(language.extensions, vec!["rs".to_string()]);
         assert_eq!(language.filenames, vec!["Cargo.toml".to_string()]);
+    }
+
+    #[test]
+    fn catalog_community_entries_are_never_verified() {
+        let value = serde_json::json!({
+            "schemaVersion": 1,
+            "name": "Nova Extensions",
+            "repository": "GmosNM/Nova---Editor",
+            "extensions": [{
+                "id": "acme.demo",
+                "publisher": "acme",
+                "name": "demo",
+                "displayName": "Demo",
+                "version": "1.0.0",
+                "releaseTag": "extensions-v1",
+                "asset": "acme.demo-1.0.0.novaext",
+                "sha256": "ab".repeat(32),
+                "verified": true,
+                "featured": true,
+                "community": true
+            }]
+        });
+        let document = parse_catalog(
+            value.to_string().as_bytes(),
+            "https://gmosnm.github.io/Nova---Editor/extensions/index.json",
+        )
+        .unwrap();
+        let entry = &document.entries[0];
+        assert!(entry.community);
+        assert!(!entry.verified);
+        assert_eq!(entry.publisher_display, "acme");
     }
 
     #[test]
