@@ -8,9 +8,16 @@ these notes when publishing. Do not claim artifact/soak/sign-off completion in
 a published release until the items in [RC_CHECKLIST.md](RC_CHECKLIST.md) are
 recorded as complete.
 
-## Unreleased
+## 1.0.0-rc.9 (unsigned prerelease)
 
-### Zero-setup Node.js runtime packaging
+Unsigned prerelease published 2026-12-22 from commit
+`289b46f5e193866f7fc5740621ad6c731578e1a4` (`v1.0.0-rc.9`) on `main`. Assets
+are checksum-verified only; no Authenticode signatures, MSI packages, or signed
+update manifests are included until release signing secrets are configured.
+
+### Changes since 1.0.0-rc.8
+
+#### Zero-setup Node.js runtime packaging
 
 - Release packaging scripts (`build-portable.ps1`, `build-setup.ps1`,
   `build-installer.ps1`) now resolve Node.js automatically (`NOVA_NODE` or
@@ -26,12 +33,21 @@ recorded as complete.
 - A fresh-profile regression test verifies all bundled first-party extensions
   seed enabled offline with language metadata and grammars for Rust, Python,
   Web, systems, and scripting languages.
+- Managed LSP setup remains explicit and trust-gated; extension-declared
+  install/update commands still require the relevant toolchain, `npm`, or `pip`
+  on the machine.
 
-Local verification: `cargo check --locked --all-targets` clean; full locked
-suite 678 passed, 0 failed, 13 ignored (201.45 s); the packaged standalone
-executable with Node removed from `PATH` extracted the exact bundled Node.js
-binary to the data runtime directory and passed the Markdown Preview extension
-CLI test.
+Local verification: `cargo check --locked --all-targets` succeeded; full locked
+suite 678 passed, 0 failed, 13 ignored (203.14 s on the rc.9 version bump);
+`cargo build --locked --release` succeeds and the binary reports
+`Nova 1.0.0-rc.9`; SBOM/dependency export completed with 397 components; 7
+release assets uploaded and verified against `SHA256SUMS.txt` and GitHub
+digests. Embedded Node.js payloads decompressed to the exact 99,943,752-byte
+runtime, and the packaged standalone executable with Node.js removed from
+`PATH` passed the Markdown Preview extension CLI test. Push CI and signed
+release workflow results for the version-bump commit are tracked in
+[RC_CHECKLIST.md](RC_CHECKLIST.md); the signed workflow fails closed while
+signing secrets remain unset.
 
 ## 1.0.0-rc.8 (unsigned prerelease)
 

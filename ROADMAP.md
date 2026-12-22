@@ -9,16 +9,19 @@ post-1.0 feature milestones.
 - [x] 0.1–0.10 feature lines implemented with automated coverage.
 - [x] 1.0 migrations, documentation, security/release tooling, and local
   quality gates completed.
-- [x] Unsigned prerelease `v1.0.0-rc.8` published from `065d94c` with the
-  Nova-native extension API/catalog, extension-only language/LSP support,
-  official extension signing with missing-language suggestions, and developer
-  community publishing; 7 assets and SHA-256 digests verified. Earlier
-  `v1.0.0-rc.7` was published from `ad6804e` with packaged icon theme
-  asset/font rendering; `v1.0.0-rc.6` from `8ed5045` with the post-rc.5
-  1.1.0–1.3.0 upgrades (`3bebbc1`) and installer UI polish, and
-  `v1.0.0-rc.5` from `a51d760` with development-mode polish (`a85342c`).
-- [x] Full locked suite passed on the rc.8 tree: `674 passed, 0 failed, 13
-  ignored` (203.12 s).
+- [x] Unsigned prerelease `v1.0.0-rc.9` published from `289b46f` with
+  zero-setup Node.js runtime packaging (automatic Node.js resolution, bundled
+  `node\node.exe`, embedded compressed runtime in standalone/setup packages,
+  fresh-profile bundled-extension coverage, and release docs); 7 assets and
+  SHA-256 digests verified. Earlier `v1.0.0-rc.8` was published from `065d94c`
+  with the Nova-native extension API/catalog, extension-only language/LSP
+  support, official extension signing with missing-language suggestions, and
+  developer community publishing; `v1.0.0-rc.7` was published from `ad6804e`
+  with packaged icon theme asset/font rendering; `v1.0.0-rc.6` from `8ed5045`
+  with the post-rc.5 1.1.0–1.3.0 upgrades (`3bebbc1`) and installer UI polish,
+  and `v1.0.0-rc.5` from `a51d760` with development-mode polish (`a85342c`).
+- [x] Full locked suite passed on the rc.9 tree: `678 passed, 0 failed, 13
+  ignored` (203.14 s).
 - [ ] Continued localization/RTL breadth beyond the documented partial scope,
   and signed 1.0.0 release plus remaining external/manual sign-off gates.
 
@@ -56,7 +59,7 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 - [x] **0.8.0 — AI development partner** — core platform done.
 - [x] **0.9.0 — Extensibility and customization** — core platform done.
 - [x] **0.10.0 — Platform polish and hardening** — local work done.
-- [x] **1.0.0-rc** — unsigned rc.1–rc.7 prereleases published.
+- [x] **1.0.0-rc** — unsigned rc.1–rc.9 prereleases published.
 - [ ] **1.0.0 — Stable release** — external release gates pending.
 - [ ] **1.0.x — Stabilization and development polish** — development-mode
   polish done; stabilization and end-to-end verification remaining.
@@ -219,7 +222,7 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
 
 ### Done locally
 
-- [x] `Cargo.toml`/`Cargo.lock` versioned `1.0.0-rc.8`.
+- [x] `Cargo.toml`/`Cargo.lock` versioned `1.0.0-rc.9`.
 - [x] Settings v5, keybinding, `.nova-workspace` v1, and extension API v1
   migrations documented and tested.
 - [x] User guide, tutorials, troubleshooting, FAQ, architecture, migrations,
@@ -227,9 +230,12 @@ in [docs/RC_CHECKLIST.md](docs/RC_CHECKLIST.md); release details are in
   checklist documentation refreshed.
 - [x] Local check, full test suite, formatting hygiene, locked release build,
   benchmark coverage, and `git diff --check` green.
-- [x] Unsigned prereleases `v1.0.0-rc.1` through `v1.0.0-rc.8` published with
-  checksum-verified artifacts; rc.8 release (Nova-native extension API,
-  extension-driven languages, signed/community catalog):
+- [x] Unsigned prereleases `v1.0.0-rc.1` through `v1.0.0-rc.9` published with
+  checksum-verified artifacts; rc.9 release (zero-setup Node.js runtime
+  packaging):
+  [v1.0.0-rc.9](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.9);
+  rc.8 release (Nova-native extension API, extension-driven languages,
+  signed/community catalog):
   [v1.0.0-rc.8](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.8);
   rc.7 release (packaged icon theme asset/font rendering):
   [v1.0.0-rc.7](https://github.com/GmosNM/Nova---Editor/releases/tag/v1.0.0-rc.7);
@@ -399,6 +405,15 @@ Included in unsigned prerelease `v1.0.0-rc.8`:
   `community-extensions/`: developer signatures preserved, Community labeling,
   explicit signer trust, publish-build signature enforcement, reserved/duplicate/
   private-key rejection, and live catalog/site guide.
+
+Included in unsigned prerelease `v1.0.0-rc.9`:
+
+- [x] Zero-setup Node.js runtime packaging: release scripts auto-resolve Node.js
+  and bundle `node\node.exe` in portable ZIP/MSI builds; standalone and
+  `NovaSetup.exe` embed a compressed SHA-256-verified runtime extracted on first
+  use to `<data dir>\runtime\node\<digest>\node.exe`; installed custom setup
+  retains the payload across updates; fresh-profile test seeds bundled language
+  extensions offline.
 
 Still partial:
 
